@@ -25,7 +25,7 @@ services:
 
   web:
     build: .
-    command: sh -c "python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:8000"
+    command: ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "2", "--timeout", "120", "--graceful-timeout", "30", "--keep-alive", "5", "--access-logfile", "-", "--error-logfile", "-"]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-convosisbooks}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-convosisbooks}
       DATABASE_SSL_REQUIRE: "0"

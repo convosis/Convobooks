@@ -4,9 +4,17 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import reverse_lazy
 from django.urls import include, path
+from django.http import JsonResponse
+from django.views.decorators.http import require_GET
 from books import views
 
+
+@require_GET
+def health_check(request):
+    return JsonResponse({'status': 'healthy'}, status=200)
+
 urlpatterns = [
+    path('health/', health_check, name='health'),
     path('admin/', admin.site.urls),
     path('accounts/login/', views.login_view, name='login'),
     path('accounts/signup/', views.login_view, {'tab': 'signup'}, name='signup'),
