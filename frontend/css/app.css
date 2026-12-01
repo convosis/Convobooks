@@ -4238,6 +4238,133 @@ body.in-settings .pg {
   font-size: 13px;
 }
 
+.pdf-template-logo-stage-wrap {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: #f1f5f9;
+}
+
+.pdf-template-logo-stage-wrap > p {
+  width: 100%;
+  margin: 0;
+  color: var(--tx-dim);
+  font-size: 11px;
+}
+
+.pdf-template-logo-stage {
+  position: relative;
+  width: min(100%, 560px);
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, .16);
+}
+
+.pdf-template-logo-stage-company {
+  position: absolute;
+  display: grid;
+  gap: 4px;
+  overflow: hidden;
+  color: #334155;
+  font-size: 9px;
+}
+
+.pdf-template-logo-stage-company strong {
+  color: #1e3a5f;
+  font-size: 12px;
+}
+
+.pdf-template-logo-stage-document {
+  position: absolute;
+  top: 24%;
+  right: 7%;
+  left: 7%;
+  padding: 6px 0;
+  border-top: 1px solid #cbd5e1;
+  color: #475569;
+  font-size: 9px;
+}
+
+.pdf-template-logo-drag-box {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  border: 1px dashed #2563eb;
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
+
+.pdf-template-logo-drag-box[hidden],
+.pdf-template-logo-stage-empty[hidden] {
+  display: none;
+}
+
+.pdf-template-logo-drag-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.pdf-template-logo-resize {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: 1px solid #1d4ed8;
+  border-radius: 50%;
+  background: #fff;
+  touch-action: none;
+}
+
+.pdf-template-logo-resize[data-logo-resize="nw"] {
+  top: -5px;
+  left: -5px;
+  cursor: nwse-resize;
+}
+
+.pdf-template-logo-resize[data-logo-resize="ne"] {
+  top: -5px;
+  right: -5px;
+  cursor: nesw-resize;
+}
+
+.pdf-template-logo-resize[data-logo-resize="sw"] {
+  bottom: -5px;
+  left: -5px;
+  cursor: nesw-resize;
+}
+
+.pdf-template-logo-resize[data-logo-resize="se"] {
+  right: -5px;
+  bottom: -5px;
+  cursor: nwse-resize;
+}
+
+.pdf-template-logo-stage-empty {
+  position: absolute;
+  top: 50%;
+  right: 8%;
+  left: 8%;
+  color: #64748b;
+  font-size: 11px;
+  text-align: center;
+  transform: translateY(-50%);
+}
+
+.pdf-template-logo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
 .pdf-template-property-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

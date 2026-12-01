@@ -13382,14 +13382,20 @@ def _generic_document_pdf(doc, kind, org):
     document.build(elements)
     return output.getvalue()
 
-def _pdf_template_data(template):
+def _pdf_template_data(template, include_logo_data=True):
+    configuration = template.configuration or {}
+    if not include_logo_data and isinstance(configuration, dict):
+        configuration = {
+            key: value for key, value in configuration.items()
+            if key != 'logo_data'
+        }
     return {
         'id': template.pk,
         'name': template.name,
         'description': template.description,
         'module_type': template.module_type,
         'template_type': 'system' if template.is_system else 'custom',
-        'configuration': template.configuration,
+        'configuration': configuration,
         'theme': _pdf_theme_data(template.theme) if template.theme_id else None,
         'is_default': template.is_default,
         'is_system': template.is_system,
@@ -13418,13 +13424,18 @@ def _pdf_theme_data(theme):
 
 def _ensure_pdf_template_themes():
     definitions = pdf_theme_catalog.SYSTEM_PDF_THEMES
-    existing_versions = dict(PDFTemplateTheme.objects.filter(
+    existing_themes = {
+        theme_key: (version, module_compatibility)
+        for theme_key, version, module_compatibility in PDFTemplateTheme.objects.filter(
         theme_key__in=[theme['theme_key'] for theme in definitions],
         organization__isnull=True,
         is_system=True,
-    ).values_list('theme_key', 'version'))
+        ).values_list('theme_key', 'version', 'module_compatibility')
+    }
     for theme in pdf_theme_catalog.SYSTEM_PDF_THEMES:
-        if existing_versions.get(theme['theme_key']) == theme['version']:
+        if existing_themes.get(theme['theme_key']) == (
+            theme['version'], theme['module_compatibility'],
+        ):
             continue
         PDFTemplateTheme.objects.update_or_create(
             theme_key=theme['theme_key'],
@@ -13563,7 +13574,12 @@ def pdf_templates_view(request):
         templates = PDFTemplate.objects.select_related('theme', 'created_by', 'updated_by').filter(organization=org)
         if module:
             templates = templates.filter(module_type=_pdf_template_module(module))
-        return j({'templates': [_pdf_template_data(template) for template in templates]})
+        return j({
+            'templates': [
+                _pdf_template_data(template, include_logo_data=False)
+                for template in templates
+            ],
+        })
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
 
@@ -14007,7 +14023,9 @@ def _pdf_theme_sample_document(org, module):
         billing_address='45 Market Street',
         shipping_address='45 Market Street',
     )
-    is_purchase = module in ('purchase-orders', 'bills')
+    is_purchase = module in (
+        'purchase-orders', 'bills', 'expenses', 'vendor-credits', 'payments-made',
+    )
     return SimpleNamespace(
         pk=0,
         number=f'SAMPLE-{module[:3].upper()}-001',
@@ -14069,9 +14087,19 @@ def pdf_template_theme_preview_view(request, pk):
     if module not in theme.module_compatibility:
         raise ApiError(400, 'This theme is not compatible with the selected document type.')
     resource_permissions = {
-        'quotes': 'quotes', 'sales-orders': 'sales-orders', 'invoices': 'invoices',
-        'recurring-invoices': 'recurring-invoices', 'purchase-orders': 'purchase-orders',
+        'quotes': 'quotes',
+        'sales-orders': 'sales-orders',
+        'invoices': 'invoices',
+        'recurring-invoices': 'recurring-invoices',
+        'retainer-invoices': 'retainer-invoices',
+        'delivery-challans': 'delivery-challans',
+        'credit-notes': 'credit-notes',
+        'payments-received': 'payments-received',
+        'purchase-orders': 'purchase-orders',
         'bills': 'bills',
+        'expenses': 'expenses',
+        'vendor-credits': 'vendor-credits',
+        'payments-made': 'payments-made',
     }
     check_permission(request, resource_name=resource_permissions[module], action_name='view')
     template = SimpleNamespace(
@@ -14095,8 +14123,15 @@ def pdf_template_render_view(request, module, document_id):
         'sales-orders': 'sales-orders',
         'invoices': 'invoices',
         'recurring-invoices': 'recurring-invoices',
+        'retainer-invoices': 'retainer-invoices',
+        'delivery-challans': 'delivery-challans',
+        'credit-notes': 'credit-notes',
+        'payments-received': 'payments-received',
         'purchase-orders': 'purchase-orders',
         'bills': 'bills',
+        'expenses': 'expenses',
+        'vendor-credits': 'vendor-credits',
+        'payments-made': 'payments-made',
     }
     check_permission(request, resource_name=resource_permissions[module], action_name='view')
     org = get_user_org(request.user, request=request)
@@ -14249,9 +14284,7 @@ def communication_send_view(request):
         if html_body:
             email.attach_alternative(html_body, 'text/html')
 
-        if kind == 'retainer-invoices':
-            email.attach(f'{getattr(doc, "number", doc.pk)}.pdf', services.generate_retainer_invoice_pdf(doc), 'application/pdf')
-        elif data.get('attach_document_pdf'):
+        if kind == 'retainer-invoices' or data.get('attach_document_pdf'):
             pdf_bytes = _generic_document_pdf(doc, kind, org)
             email.attach(f'{getattr(doc, "number", doc.pk)}.pdf', pdf_bytes, 'application/pdf')
 

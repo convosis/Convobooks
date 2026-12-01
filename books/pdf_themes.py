@@ -1,8 +1,12 @@
 ALL_MODULES = [
     'quotes', 'sales-orders', 'invoices', 'recurring-invoices',
-    'purchase-orders', 'bills',
+    'retainer-invoices', 'delivery-challans', 'credit-notes',
+    'payments-received', 'purchase-orders', 'bills', 'expenses',
+    'vendor-credits', 'payments-made',
 ]
-PURCHASE_MODULES = ['purchase-orders', 'bills']
+PURCHASE_MODULES = [
+    'purchase-orders', 'bills', 'expenses', 'vendor-credits', 'payments-made',
+]
 
 
 def _theme(

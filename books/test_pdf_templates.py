@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 from datetime import date
 from decimal import Decimal
@@ -6,9 +8,13 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
+from PIL import Image
 
 from . import pdf_templates, services
-from .models import Customer, Organization, PDFTemplate, PDFTemplateTheme, Quote, QuoteLine, RecurringInvoice, UserProfile
+from .models import (
+    Customer, Organization, PDFTemplate, PDFTemplateTheme, Quote, QuoteLine,
+    RecurringInvoice, RetainerInvoice, UserProfile,
+)
 
 
 class PDFTemplateTests(TestCase):
@@ -54,10 +60,11 @@ class PDFTemplateTests(TestCase):
         response = self.client.get('/api/pdf-templates/')
         self.assertEqual(response.status_code, 200)
         templates = response.json()['templates']
-        self.assertEqual(len(templates), 6)
-        self.assertEqual({template['module_type'] for template in templates}, {
-            'quotes', 'sales-orders', 'invoices', 'recurring-invoices', 'purchase-orders', 'bills',
-        })
+        self.assertEqual(len(templates), 13)
+        self.assertEqual(
+            {template['module_type'] for template in templates},
+            {module for module, _label in PDFTemplate.MODULES},
+        )
         self.assertTrue(all(template['is_default'] for template in templates))
 
         quote_templates = self.client.get('/api/pdf-templates/?module=quotes').json()['templates']
@@ -167,6 +174,69 @@ class PDFTemplateTests(TestCase):
             pdf_templates.validate_configuration({'column_alignments': {'total': 'justify'}})
         self.assertEqual(pdf_templates._label('ml', 'Invoice'), 'ഇൻവോയ്സ്')
 
+    def test_custom_logo_is_validated_persisted_and_used_by_pdf_rendering(self):
+        image_bytes = io.BytesIO()
+        Image.new('RGB', (32, 16), color='blue').save(image_bytes, format='PNG')
+        logo_data = 'data:image/png;base64,' + base64.b64encode(image_bytes.getvalue()).decode('ascii')
+        configuration = pdf_templates.default_configuration()
+        configuration.update({
+            'logo_mode': 'custom',
+            'logo_data': logo_data,
+            'logo_width_mm': 40,
+            'logo_height_mm': 20,
+            'logo_x_mm': 60,
+            'logo_y_mm': 35,
+            'logo_placement_mode': 'free',
+            'logo_aspect_ratio': 2,
+        })
+        created = self.client.post('/api/pdf-templates/', data={
+            'name': 'Uploaded Logo',
+            'module_type': 'quotes',
+            'configuration': configuration,
+        }, content_type='application/json')
+        self.assertEqual(created.status_code, 201)
+        template_id = created.json()['template']['id']
+        reopened = self.client.get(f'/api/pdf-templates/{template_id}/').json()['template']
+        self.assertEqual(reopened['configuration']['logo_data'], logo_data)
+        self.assertEqual(reopened['configuration']['logo_x_mm'], 60)
+        self.assertEqual(reopened['configuration']['logo_y_mm'], 35)
+
+        rendered = self.client.get(
+            f'/api/pdf-templates/quotes/{self.quote.pk}/render/?template_id={template_id}',
+        )
+        self.assertEqual(rendered.status_code, 200)
+        self.assertIn(b'/Subtype /Image', rendered.content)
+
+        configuration['show_logo'] = False
+        updated = self.client.patch(
+            f'/api/pdf-templates/{template_id}/',
+            data={'configuration': configuration},
+            content_type='application/json',
+        )
+        self.assertEqual(updated.status_code, 200)
+        hidden = self.client.get(
+            f'/api/pdf-templates/quotes/{self.quote.pk}/render/?template_id={template_id}',
+        )
+        self.assertEqual(hidden.status_code, 200)
+        self.assertNotIn(b'/Subtype /Image', hidden.content)
+
+    def test_custom_logo_rejects_invalid_images_and_out_of_page_positions(self):
+        configuration = pdf_templates.default_configuration()
+        configuration.update({
+            'logo_mode': 'custom',
+            'logo_data': 'data:image/png;base64,Zm9v',
+        })
+        with self.assertRaises(ValidationError):
+            pdf_templates.validate_configuration(configuration)
+
+        configuration.update({
+            'logo_mode': 'organization',
+            'logo_data': '',
+            'logo_x_mm': 205,
+        })
+        with self.assertRaises(ValidationError):
+            pdf_templates.validate_configuration(configuration)
+
     def test_localized_pdf_renders_when_script_font_is_installed(self):
         configuration = pdf_templates.default_configuration()
         configuration['language'] = 'ml'
@@ -251,7 +321,7 @@ class PDFTemplateTests(TestCase):
 
     def test_theme_sample_preview_renders_all_supported_transaction_modules(self):
         theme = self.client.get('/api/pdf-template-themes/').json()['themes'][0]
-        for module in ('quotes', 'sales-orders', 'invoices', 'recurring-invoices', 'purchase-orders', 'bills'):
+        for module, _label in PDFTemplate.MODULES:
             response = self.client.get(
                 f'/api/pdf-template-themes/{theme["id"]}/preview/?module={module}',
             )
@@ -350,3 +420,20 @@ class PDFTemplateTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b'%PDF-test')
         self.assertEqual(render_pdf.call_args.args[3].pk, template.pk)
+
+    def test_retainer_invoice_email_pdf_uses_its_default_template_when_available(self):
+        self.client.get('/api/pdf-templates/')
+        retainer = RetainerInvoice.objects.create(
+            organization=self.organization,
+            customer=self.customer,
+            number='RET-PDF-100',
+            date=date(2026, 11, 30),
+            due_date=date(2026, 12, 30),
+            place_of_supply='Kerala',
+            subtotal=Decimal('1000.00'),
+            total=Decimal('1000.00'),
+        )
+        with patch('books.pdf_templates.render_document_pdf', return_value=b'%PDF-retainer') as render_pdf:
+            result = services.generate_retainer_invoice_pdf(retainer)
+        self.assertEqual(result, b'%PDF-retainer')
+        self.assertEqual(render_pdf.call_args.args[1], 'retainer-invoices')

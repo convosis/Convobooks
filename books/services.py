@@ -2340,6 +2340,21 @@ def send_document_email(doc, to_email, subject='', message='', user=None, cc='')
 
 
 def generate_retainer_invoice_pdf(retainer):
+    organization = retainer.organization
+    if organization:
+        from . import pdf_templates
+        from .models import PDFTemplate
+
+        template = PDFTemplate.objects.filter(
+            organization=organization,
+            module_type='retainer-invoices',
+            is_default=True,
+        ).first()
+        if template:
+            return pdf_templates.render_document_pdf(
+                retainer, 'retainer-invoices', organization, template,
+            )
+
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A4
