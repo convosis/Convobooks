@@ -98,15 +98,15 @@ const ROUTES = {
   'sales': r => listPage(r, LISTS.customers),
   'sales/customers': r => listPage(r, LISTS.customers),
   'sales/customers/new': r => { listPage(r, LISTS.customers); partyForm('customers'); },
-  'sales/quotes': r => docMasterDetail(r, 'quotes'),
+  'sales/quotes': r => listPage(r, LISTS.quotes),
   'sales/quotes/new': r => docMasterDetail(r, 'quotes', 'new'),
-  'sales/sales-orders': r => docMasterDetail(r, 'sales-orders'),
+  'sales/sales-orders': r => listPage(r, LISTS['sales-orders']),
   'sales/sales-orders/new': r => docMasterDetail(r, 'sales-orders', 'new'),
-  'sales/invoices': r => docMasterDetail(r, 'invoices'),
+  'sales/invoices': r => listPage(r, LISTS.invoices),
   'sales/invoices/new': () => invoiceForm(null, $('#pg'), () => { location.hash = '#/sales/invoices'; route(); }),
-  'sales/recurring-invoices': r => docMasterDetail(r, 'recurring-invoices'),
+  'sales/recurring-invoices': r => listPage(r, LISTS['recurring-invoices']),
   'sales/recurring-invoices/new': () => recurringInvoiceForm(null, $('#pg'), () => { location.hash = '#/sales/recurring-invoices'; route(); }),
-  'sales/retainer-invoices': r => docMasterDetail(r, 'retainer-invoices'),
+  'sales/retainer-invoices': r => listPage(r, LISTS['retainer-invoices']),
   'sales/retainer-invoices/new': () => retainerInvoiceForm(null, $('#pg'), (savedDoc) => {
     if (savedDoc) docMasterDetail($('#pg'), 'retainer-invoices', savedDoc.id);
     else { location.hash = '#/sales/retainer-invoices'; route(); }
@@ -396,6 +396,7 @@ function drawNav(cur) {
 window.renderSidebar = () => drawNav();
 
 function route() {
+  window.__appRouteVersion = (window.__appRouteVersion || 0) + 1;
   destroyCharts(); PAGE.reload = null;
   if (window.Modal && Modal.stack) {
     while (Modal.stack.length) {
@@ -466,7 +467,7 @@ function route() {
     if (rawParts.length >= 3) {
       const [m, sm, ...rest] = rawParts;
       const subAction = rest.join('/');
-      const docKinds = ['quotes', 'sales-orders', 'invoices', 'recurring-invoices', 'retainer-invoices', 'bills', 'purchase-orders'];
+      const docKinds = ['quotes', 'sales-orders', 'invoices', 'recurring-invoices', 'retainer-invoices', 'delivery-challans', 'bills', 'purchase-orders'];
       if (docKinds.includes(sm)) {
         fn = r => docMasterDetail(r, sm, subAction);
       } else if (m === 'sales' && sm === 'payments-received') {

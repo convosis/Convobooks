@@ -1842,9 +1842,51 @@ async function openPaymentHistoryDrawer(payment) {
   }
 }
 
+const SALES_PREVIEW_ROUTES = Object.freeze({
+  quotes: 'sales/quotes',
+  'sales-orders': 'sales/sales-orders',
+  invoices: 'sales/invoices',
+  'recurring-invoices': 'sales/recurring-invoices',
+  'retainer-invoices': 'sales/retainer-invoices',
+  'delivery-challans': 'sales/delivery-challans'
+});
+const SALES_TRANSACTION_LIST_STATE = window._salesTransactionListState || (window._salesTransactionListState = {});
+
+function salesPreviewHash(kind, id) {
+  const route = SALES_PREVIEW_ROUTES[kind];
+  return route && id != null ? `#/${route}/${encodeURIComponent(id)}` : '';
+}
+
+function openSalesDocumentPreview(kind, id) {
+  const target = salesPreviewHash(kind, id);
+  if (!target) return false;
+  if (location.hash === target) route();
+  else location.hash = target;
+  return true;
+}
+
+function closeSalesDocumentPreview(kind) {
+  const routePath = SALES_PREVIEW_ROUTES[kind];
+  if (!routePath) return false;
+  const target = `#/${routePath}`;
+  history.replaceState(history.state, '', target);
+  window._lastAppHash = target;
+  route();
+  return true;
+}
+
 function listPage(root, cfg) {
-  const st = { q: '', page: 1, size: 10, ordering: cfg.ordering || '', f: {} };
+  const savedState = SALES_PREVIEW_ROUTES[cfg.api] ? (SALES_TRANSACTION_LIST_STATE[cfg.api] || {}) : {};
+  const st = {
+    q: savedState.q || '',
+    page: Number(savedState.page) || 1,
+    size: Number(savedState.size) || 10,
+    ordering: savedState.ordering || cfg.ordering || '',
+    f: { ...(savedState.f || {}) }
+  };
+  let restoreSalesListScroll = Boolean(SALES_PREVIEW_ROUTES[cfg.api] && savedState);
   let cache = {};
+  let loadSequence = 0;
   const selectedIds = new Set();
   let splitSelectedId = null;
   let customerTableView = true;
@@ -1900,7 +1942,7 @@ function listPage(root, cfg) {
 
   const hideBulkDel = Boolean(cfg.noDelete || cfg.api === 'stock-transfers');
   root.innerHTML = `<div class="bc">Home / ${esc(cfg.bc)}</div><div class="hd"><h1>${esc(cfg.title)}</h1><div class="act">${cfg.noImport ? '' : `<button class="btn" data-x="import" type="button" title="Import ${esc(cfg.title)}"><i class="fa-solid fa-file-import"></i> Import</button>`}<div class="export-dropdown-wrap" style="position:relative;display:inline-block;"><button class="btn" data-x="export-toggle" type="button" title="Export ${esc(cfg.title)}"><i class="fa-solid fa-file-export"></i> Export ▾</button><div class="pop right export-menu-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:145px;z-index:90;padding:6px;background:var(--surface-glass-elevated);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd);"><button type="button" class="btn" data-x="csv" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-file-csv" style="color:#10b981;"></i> Export CSV</button><button type="button" class="btn" data-x="json" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-code" style="color:#3b82f6;"></i> Export JSON</button></div></div>${cfg.onNew ? `<button class="btn p" data-x="new" type="button">+ ${esc(cfg.newLabel)}</button>` : ''}</div></div>${cfg.note ? `<div class="note">${cfg.note}</div>` : ''}
-<div class="card" style="margin-top:14px"><div class="tb" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;"><input class="in" type="search" id="tq" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" style="max-width:300px">${(cfg.filters || []).map(f => `<select class="btn" data-f="${f.name}" aria-label="${esc(f.label)}">${opts(f.opts || [], '')}</select>`).join('')}<span class="sub" id="cnt"></span>${hideBulkDel ? '' : `<div id="bulk-bar" style="display:none;margin-left:auto;align-items:center;gap:8px;"><span class="sub" style="font-weight:600;color:var(--text-primary,#111827);"><span id="bulk-cnt">0</span> selected</span><button class="btn dn" type="button" id="btn-bulk-delete" style="display:inline-flex;align-items:center;gap:6px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;font-weight:600;cursor:pointer;"><i class="fa-solid fa-trash-can"></i> Delete</button></div>`}</div><div class="tw" id="lt">${spinner}</div><div class="pager" id="pgr"></div></div>`;
+<div class="card" style="margin-top:14px"><div class="tb" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;"><input class="in" type="search" id="tq" value="${esc(st.q)}" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" style="max-width:300px">${(cfg.filters || []).map(f => `<select class="btn" data-f="${f.name}" aria-label="${esc(f.label)}">${opts(f.opts || [], st.f[f.name] || '')}</select>`).join('')}<span class="sub" id="cnt"></span>${hideBulkDel ? '' : `<div id="bulk-bar" style="display:none;margin-left:auto;align-items:center;gap:8px;"><span class="sub" style="font-weight:600;color:var(--text-primary,#111827);"><span id="bulk-cnt">0</span> selected</span><button class="btn dn" type="button" id="btn-bulk-delete" style="display:inline-flex;align-items:center;gap:6px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;font-weight:600;cursor:pointer;"><i class="fa-solid fa-trash-can"></i> Delete</button></div>`}</div><div class="tw" id="lt">${spinner}</div><div class="pager" id="pgr"></div></div>`;
   if (cfg.api === 'payments-received') {
     const exportMenu = root.querySelector('.export-menu-pop');
     if (exportMenu) {
@@ -1935,6 +1977,27 @@ function listPage(root, cfg) {
     }
   }
   const params = () => ({ ...(cfg.params || {}), ...st.f, q: st.q, ordering: st.ordering });
+  function saveSalesListState() {
+    if (!SALES_PREVIEW_ROUTES[cfg.api]) return;
+    const search = $('#tq', root);
+    if (search) {
+      const query = search.value.trim();
+      if (query !== st.q) st.page = 1;
+      st.q = query;
+    }
+    root.querySelectorAll('select[data-f]').forEach(select => { st.f[select.dataset.f] = select.value; });
+    const list = $('#lt', root);
+    const previous = SALES_TRANSACTION_LIST_STATE[cfg.api] || {};
+    SALES_TRANSACTION_LIST_STATE[cfg.api] = {
+      q: st.q,
+      page: st.page,
+      size: st.size,
+      ordering: st.ordering,
+      f: { ...st.f },
+      scrollTop: restoreSalesListScroll ? Number(previous.scrollTop) || 0 : (list ? list.scrollTop : 0),
+      scrollLeft: restoreSalesListScroll ? Number(previous.scrollLeft) || 0 : (list ? list.scrollLeft : 0)
+    };
+  }
   function setItemTableView(enabled) {
     itemTableView = enabled;
     const button = root.querySelector('[data-x="items-view-mode"]');
@@ -2185,12 +2248,13 @@ function listPage(root, cfg) {
     document.head.appendChild(style);
   }
   async function load() {
+    const requestSequence = ++loadSequence;
     PAGE.reload = load;
     selectedIds.clear();
     $('#lt', root).innerHTML = spinner;
     try {
       const p = await api(cfg.api + '/?' + qs({ ...params(), page: st.page, page_size: st.size }));
-      if (!root.isConnected) return;
+      if (!root.isConnected || requestSequence !== loadSequence) return;
       if (p.page !== st.page) st.page = p.page;
       cache = Object.fromEntries(p.results.map(r => [String(r.id), r]));
       const sortMark = c => c.s ? (st.ordering === c.s ? ' ▲' : st.ordering === '-' + c.s ? ' ▼' : '') : '';
@@ -2237,7 +2301,17 @@ function listPage(root, cfg) {
       $('#cnt', root).textContent = p.count + (p.count === 1 ? ' record' : ' records');
       $('#pgr', root).innerHTML = `<span class="sub">Page ${p.page} of ${p.pages}</span><span class="act"><select class="btn" data-size aria-label="Rows per page">${opts([10, 25, 50, 100].map(n => [n, n + ' / page']), st.size)}</select><button class="btn" data-x="pv" type="button" ${p.page <= 1 ? 'disabled' : ''}>Previous</button><button class="btn" data-x="nx" type="button" ${p.page >= p.pages ? 'disabled' : ''}>Next</button></span>`;
       updateSelectionUI();
-    } catch (e) { if (root.isConnected) $('#lt', root).innerHTML = errBox(e.message, true); }
+      if (SALES_PREVIEW_ROUTES[cfg.api]) {
+        const list = $('#lt', root);
+        const saved = SALES_TRANSACTION_LIST_STATE[cfg.api] || {};
+        if (restoreSalesListScroll && list) {
+          list.scrollTop = Number(saved.scrollTop) || 0;
+          list.scrollLeft = Number(saved.scrollLeft) || 0;
+          restoreSalesListScroll = false;
+        }
+        saveSalesListState();
+      }
+    } catch (e) { if (root.isConnected && requestSequence === loadSequence) $('#lt', root).innerHTML = errBox(e.message, true); }
   }
   let t;
   $('#tq', root).addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value.trim(); st.page = 1; load(); }, 250); });
@@ -2562,6 +2636,11 @@ function listPage(root, cfg) {
       if (b.disabled || b.dataset.busy === '1') return;
       b.dataset.busy = '1';
       setTimeout(() => { delete b.dataset.busy; }, 600);
+      if (b.dataset.act === 'view' && SALES_PREVIEW_ROUTES[cfg.api]) {
+        saveSalesListState();
+        openSalesDocumentPreview(cfg.api, b.dataset.id);
+        return;
+      }
       try { await cfg.onAction(b.dataset.act, cache[b.dataset.id]); } catch (err) { toast(err.message, 'err'); }
     }
   });
@@ -3148,7 +3227,7 @@ const LISTS = {
     api: 'delivery-challans', title: 'Delivery Challans', bc: 'Sales', newLabel: 'New delivery challan', onNew: () => challanModal(), ordering: '-date', empty: 'No delivery challans yet.',
     cols: [
       { h: 'Date', s: 'date', f: r => fd(r.date) },
-      { h: 'Challan#', s: 'number', f: r => `<button class="lk" type="button" data-act="${r.status === 'draft' ? 'edit' : 'print'}" data-id="${r.id}">${esc(r.number)}</button>` },
+      { h: 'Challan#', s: 'number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}">${esc(r.number)}</button>` },
       { h: 'Customer', f: r => esc(r.customer_name) },
       { h: 'Type', f: r => esc(r.challan_type === 'relocating_goods' ? 'Relocating Goods' : r.challan_type === 'delivering_goods' ? 'Delivering Goods' : r.challan_type) },
       { h: 'Total', ...money(r => `${esc(r.currency || '')} ${inr(r.total || 0)}`) },
@@ -4682,6 +4761,17 @@ function openInvoicePreferencesModal(onDone) {
 }
 
 async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {}) {
+  if (root.id === 'pg' && SALES_PREVIEW_ROUTES[kind] && selectedId && selectedId !== 'new') {
+    openSalesDocumentPreview(kind, selectedId);
+    return;
+  }
+  const routeVersion = window.__appRouteVersion;
+  const instanceToken = `${kind}:${Date.now()}:${Math.random()}`;
+  const isSalesPreview = Boolean(SALES_PREVIEW_ROUTES[kind]);
+  root.dataset.docMasterDetailToken = instanceToken;
+  const isCurrent = () => !isSalesPreview || (root.isConnected &&
+    root.dataset.docMasterDetailToken === instanceToken &&
+    routeVersion === window.__appRouteVersion);
   const KIND_CONFIG = {
     'invoices': {
       title: 'Invoices',
@@ -4754,6 +4844,21 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       searchPlaceholder: 'Search retainers…',
       formFn: (id, target, done, opts) => retainerInvoiceForm(id, target, done, opts)
     },
+    'delivery-challans': {
+      title: 'Delivery Challans',
+      singular: 'Delivery Challan',
+      isCust: true,
+      statusFilters: [
+        { val: '', label: 'All Delivery Challans' },
+        { val: 'draft', label: 'Draft' },
+        { val: 'open', label: 'Open' },
+        { val: 'closed', label: 'Closed' },
+        { val: 'returned', label: 'Returned' },
+        { val: 'cancelled', label: 'Cancelled' }
+      ],
+      searchPlaceholder: 'Search delivery challans…',
+      formFn: id => challanModal(id)
+    },
     'bills': {
       title: 'Bills',
       singular: 'Bill',
@@ -4805,12 +4910,14 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   const isPO = kind === 'purchase-orders';
   const isRec = kind === 'recurring-invoices';
   const inv = kind === 'invoices';
+  const isDeliveryChallan = kind === 'delivery-challans';
   const isCustDoc = meta.isCust;
 
   let curFilter = '';
   let searchQuery = '';
   let docs = [];
   let curDoc = null;
+  let detailRequestSequence = 0;
   const masterSelectedIds = new Set();
 
   function updateMasterSelectionUI() {
@@ -4846,6 +4953,8 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       meta.formFn(editId, $('#pg'), (savedDoc) => {
         if (savedDoc) {
           docMasterDetail($('#pg'), kind, savedDoc.id);
+        } else if (SALES_PREVIEW_ROUTES[kind] && !editId && !curDoc) {
+          closeSalesDocumentPreview(kind);
         } else {
           docMasterDetail($('#pg'), kind, editId || (curDoc ? curDoc.id : null));
         }
@@ -4914,6 +5023,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (curFilter) qParams.status = curFilter;
       if (searchQuery) qParams.q = searchQuery;
       const res = await api(`${kind}/?` + qs(qParams));
+      if (!isCurrent()) return;
       docs = res.results || [];
       renderMasterList();
       if (selectedId === 'new') {
@@ -4922,6 +5032,11 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       }
       if (openEdit && selectedId) {
         openForm(selectedId);
+        return;
+      }
+      if (SALES_PREVIEW_ROUTES[kind]) {
+        if (selectedId) loadDetail(selectedId);
+        else renderDetailPane();
         return;
       }
       if (docs.length > 0) {
@@ -4933,6 +5048,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         if (eb) eb.addEventListener('click', () => openForm(null));
       }
     } catch (e) {
+      if (!isCurrent()) return;
       $('#master-list-box', root).innerHTML = errBox(e.message);
       const detailBox = $('#detail-col-box', root);
       if (detailBox) detailBox.innerHTML = errBox(e.message);
@@ -4991,13 +5107,21 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   }
 
   async function loadDetail(id) {
+    const requestSequence = ++detailRequestSequence;
     const detailBox = $('#detail-col-box', root);
+    if (isSalesPreview) {
+      curDoc = null;
+      renderMasterList();
+    }
     detailBox.innerHTML = `<div style="display:grid;place-items:center;height:100%;">${spinner}</div>`;
     try {
-      curDoc = await api(`${kind}/${id}/`);
+      const doc = await api(`${kind}/${id}/`);
+      if (!isCurrent() || requestSequence !== detailRequestSequence) return;
+      curDoc = doc;
       renderMasterList();
       renderDetailPane();
     } catch (e) {
+      if (!isCurrent() || requestSequence !== detailRequestSequence) return;
       detailBox.innerHTML = errBox(e.message);
     }
   }
@@ -5222,7 +5346,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
                 </div>
               </div>
               ${(posted || d.raw_status === 'draft') && num(d.balance) > 0 && d.raw_status !== 'void' ? `<button class="btn p" type="button" data-act="pay">Record Payment</button>` : ''}
-              ${!isBill ? `<button class="btn" type="button" data-act="portal">Client Portal</button>` : `<button class="btn" type="button" data-act="vportal">Vendor Portal</button>`}
+              ${isDeliveryChallan ? '' : (!isBill ? `<button class="btn" type="button" data-act="portal">Client Portal</button>` : `<button class="btn" type="button" data-act="vportal">Vendor Portal</button>`)}
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
                 <button class="btn" type="button" data-pop-toggle="more-pop-gen"><i class="fa-solid fa-ellipsis"></i> ▾</button>
                 <div class="pop right tb-pop-menu" id="more-pop-gen" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:180px;z-index:120;padding:6px;background:var(--surface-glass-solid,#fff);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd-glass,#cbd5e1);">
@@ -5380,6 +5504,15 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const card = e.target.closest('.doc-row-card');
     if (card) {
       const id = card.dataset.id;
+      if (String(curDoc && curDoc.id) === String(id)) return;
+      if (SALES_PREVIEW_ROUTES[kind]) {
+        selectedId = id;
+        const target = salesPreviewHash(kind, id);
+        if (target && location.hash !== target) {
+          history.pushState(history.state, '', target);
+          window._lastAppHash = target;
+        }
+      }
       loadDetail(id);
       return;
     }
@@ -5730,6 +5863,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         return;
       }
       if (act === 'close') {
+        if (closeSalesDocumentPreview(kind)) return;
         curDoc = null;
         const splitView = root.querySelector('.split-view-container');
         if (splitView) splitView.classList.remove('has-selection');
@@ -5756,6 +5890,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   root.addEventListener('keydown', e => {
     if (e.key === 'Escape' && curDoc && !document.querySelector('.modal-backdrop, .custom-modal-overlay')) {
       e.preventDefault();
+      if (closeSalesDocumentPreview(kind)) return;
       curDoc = null;
       const splitView = root.querySelector('.split-view-container');
       if (splitView) splitView.classList.remove('has-selection');
@@ -5843,6 +5978,10 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (document.querySelector('.modal-overlay, .custom-modal-overlay, .modal-backdrop, .mo, .pop.on')) return;
       if (curDoc) {
         e.preventDefault();
+        if (closeSalesDocumentPreview(kind)) {
+          document.removeEventListener('keydown', onDocMasterKeyDown);
+          return;
+        }
         curDoc = null;
         if (typeof LISTS !== 'undefined' && LISTS[kind]) {
           document.removeEventListener('keydown', onDocMasterKeyDown);
