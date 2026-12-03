@@ -44,7 +44,7 @@ services:
 
   worker:
     build: .
-    command: celery -A config worker --loglevel=info
+    command: ["celery", "-A", "config", "worker", "--loglevel=info"]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-convosisbooks}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-convosisbooks}
       DATABASE_SSL_REQUIRE: "0"

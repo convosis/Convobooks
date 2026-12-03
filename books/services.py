@@ -2845,6 +2845,9 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
                 'tds_applicable': bool(rl.get('tds_applicable', True)),
                 'tds_rate': Decimal(str(rl.get('tds_rate') or 0)),
                 'tds_section': str(rl.get('tds_section') or ''),
+                'tcs_applicable': bool(rl.get('tcs_applicable', True)),
+                'tcs_rate': Decimal(str(rl.get('tcs_rate') or 0)),
+                'tcs_section': str(rl.get('tcs_section') or ''),
                 'position': idx
             })
     else:
@@ -2859,6 +2862,9 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
             'tds_applicable': True,
             'tds_rate': Decimal('0.00'),
             'tds_section': '',
+            'tcs_applicable': True,
+            'tcs_rate': Decimal('0.00'),
+            'tcs_section': '',
             'position': 1
         })
 
@@ -2868,9 +2874,15 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
         tds_mode = 'none'
     tds_tax_rate = Decimal(str(meta.get('tds_tax_rate') or 0))
     tds_section = str(meta.get('tds_section') or '')
+    tcs_mode = str(meta.get('tcs_mode') or 'none').strip().lower()
+    if tcs_mode not in ('none', 'line', 'transaction'):
+        tcs_mode = 'none'
+    tcs_rate = Decimal(str(meta.get('tcs_rate') or 0))
+    tcs_section = str(meta.get('tcs_section') or '')
     comp, tot = compute(
         parsed_lines, intra, is_tax_inclusive=is_tax_inclusive,
         tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
+        tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
     )
     inv_num = next_document_number(
         'REC', org=org, date=target_date,
@@ -2917,6 +2929,14 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
         tds_tax_rate=tot['tds_tax_rate'],
         tds_amount=tot['tds_amount'],
         tds_section=tot['tds_section'],
+        tds_taxable_base=tot['tds_taxable_base'],
+        tcs_mode=tot['tcs_mode'],
+        tcs_rate=tot['tcs_rate'],
+        tcs_amount=tot['tcs_amount'],
+        tcs_section=tot['tcs_section'],
+        tcs_taxable_base=tot['tcs_taxable_base'],
+        gross_total=tot['gross_total'],
+        net_settlement=tot['net_settlement'],
         status='draft'
     )
 
@@ -2937,6 +2957,12 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
             tds_rate=l['tds_rate'],
             tds_section=l['tds_section'],
             tds_amount=l['tds_amount'],
+            tds_taxable_base=l['tds_taxable_base'],
+            tcs_applicable=l['tcs_applicable'],
+            tcs_rate=l['tcs_rate'],
+            tcs_section=l['tcs_section'],
+            tcs_amount=l['tcs_amount'],
+            tcs_taxable_base=l['tcs_taxable_base'],
             line_total=l['line_total'],
             position=l['position']
         )

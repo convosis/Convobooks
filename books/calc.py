@@ -14,19 +14,28 @@ def norm_state(s):
 def is_intra_state(place_of_supply, org_state):
     return bool(norm_state(place_of_supply)) and norm_state(place_of_supply) == norm_state(org_state)
 
-def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=Decimal('0.00'), tds_section='', tcs_rate=Decimal('0.00'), adjustment=Decimal('0.00')):
-    """lines: dicts with Decimal quantity, rate, discount_percent, gst_rate, and optional tds fields.
+def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=Decimal('0.00'), tds_section='', tcs_rate=Decimal('0.00'), adjustment=Decimal('0.00'), tcs_mode=None, tcs_section=''):
+    """lines: dicts with Decimal quantity, rate, discount_percent, gst_rate, and optional tax fields.
     Returns (lines_with_amounts, totals). Intra-state => CGST+SGST (half each); otherwise IGST.
     Zero-rated / exempt lines (gst_rate == 0) never receive tax.
-    Supports mutually exclusive line-level and transaction-level TDS.
+    TDS and TCS each support mutually exclusive line-level and transaction-level modes.
     Centralized exact financial calculation engine."""
     out = []
     tot = {'subtotal': ZERO, 'cgst': ZERO, 'sgst': ZERO, 'igst': ZERO}
     tds_mode_val = str(tds_mode or 'none').lower().strip()
     if tds_mode_val not in ('line', 'transaction'):
         tds_mode_val = 'none'
+    raw_tcs_rate = Decimal(str(tcs_rate or 0))
+    if tcs_mode is None:
+        tcs_mode_val = 'transaction' if raw_tcs_rate > ZERO else 'none'
+    else:
+        tcs_mode_val = str(tcs_mode or 'none').lower().strip()
+        if tcs_mode_val not in ('line', 'transaction'):
+            tcs_mode_val = 'none'
     total_line_tds = ZERO
+    total_line_tcs = ZERO
     eligible_tds_base = ZERO
+    eligible_tcs_base = ZERO
     total_line_tax = ZERO
 
     for ln in lines:
@@ -79,7 +88,7 @@ def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=
 
         total_line_tax += tax_amount
 
-        # Check TDS eligibility for this line
+        # TDS base defaults to taxable value; section-specific callers may include GST.
         raw_eligible = ln.get('tds_applicable')
         if raw_eligible is None:
             raw_eligible = ln.get('is_tds_eligible')
@@ -89,14 +98,16 @@ def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=
         else:
             is_line_eligible = bool(raw_eligible is not False and raw_eligible != 0)
 
-        # Line-Level TDS
+        tds_base = taxable + tax_amount if ln.get('tds_includes_gst') else taxable
+        tcs_base = taxable + tax_amount if ln.get('tcs_includes_gst') else taxable
+
         if tds_mode_val == 'line':
             raw_tds_r = ln.get('tds_rate')
             ln_tds_rate = Decimal(str(raw_tds_r or 0)) if raw_tds_r is not None else ZERO
             ln_section = str(ln.get('tds_section') or '')
             if is_line_eligible and ln_tds_rate > ZERO:
-                ln_tds_amt = q2(taxable * ln_tds_rate / Decimal('100'))
-                eligible_tds_base += taxable
+                ln_tds_amt = q2(tds_base * ln_tds_rate / Decimal('100'))
+                eligible_tds_base += tds_base
             else:
                 ln_tds_amt = ZERO
             ln_applicable = is_line_eligible
@@ -108,7 +119,24 @@ def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=
             ln_section = str(ln.get('tds_section') or '')
             ln_tds_amt = ZERO
             if is_line_eligible:
-                eligible_tds_base += taxable
+                eligible_tds_base += tds_base
+
+        raw_tcs_app = ln.get('tcs_applicable')
+        is_tcs_eligible = True if raw_tcs_app is None else bool(raw_tcs_app is not False and raw_tcs_app != 0)
+        raw_line_tcs_rate = ln.get('tcs_rate')
+        ln_tcs_rate = Decimal(str(raw_line_tcs_rate or 0)) if raw_line_tcs_rate is not None else ZERO
+        ln_tcs_section = str(ln.get('tcs_section') or '')
+        if tcs_mode_val == 'line':
+            if is_tcs_eligible and ln_tcs_rate > ZERO:
+                ln_tcs_amt = q2(tcs_base * ln_tcs_rate / Decimal('100'))
+                eligible_tcs_base += tcs_base
+            else:
+                ln_tcs_amt = ZERO
+            total_line_tcs += ln_tcs_amt
+        else:
+            ln_tcs_amt = ZERO
+            if is_tcs_eligible:
+                eligible_tcs_base += tcs_base
 
         out.append({
             **ln,
@@ -124,7 +152,13 @@ def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=
             'tds_applicable': ln_applicable,
             'tds_rate': ln_tds_rate,
             'tds_section': ln_section,
+            'tds_taxable_base': tds_base if ln_applicable else ZERO,
             'tds_amount': ln_tds_amt,
+            'tcs_applicable': is_tcs_eligible,
+            'tcs_rate': ln_tcs_rate,
+            'tcs_section': ln_tcs_section,
+            'tcs_taxable_base': tcs_base if is_tcs_eligible else ZERO,
+            'tcs_amount': ln_tcs_amt,
         })
         tot['subtotal'] += taxable
         tot['cgst'] += cg
@@ -151,13 +185,26 @@ def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=
     tot['tds_section'] = doc_tds_sec
     tot['tds_amount'] = doc_tds_amt
     tot['eligible_tds_base'] = eligible_tds_base
+    tot['tds_taxable_base'] = eligible_tds_base
 
-    # TCS calculation
-    raw_tcs_r = tcs_rate
-    tcs_r = Decimal(str(raw_tcs_r or 0)) if raw_tcs_r is not None else ZERO
-    tcs_amt = q2(tot['subtotal'] * tcs_r / Decimal('100')) if tcs_r > ZERO else Decimal(str(ln.get('tcs_amount', ZERO) if lines else ZERO))
+    if tcs_mode_val == 'line':
+        tcs_amt = total_line_tcs
+        tcs_r = ZERO
+        doc_tcs_section = ''
+    elif tcs_mode_val == 'transaction':
+        tcs_r = raw_tcs_rate
+        tcs_amt = q2(eligible_tcs_base * tcs_r / Decimal('100')) if tcs_r > ZERO else ZERO
+        doc_tcs_section = str(tcs_section or '')
+    else:
+        tcs_amt = ZERO
+        tcs_r = ZERO
+        doc_tcs_section = ''
+    tot['tcs_mode'] = tcs_mode_val
     tot['tcs_rate'] = tcs_r
+    tot['tcs_section'] = doc_tcs_section
     tot['tcs_amount'] = tcs_amt
+    tot['eligible_tcs_base'] = eligible_tcs_base
+    tot['tcs_taxable_base'] = eligible_tcs_base
 
     # Adjustment
     adj = q2(Decimal(str(adjustment or 0))) if adjustment is not None else ZERO
@@ -170,6 +217,7 @@ def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=
     # Net settlement amount: Gross Invoice Total - TDS Withheld
     net_settlement = max(ZERO, gross_total - doc_tds_amt)
     tot['net_settlement'] = net_settlement
+    tot['expected_net_settlement'] = net_settlement
     tot['net_amount'] = net_settlement
     tot['total'] = net_settlement
     return out, tot

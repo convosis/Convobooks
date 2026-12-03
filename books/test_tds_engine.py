@@ -89,6 +89,61 @@ class TdsEngineCalculationTestCase(TestCase):
         self.assertEqual(comp[0]['tds_amount'], Decimal('0.00'))
         self.assertEqual(totals['tds_amount'], Decimal('0.00'))
 
+    def test_tds_and_tcs_modes_are_independent(self):
+        line = {
+            'quantity': Decimal('1'), 'rate': Decimal('1000.00'),
+            'discount_percent': Decimal('0'), 'gst_rate': Decimal('18'),
+            'tds_applicable': True, 'tds_rate': Decimal('2.00'),
+            'tds_section': '194J', 'tcs_applicable': True,
+            'tcs_rate': Decimal('1.00'), 'tcs_section': '206C(1)',
+        }
+        expected_tds = {'none': Decimal('0.00'), 'line': Decimal('20.00'), 'transaction': Decimal('100.00')}
+        expected_tcs = {'none': Decimal('0.00'), 'line': Decimal('10.00'), 'transaction': Decimal('20.00')}
+
+        for tds_mode, tcs_mode in (
+            (tds_mode, tcs_mode)
+            for tds_mode in expected_tds
+            for tcs_mode in expected_tcs
+        ):
+            _, totals = compute(
+                [line], intra=True, tds_mode=tds_mode,
+                tds_tax_rate=Decimal('10.00'), tds_section='194J',
+                tcs_mode=tcs_mode, tcs_rate=Decimal('2.00'),
+                tcs_section='206C(1)',
+            )
+            self.assertEqual(totals['tds_amount'], expected_tds[tds_mode])
+            self.assertEqual(totals['tcs_amount'], expected_tcs[tcs_mode])
+            self.assertEqual(totals['gross_total'], Decimal('1180.00') + expected_tcs[tcs_mode])
+            self.assertEqual(totals['net_settlement'], totals['gross_total'] - expected_tds[tds_mode])
+
+    def test_line_tcs_can_use_gst_inclusive_taxable_base(self):
+        line = {
+            'quantity': Decimal('1'), 'rate': Decimal('118.00'),
+            'discount_percent': Decimal('0'), 'gst_rate': Decimal('18'),
+            'tcs_applicable': True, 'tcs_rate': Decimal('1.00'),
+            'tcs_section': '206C(1)', 'tcs_includes_gst': True,
+        }
+
+        calculated, totals = compute(
+            [line], intra=True, is_tax_inclusive=True, tcs_mode='line'
+        )
+
+        self.assertEqual(calculated[0]['taxable'], Decimal('100.00'))
+        self.assertEqual(calculated[0]['tcs_taxable_base'], Decimal('118.00'))
+        self.assertEqual(calculated[0]['tcs_amount'], Decimal('1.18'))
+        self.assertEqual(totals['tcs_amount'], Decimal('1.18'))
+        self.assertEqual(totals['gross_total'], Decimal('119.18'))
+
+    def test_legacy_transaction_tcs_rate_remains_supported(self):
+        _, totals = compute(
+            [{'quantity': Decimal('1'), 'rate': Decimal('1000'), 'gst_rate': Decimal('18')}],
+            intra=True,
+            tcs_rate=Decimal('0.1'),
+        )
+
+        self.assertEqual(totals['tcs_mode'], 'transaction')
+        self.assertEqual(totals['tcs_amount'], Decimal('1.00'))
+
 
 class TdsTransactionApiIntegrationTestCase(TestCase):
     def setUp(self):
@@ -169,6 +224,57 @@ class TdsTransactionApiIntegrationTestCase(TestCase):
         self.assertEqual(Decimal(str(ddata['tds_amount'])), Decimal('1000.00'))
         self.assertEqual(Decimal(str(ddata['lines'][0]['tds_rate'])), Decimal('10.00'))
         self.assertEqual(Decimal(str(ddata['lines'][0]['tds_amount'])), Decimal('1000.00'))
+
+    def test_invoice_persists_independent_tcs_lines_and_net_settlement(self):
+        payload = {
+            'customer': self.customer.id,
+            'date': str(timezone.localdate()),
+            'due_date': str(timezone.localdate()),
+            'place_of_supply': 'Kerala',
+            'tds_mode': 'transaction',
+            'tds_tax_rate': '2.00',
+            'tds_section': '194C',
+            'tcs_mode': 'line',
+            'lines': [
+                {
+                    'item': self.item.id,
+                    'description': 'Line one',
+                    'quantity': 1,
+                    'rate': '5000.00',
+                    'gst_rate': '18.00',
+                    'tcs_applicable': True,
+                    'tcs_rate': '1.00',
+                    'tcs_section': '206C(1)'
+                },
+                {
+                    'item': self.item.id,
+                    'description': 'Line two',
+                    'quantity': 1,
+                    'rate': '5000.00',
+                    'gst_rate': '18.00',
+                    'tcs_applicable': True,
+                    'tcs_rate': '2.00',
+                    'tcs_section': '206C(1G)'
+                }
+            ]
+        }
+
+        response = self.client.post(
+            '/api/invoices/', data=json.dumps(payload), content_type='application/json'
+        )
+        self.assertIn(response.status_code, (200, 201), response.content)
+        invoice = Invoice.objects.get(pk=response.json()['id'])
+
+        self.assertEqual(invoice.tds_amount, Decimal('200.00'))
+        self.assertEqual(invoice.tcs_mode, 'line')
+        self.assertEqual(invoice.tcs_amount, Decimal('150.00'))
+        self.assertEqual(invoice.gross_total, Decimal('11950.00'))
+        self.assertEqual(invoice.net_settlement, Decimal('11750.00'))
+        self.assertEqual(invoice.total, invoice.net_settlement)
+        self.assertEqual(
+            list(invoice.lines.order_by('position').values_list('tcs_amount', flat=True)),
+            [Decimal('50.00'), Decimal('100.00')],
+        )
 
     def test_disabled_invoice_line_preserves_tds_selection_without_deduction(self):
         payload = {

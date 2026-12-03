@@ -1710,6 +1710,8 @@ function openPaymentReceivedRefundModal(payment, onDone) {
     </div><div data-pr-refund-error class="hp" style="margin-top:8px;"></div>`,
     footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn p" type="button" data-pr-refund-submit>Process Refund</button>',
   });
+  let refundFingerprint = '';
+  let refundIdempotencyKey = '';
   modal.el.addEventListener('click', async event => {
     const button = event.target.closest('[data-pr-refund-submit]');
     if (!button || button.disabled) return;
@@ -1721,7 +1723,17 @@ function openPaymentReceivedRefundModal(payment, onDone) {
     }
     button.disabled = true;
     try {
-      await api(`payments-received/${payment.id}/refund/`, { method: 'POST', body: { amount } });
+      const fingerprint = JSON.stringify({ payment_id: payment.id, amount: amount.toFixed(2) });
+      if (fingerprint !== refundFingerprint) {
+        refundFingerprint = fingerprint;
+        refundIdempotencyKey = window.crypto?.randomUUID
+          ? window.crypto.randomUUID()
+          : `payment-refund-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      }
+      await api(`payments-received/${payment.id}/refund/`, {
+        method: 'POST',
+        body: { amount, idempotency_key: refundIdempotencyKey },
+      });
       toast(`Refund of ${inr(amount)} processed.`, 'ok');
       modal.close();
       if (onDone) await onDone();

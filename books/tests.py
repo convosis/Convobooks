@@ -15,7 +15,8 @@ from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, TestCase
+from django.db import ProgrammingError
+from django.test import Client, RequestFactory, TestCase
 from django.test.utils import override_settings
 from django.utils import timezone
 
@@ -98,6 +99,144 @@ class BaseAccountingTestCase(TestCase):
             bank_balance=Decimal('100000.00'),
             gl_account=self.gl_cash
         )
+
+
+class ApiErrorSanitizationTests(BaseAccountingTestCase):
+    def test_unexpected_database_error_is_logged_and_not_returned_to_client(self):
+        from books.api import api_view
+
+        request = RequestFactory().post('/api/invoices/')
+        request.user = self.admin_user
+
+        @api_view
+        def failing_endpoint(_request):
+            raise ProgrammingError('column books_paymentreceived.refunded_amount does not exist')
+
+        with self.assertLogs('books.api', level='ERROR') as captured:
+            response = failing_endpoint(request)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn(
+            b'books_paymentreceived.refunded_amount',
+            response.content,
+        )
+        self.assertIn(b'Please try again', response.content)
+        self.assertIn('books_paymentreceived.refunded_amount', '\n'.join(captured.output))
+
+    def test_invoice_and_payment_retries_with_same_key_create_once(self):
+        self.client.force_login(self.admin_user)
+        today = timezone.localdate()
+        invoice_payload = {
+            'customer': self.customer.pk,
+            'date': today.isoformat(),
+            'due_date': (today + timedelta(days=30)).isoformat(),
+            'idempotency_key': 'invoice-retry-test',
+            'lines': [{
+                'item': self.item.pk,
+                'description': 'Retry-safe invoice item',
+                'quantity': '1',
+                'rate': '1000.00',
+                'gst_rate': '18.00',
+            }],
+        }
+
+        invoice_first = self.client.post(
+            '/api/invoices/',
+            data=json.dumps(invoice_payload),
+            content_type='application/json',
+        )
+        invoice_retry = self.client.post(
+            '/api/invoices/',
+            data=json.dumps(invoice_payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(invoice_first.status_code, 201, invoice_first.content)
+        self.assertEqual(invoice_retry.status_code, 200, invoice_retry.content)
+        self.assertEqual(invoice_first.json()['id'], invoice_retry.json()['id'])
+        self.assertEqual(Invoice.objects.filter(customer=self.customer).count(), 1)
+
+        payment_payload = {
+            'customer': self.customer.pk,
+            'date': today.isoformat(),
+            'bank_account_id': self.bank_hdfc.pk,
+            'amount': '25.00',
+            'mode': 'bank_transfer',
+            'idempotency_key': 'payment-received-retry-test',
+        }
+        payment_first = self.client.post(
+            '/api/payments-received/',
+            data=json.dumps(payment_payload),
+            content_type='application/json',
+        )
+        payment_retry = self.client.post(
+            '/api/payments-received/',
+            data=json.dumps(payment_payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(payment_first.status_code, 201, payment_first.content)
+        self.assertEqual(payment_retry.status_code, 200, payment_retry.content)
+        self.assertEqual(payment_first.json()['id'], payment_retry.json()['id'])
+        self.assertEqual(PaymentReceived.objects.filter(customer=self.customer).count(), 1)
+
+    def test_payment_refund_retries_are_idempotent_and_distinct_refunds_post_separately(self):
+        self.client.force_login(self.admin_user)
+        payment = PaymentReceived.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='PR-REFUND-RETRY-TEST',
+            date=timezone.localdate(),
+            amount=Decimal('100.00'),
+            mode='bank_transfer',
+            bank_account=self.bank_hdfc,
+            status='paid',
+        )
+        refund_url = f'/api/payments-received/{payment.pk}/refund/'
+        first_payload = {'amount': '25.00', 'idempotency_key': 'refund-retry-test'}
+        first = self.client.post(
+            refund_url,
+            data=json.dumps(first_payload),
+            content_type='application/json',
+        )
+        retry = self.client.post(
+            refund_url,
+            data=json.dumps(first_payload),
+            content_type='application/json',
+        )
+
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(retry.status_code, 200, retry.content)
+        payment.refresh_from_db()
+        self.bank_hdfc.refresh_from_db()
+        self.assertEqual(payment.refunded_amount, Decimal('25.00'))
+        self.assertEqual(self.bank_hdfc.current_balance, Decimal('249975.00'))
+        self.assertEqual(
+            Journal.objects.filter(
+                entry_type='payment_in_refund',
+                reference='PR-REFUND-RETRY-TEST-REF-2500',
+            ).count(),
+            1,
+        )
+
+        second_refund = self.client.post(
+            refund_url,
+            data=json.dumps({'amount': '10.00', 'idempotency_key': 'refund-retry-test-2'}),
+            content_type='application/json',
+        )
+        self.assertEqual(second_refund.status_code, 200, second_refund.content)
+        payment.refresh_from_db()
+        self.bank_hdfc.refresh_from_db()
+        self.assertEqual(payment.refunded_amount, Decimal('35.00'))
+        self.assertEqual(self.bank_hdfc.current_balance, Decimal('249965.00'))
+        self.assertEqual(
+            Journal.objects.filter(
+                entry_type='payment_in_refund',
+                reference__startswith='PR-REFUND-RETRY-TEST-REF-',
+            ).count(),
+            2,
+        )
+
 
 class TestAuthAndRBAC(BaseAccountingTestCase):
     """Test login, session management, and role-based access control."""

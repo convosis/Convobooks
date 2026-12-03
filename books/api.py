@@ -428,9 +428,9 @@ def api_view(fn):
                 return j({'error': 'Conflict', 'message': str(e), 'errors': {}}, 409)
             if isinstance(e, IdempotencyPayloadMismatchError):
                 return j({'error': 'Idempotency Payload Mismatch', 'message': str(e), 'errors': {}}, 409)
-            import traceback
-            traceback.print_exc()
-            return j({'error': 'Internal server error.', 'message': str(e), 'errors': {}}, 500)
+            logger.exception('Unhandled exception while processing API request')
+            message = 'A server error occurred while processing your request. Please try again.'
+            return j({'error': 'Internal server error.', 'message': message, 'errors': {}}, 500)
     return wrapper
 
 def safe_cell(v):
@@ -1947,6 +1947,33 @@ def _parse_tds_tax_rate(val):
             return Decimal(m2.group(1))
         return Decimal('0.00')
 
+def _document_tcs_settings(data, current=None):
+    raw_rate = data.get('tcs_rate')
+    if raw_rate is None and str(data.get('tax_type') or '').lower() == 'tcs':
+        raw_rate = data.get('tds_tcs_tax')
+    if raw_rate is None:
+        raw_rate = getattr(current, 'tcs_rate', Decimal('0.00'))
+    try:
+        rate = Decimal(str(raw_rate or 0))
+    except Exception:
+        raise ApiError(400, 'Enter a valid TCS rate.', {'tcs_rate': 'Enter a valid TCS rate.'})
+    if not rate.is_finite() or rate < 0 or rate > 100:
+        raise ApiError(400, 'TCS rate must be between 0 and 100.', {'tcs_rate': 'TCS rate must be between 0 and 100.'})
+
+    raw_mode = data.get('tcs_mode')
+    if raw_mode is None or str(raw_mode).strip() == '':
+        mode = getattr(current, 'tcs_mode', None)
+        if mode not in ('none', 'line', 'transaction'):
+            mode = 'transaction' if rate > 0 else 'none'
+    else:
+        mode = str(raw_mode).lower().strip()
+    if mode not in ('none', 'line', 'transaction'):
+        raise ApiError(400, 'Select a valid TCS mode.', {'tcs_mode': 'Select a valid TCS mode.'})
+    section = str(data.get('tcs_section', getattr(current, 'tcs_section', '')) or '').strip()
+    if len(section) > 50:
+        raise ApiError(400, 'TCS section must be 50 characters or fewer.', {'tcs_section': 'TCS section must be 50 characters or fewer.'})
+    return mode, rate, section
+
 def parse_lines(raw, org=None):
     msg = 'Add at least one line item.'
     if not isinstance(raw, list) or not raw:
@@ -2016,6 +2043,15 @@ def parse_lines(raw, org=None):
         tds_section = c.text('tds_section', max_len=50) or ''
         raw_tds_amt = c.number('tds_amount', lo=Decimal('0'), default=Decimal('0.00'))
         tds_amount = raw_tds_amt if raw_tds_amt is not None else Decimal('0.00')
+        raw_tcs_app = r.get('tcs_applicable')
+        if raw_tcs_app is None:
+            tcs_applicable = None
+        else:
+            tcs_applicable = c.boolean('tcs_applicable', default=False)
+        tcs_rate = c.number('tcs_rate', lo=Decimal('0'), hi=Decimal('100'), default=Decimal('0'))
+        tcs_section = c.text('tcs_section', max_len=50) or ''
+        raw_tcs_amt = c.number('tcs_amount', lo=Decimal('0'), default=Decimal('0.00'))
+        tcs_amount = raw_tcs_amt if raw_tcs_amt is not None else Decimal('0.00')
         wh_id = c.integer('warehouse_id', lo=1, default=None)
         if not wh_id:
             wh_id = c.integer('warehouse', lo=1, default=None)
@@ -2043,7 +2079,9 @@ def parse_lines(raw, org=None):
                         'discount_type': disc_type or ('amount' if discount_amount > 0 else 'percentage'),
                         'gst_rate': gst, 'position': i,
                         'tds_applicable': tds_applicable, 'tds_rate': tds_rate,
-                        'tds_section': tds_section, 'tds_amount': tds_amount})
+                        'tds_section': tds_section, 'tds_amount': tds_amount,
+                        'tcs_applicable': tcs_applicable, 'tcs_rate': tcs_rate,
+                        'tcs_section': tcs_section, 'tcs_amount': tcs_amount})
     if errors:
         raise ApiError(400, 'Please correct the line items.', {'lines': ' | '.join(errors)})
     return out
@@ -2467,6 +2505,14 @@ class DocResource(Resource):
              'tds_tax_rate': getattr(o, 'tds_tax_rate', Decimal('0.00')) or Decimal('0.00'),
              'tds_amount': getattr(o, 'tds_amount', Decimal('0.00')) or Decimal('0.00'),
              'tds_section': getattr(o, 'tds_section', '') or '',
+             'tds_taxable_base': getattr(o, 'tds_taxable_base', Decimal('0.00')) or Decimal('0.00'),
+             'tcs_mode': getattr(o, 'tcs_mode', 'none') or 'none',
+             'tcs_rate': getattr(o, 'tcs_rate', Decimal('0.00')) or Decimal('0.00'),
+             'tcs_amount': getattr(o, 'tcs_amount', Decimal('0.00')) or Decimal('0.00'),
+             'tcs_section': getattr(o, 'tcs_section', '') or '',
+             'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Decimal('0.00')) or Decimal('0.00'),
+             'gross_total': getattr(o, 'gross_total', o.total) or Decimal('0.00'),
+             'net_settlement': getattr(o, 'net_settlement', o.total) or Decimal('0.00'),
              'status': (o.status if isinstance(o, Quote) else display_status(o, self.posted, timezone.localdate())), 'raw_status': o.status,
              'subtotal': o.subtotal, 'total': o.total, 'paid': paid,
              'balance': max(Z, o.total - paid) if o.status != 'void' else Z,
@@ -2687,6 +2733,12 @@ class DocResource(Resource):
                              'tds_rate': getattr(l, 'tds_rate', Decimal('0.00')) or Decimal('0.00'),
                              'tds_section': getattr(l, 'tds_section', '') or '',
                              'tds_amount': getattr(l, 'tds_amount', Decimal('0.00')) or Decimal('0.00'),
+                             'tds_taxable_base': getattr(l, 'tds_taxable_base', Decimal('0.00')) or Decimal('0.00'),
+                             'tcs_applicable': getattr(l, 'tcs_applicable', False),
+                             'tcs_rate': getattr(l, 'tcs_rate', Decimal('0.00')) or Decimal('0.00'),
+                             'tcs_section': getattr(l, 'tcs_section', '') or '',
+                             'tcs_amount': getattr(l, 'tcs_amount', Decimal('0.00')) or Decimal('0.00'),
+                             'tcs_taxable_base': getattr(l, 'tcs_taxable_base', Decimal('0.00')) or Decimal('0.00'),
                              'line_total': l.line_total,
                              'warehouse_id': getattr(l, 'warehouse_id', None) or (l.item.warehouse_id if l.item else None),
                              'warehouse_code': getattr(l, 'warehouse_code', '') or (l.item.warehouse_code if l.item else ''),
@@ -2777,7 +2829,7 @@ class DocResource(Resource):
                         c.err('business_location_id', 'You are not assigned to this business location.')
                     head['business_location'] = business_location
                     head['location'] = business_location.name
-        for num_fld in ('adjustment', 'tcs_rate', 'tcs_amount', 'discount_percent'):
+        for num_fld in ('adjustment', 'discount_percent'):
             if num_fld in data:
                 head[num_fld] = str(data.get(num_fld) or '0').strip()
         tds_mode = str(data.get('tds_mode') or 'none').lower().strip()
@@ -2788,9 +2840,28 @@ class DocResource(Resource):
                 tds_mode = 'none'
         tds_tax_rate = _parse_tds_tax_rate(data.get('tds_tax_rate') or data.get('tds_tcs_tax') or 0)
         tds_section = str(data.get('tds_section') or '').strip()
+        tcs_rate = c.number(
+            'tcs_rate', lo=Decimal('0'), hi=Decimal('100'),
+            default=_parse_tds_tax_rate(data.get('tds_tcs_tax') or 0),
+        )
+        tcs_section = str(data.get('tcs_section') or '').strip()
+        requested_tcs_mode = str(data.get('tcs_mode') or '').lower().strip()
+        if requested_tcs_mode and requested_tcs_mode not in ('none', 'line', 'transaction'):
+            c.err('tcs_mode', 'Select a valid TCS mode.')
+        if requested_tcs_mode:
+            tcs_mode = requested_tcs_mode
+        elif str(data.get('tax_type') or '').lower() == 'tcs' and tcs_rate > 0:
+            tcs_mode = 'transaction'
+        elif tcs_rate > 0:
+            tcs_mode = 'transaction'
+        else:
+            tcs_mode = 'none'
         head['tds_mode'] = tds_mode
         head['tds_tax_rate'] = tds_tax_rate
         head['tds_section'] = tds_section
+        head['tcs_mode'] = tcs_mode
+        head['tcs_rate'] = tcs_rate
+        head['tcs_section'] = tcs_section
         if 'signature_data' in data:
             head['signature_data'] = str(data.get('signature_data') or '')
         if 'signed_by' in data:
@@ -2809,8 +2880,14 @@ class DocResource(Resource):
         tds_mode = head.get('tds_mode', 'none')
         tds_tax_rate = Decimal(str(head.get('tds_tax_rate') or 0))
         tds_section = head.get('tds_section', '')
+        tcs_mode = head.get('tcs_mode', 'none')
+        tcs_rate = Decimal(str(head.get('tcs_rate') or 0))
+        tcs_section = head.get('tcs_section', '')
+        adjustment = Decimal(str(head.get('adjustment', getattr(obj, 'adjustment', Z)) or 0))
         comp, tot = compute(lines, intra, is_tax_inclusive=is_tax_inclusive,
-                            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section)
+                            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
+                            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+                            adjustment=adjustment)
         model_fields = {f.name for f in obj._meta.fields}
         for k, v in head.items():
             if k in model_fields:
@@ -2827,21 +2904,10 @@ class DocResource(Resource):
         if 'adjustment' in head:
             obj.adjustment = head['adjustment']
         if isinstance(obj, Quote):
-            adj = getattr(obj, 'adjustment', Decimal('0.00')) or Decimal('0.00')
-            tax_type = getattr(obj, 'tax_type', 'tds')
-            if tax_type == 'tcs':
-                tcs_rate = getattr(obj, 'tds_tcs_tax', Decimal('0.00')) or Decimal('0.00')
-                tcs_amt = q2(tot['subtotal'] * tcs_rate / Decimal('100'))
-                obj.total = max(Decimal('0.00'), tot['subtotal'] + tot['cgst'] + tot['sgst'] + tot['igst'] + tcs_amt + adj)
-            else:
-                obj.total = max(Decimal('0.00'), obj.total + adj)
-                if tds_mode == 'transaction':
-                    obj.tds_tcs_tax = obj.tds_tax_rate
-        elif isinstance(obj, Invoice):
-            adj = Decimal(str(head.get('adjustment') or 0)) if head.get('adjustment') else Decimal('0.00')
-            tcs = Decimal(str(head.get('tcs_amount') or 0)) if head.get('tcs_amount') else Decimal('0.00')
-            if adj or tcs:
-                obj.total = max(Decimal('0.00'), obj.total + adj + tcs)
+            if getattr(obj, 'tax_type', 'tds') == 'tcs':
+                obj.tds_tcs_tax = obj.tcs_rate
+            elif tds_mode == 'transaction':
+                obj.tds_tcs_tax = obj.tds_tax_rate
         obj.save()
         obj.lines.all().delete()
         self.Line.objects.bulk_create([self.Line(**{self.line_fk: obj}, item=l['item'],
@@ -2857,6 +2923,12 @@ class DocResource(Resource):
                                                  tds_rate=l.get('tds_rate', Decimal('0.00')),
                                                  tds_section=l.get('tds_section', ''),
                                                  tds_amount=l.get('tds_amount', Decimal('0.00')),
+                                                 tds_taxable_base=l.get('tds_taxable_base', Z),
+                                                 tcs_applicable=l.get('tcs_applicable', False),
+                                                 tcs_rate=l.get('tcs_rate', Z),
+                                                 tcs_section=l.get('tcs_section', ''),
+                                                 tcs_amount=l.get('tcs_amount', Z),
+                                                 tcs_taxable_base=l.get('tcs_taxable_base', Z),
                                                  line_total=l['line_total'], position=l['position']) for l in comp])
 
     def create(self, data, user):
@@ -3775,6 +3847,14 @@ class QuoteResource(DocResource):
                 tds_tax_rate=getattr(obj, 'tds_tax_rate', Z),
                 tds_section=getattr(obj, 'tds_section', ''),
                 tds_amount=getattr(obj, 'tds_amount', Z),
+                tds_taxable_base=getattr(obj, 'tds_taxable_base', Z),
+                tcs_mode=getattr(obj, 'tcs_mode', 'none'),
+                tcs_rate=getattr(obj, 'tcs_rate', Z),
+                tcs_section=getattr(obj, 'tcs_section', ''),
+                tcs_amount=getattr(obj, 'tcs_amount', Z),
+                tcs_taxable_base=getattr(obj, 'tcs_taxable_base', Z),
+                gross_total=getattr(obj, 'gross_total', obj.total),
+                net_settlement=getattr(obj, 'net_settlement', obj.total),
                 billing_address_data=getattr(obj, 'billing_address_data', None) or {},
                 shipping_address_data=getattr(obj, 'shipping_address_data', None) or {},
                 custom_fields_data=getattr(obj, 'custom_fields_data', None) or {}
@@ -3796,6 +3876,12 @@ class QuoteResource(DocResource):
                     tds_rate=getattr(l, 'tds_rate', Z),
                     tds_section=getattr(l, 'tds_section', ''),
                     tds_amount=getattr(l, 'tds_amount', Z),
+                    tds_taxable_base=getattr(l, 'tds_taxable_base', Z),
+                    tcs_applicable=getattr(l, 'tcs_applicable', False),
+                    tcs_rate=getattr(l, 'tcs_rate', Z),
+                    tcs_section=getattr(l, 'tcs_section', ''),
+                    tcs_amount=getattr(l, 'tcs_amount', Z),
+                    tcs_taxable_base=getattr(l, 'tcs_taxable_base', Z),
                     line_total=l.line_total,
                     position=l.position
                 )
@@ -3863,6 +3949,14 @@ class QuoteResource(DocResource):
                 tds_tax_rate=getattr(obj, 'tds_tax_rate', Z),
                 tds_section=getattr(obj, 'tds_section', ''),
                 tds_amount=getattr(obj, 'tds_amount', Z),
+                tds_taxable_base=getattr(obj, 'tds_taxable_base', Z),
+                tcs_mode=getattr(obj, 'tcs_mode', 'none'),
+                tcs_rate=getattr(obj, 'tcs_rate', Z),
+                tcs_section=getattr(obj, 'tcs_section', ''),
+                tcs_amount=getattr(obj, 'tcs_amount', Z),
+                tcs_taxable_base=getattr(obj, 'tcs_taxable_base', Z),
+                gross_total=getattr(obj, 'gross_total', obj.total),
+                net_settlement=getattr(obj, 'net_settlement', obj.total),
                 billing_address_data=getattr(obj, 'billing_address_data', None) or {},
                 shipping_address_data=getattr(obj, 'shipping_address_data', None) or {},
                 custom_fields_data=getattr(obj, 'custom_fields_data', None) or {}
@@ -3884,6 +3978,12 @@ class QuoteResource(DocResource):
                     tds_rate=getattr(l, 'tds_rate', Z),
                     tds_section=getattr(l, 'tds_section', ''),
                     tds_amount=getattr(l, 'tds_amount', Z),
+                    tds_taxable_base=getattr(l, 'tds_taxable_base', Z),
+                    tcs_applicable=getattr(l, 'tcs_applicable', False),
+                    tcs_rate=getattr(l, 'tcs_rate', Z),
+                    tcs_section=getattr(l, 'tcs_section', ''),
+                    tcs_amount=getattr(l, 'tcs_amount', Z),
+                    tcs_taxable_base=getattr(l, 'tcs_taxable_base', Z),
                     line_total=l.line_total,
                     position=l.position
                 )
@@ -5273,7 +5373,8 @@ class PaymentReceivedResource(PaymentResource):
         elif name == 'refund':
             if obj.status in ('draft', 'void', 'refunded'):
                 raise ApiError(409, 'Draft, void, or fully refunded receipts cannot be refunded.')
-            raw_amount = body(request).get('amount')
+            request_data = body(request)
+            raw_amount = request_data.get('amount')
             if raw_amount in (None, ''):
                 raise ApiError(400, 'Enter a refund amount.', {'amount': 'Refund amount is required.'})
             try:
@@ -5284,78 +5385,116 @@ class PaymentReceivedResource(PaymentResource):
                 raise ApiError(400, 'Refund amount must be greater than zero.', {
                     'amount': 'Refund amount must be greater than zero.'
                 })
-            with transaction.atomic():
-                pay = PaymentReceived.objects.select_for_update().get(
-                    pk=obj.pk, organization=obj.organization
-                )
-                cash_received = self._cash_received(pay.amount, pay.payment_type, pay.tax_amount)
-                refunded = q2(pay.refunded_amount)
-                refundable = q2(cash_received - refunded)
-                if amount > refundable:
-                    raise ApiError(400, 'Refund amount exceeds the refundable balance.', {
-                        'amount': f'Only {refundable} is refundable.'
-                    })
-                remaining_refund = amount
-                for allocation in pay.allocations.select_for_update().select_related('invoice').order_by('id'):
-                    if remaining_refund <= Z:
-                        break
-                    released = min(allocation.amount, remaining_refund)
-                    allocation.amount -= released
-                    remaining_refund = q2(remaining_refund - released)
-                    if allocation.amount <= Z:
-                        allocation.delete()
-                    else:
-                        allocation.save(update_fields=['amount'])
-                    self._sync_invoice_status(allocation.invoice)
+            idempotency_key = (
+                request.headers.get('Idempotency-Key')
+                or request.headers.get('X-Idempotency-Key')
+                or request_data.get('idempotency_key')
+            )
+            idempotency_claim = None
+            if idempotency_key:
+                from .idempotency import IdempotencyManager
 
-                if pay.bank_account:
-                    pay.bank_account.current_balance -= amount
-                    pay.bank_account.bank_balance -= amount
-                    pay.bank_account.save(update_fields=['current_balance', 'bank_balance'])
-                    BankTransaction.objects.create(
-                        organization=pay.organization,
-                        bank_account=pay.bank_account,
-                        date=timezone.localdate(),
-                        description=f'Refund of Payment Received {pay.number}',
-                        reference=pay.reference or pay.number,
-                        transaction_type='Payment Refund',
-                        payee=pay.customer.name,
-                        withdrawal=amount,
-                        deposit=Z,
-                        balance=pay.bank_account.current_balance,
-                        status='categorized',
-                        matched_entity_type='payment_received_refund',
-                        matched_entity_id=pay.pk,
+                acquired, cached_response, idempotency_claim = IdempotencyManager.acquire(
+                    organization=obj.organization,
+                    operation_type='api:payments-received:refund',
+                    idempotency_key=str(idempotency_key).strip(),
+                    payload={'payment_id': obj.pk, 'amount': str(amount)},
+                    resource_type='payments-received',
+                    resource_id=obj.pk,
+                )
+                if not acquired:
+                    return j(cached_response, 200)
+
+            try:
+                with transaction.atomic():
+                    pay = PaymentReceived.objects.select_for_update().get(
+                        pk=obj.pk, organization=obj.organization
+                    )
+                    cash_received = self._cash_received(pay.amount, pay.payment_type, pay.tax_amount)
+                    refunded = q2(pay.refunded_amount)
+                    refundable = q2(cash_received - refunded)
+                    if amount > refundable:
+                        raise ApiError(400, 'Refund amount exceeds the refundable balance.', {
+                            'amount': f'Only {refundable} is refundable.'
+                        })
+                    remaining_refund = amount
+                    for allocation in pay.allocations.select_for_update().select_related('invoice').order_by('id'):
+                        if remaining_refund <= Z:
+                            break
+                        released = min(allocation.amount, remaining_refund)
+                        allocation.amount -= released
+                        remaining_refund = q2(remaining_refund - released)
+                        if allocation.amount <= Z:
+                            allocation.delete()
+                        else:
+                            allocation.save(update_fields=['amount'])
+                        self._sync_invoice_status(allocation.invoice)
+
+                    if pay.bank_account:
+                        pay.bank_account.current_balance -= amount
+                        pay.bank_account.bank_balance -= amount
+                        pay.bank_account.save(update_fields=['current_balance', 'bank_balance'])
+                        BankTransaction.objects.create(
+                            organization=pay.organization,
+                            bank_account=pay.bank_account,
+                            date=timezone.localdate(),
+                            description=f'Refund of Payment Received {pay.number}',
+                            reference=pay.reference or pay.number,
+                            transaction_type='Payment Refund',
+                            payee=pay.customer.name,
+                            withdrawal=amount,
+                            deposit=Z,
+                            balance=pay.bank_account.current_balance,
+                            status='categorized',
+                            matched_entity_type='payment_received_refund',
+                            matched_entity_id=pay.pk,
+                            business_location=pay.business_location,
+                        )
+                    acc_code = '1000' if pay.mode == 'cash' else '1010'
+                    if pay.bank_account and getattr(pay.bank_account, 'gl_account', None):
+                        acc_code = pay.bank_account.gl_account.code
+                    refund_reference = f'{pay.number}-REF-{int((refunded + amount) * 100)}'
+                    services.post_journal_entry(
+                        timezone.localdate(), 'payment_in_refund', refund_reference,
+                        f'Refund of payment {pay.number}',
+                        [
+                            ('1200', amount, Z, f'Refund receivable adjustment for {pay.number}'),
+                            (acc_code, Z, amount, f'Refund payout for {pay.number}'),
+                        ],
+                        request.user,
+                        org=pay.organization,
                         business_location=pay.business_location,
                     )
-                acc_code = '1000' if pay.mode == 'cash' else '1010'
-                if pay.bank_account and getattr(pay.bank_account, 'gl_account', None):
-                    acc_code = pay.bank_account.gl_account.code
-                services.post_journal_entry(
-                    timezone.localdate(), 'payment_in_refund', pay.number,
-                    f'Refund of payment {pay.number}',
-                    [
-                        ('1200', amount, Z, f'Refund receivable adjustment for {pay.number}'),
-                        (acc_code, Z, amount, f'Refund payout for {pay.number}'),
-                    ],
-                    request.user,
-                    org=pay.organization,
-                    business_location=pay.business_location,
-                )
-                pay.refunded_amount = q2(refunded + amount)
-                pay.status = 'refunded' if pay.refunded_amount >= cash_received else 'partially_refunded'
-                pay.save(update_fields=['refunded_amount', 'status'])
-                services.log_audit(
-                    request.user, 'refund', 'PaymentReceived', pay.pk,
-                    f'Refunded ₹{amount} on payment {pay.number}',
-                    org=pay.organization, module='sales', submodule='payments_received',
-                )
-                return j({
-                    'status': 'ok',
-                    'refunded_amount': str(pay.refunded_amount),
-                    'remaining_refundable': str(q2(cash_received - pay.refunded_amount)),
-                    'payment_status': pay.status,
-                })
+                    pay.refunded_amount = q2(refunded + amount)
+                    pay.status = 'refunded' if pay.refunded_amount >= cash_received else 'partially_refunded'
+                    pay.save(update_fields=['refunded_amount', 'status'])
+                    services.log_audit(
+                        request.user, 'refund', 'PaymentReceived', pay.pk,
+                        f'Refunded ₹{amount} on payment {pay.number}',
+                        org=pay.organization, module='sales', submodule='payments_received',
+                    )
+                    response_data = {
+                        'status': 'ok',
+                        'refunded_amount': str(pay.refunded_amount),
+                        'remaining_refundable': str(q2(cash_received - pay.refunded_amount)),
+                        'payment_status': pay.status,
+                    }
+                    if idempotency_claim:
+                        from .idempotency import IdempotencyManager
+
+                        IdempotencyManager.complete(
+                            idempotency_claim,
+                            response_data,
+                            resource_id=pay.pk,
+                            resource_type='payments-received',
+                        )
+                return j(response_data)
+            except Exception as exc:
+                if idempotency_claim:
+                    from .idempotency import IdempotencyManager
+
+                    IdempotencyManager.fail(idempotency_claim, str(exc))
+                raise
         elif name in ('void', 'reverse'):
             if obj.status == 'void':
                 raise ApiError(400, f'Payment {obj.number} is already void.')
@@ -7610,6 +7749,14 @@ class SalesOrderResource(Resource):
             'tds_tax_rate': getattr(o, 'tds_tax_rate', Z),
             'tds_section': getattr(o, 'tds_section', '') or '',
             'tds_amount': getattr(o, 'tds_amount', Z),
+            'tds_taxable_base': getattr(o, 'tds_taxable_base', Z),
+            'tcs_mode': getattr(o, 'tcs_mode', 'none') or 'none',
+            'tcs_rate': getattr(o, 'tcs_rate', Z),
+            'tcs_section': getattr(o, 'tcs_section', '') or '',
+            'tcs_amount': getattr(o, 'tcs_amount', Z),
+            'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Z),
+            'gross_total': getattr(o, 'gross_total', o.total),
+            'net_settlement': getattr(o, 'net_settlement', o.total),
             'lines_count': o.lines.count(),
             'signature_data': getattr(o, 'signature_data', '') or '',
             'signed_by': getattr(o, 'signed_by', '') or '',
@@ -7677,6 +7824,12 @@ class SalesOrderResource(Resource):
                     'tds_rate': getattr(l, 'tds_rate', Z),
                     'tds_section': getattr(l, 'tds_section', '') or '',
                     'tds_amount': getattr(l, 'tds_amount', Z),
+                    'tds_taxable_base': getattr(l, 'tds_taxable_base', Z),
+                    'tcs_applicable': getattr(l, 'tcs_applicable', False),
+                    'tcs_rate': getattr(l, 'tcs_rate', Z),
+                    'tcs_section': getattr(l, 'tcs_section', '') or '',
+                    'tcs_amount': getattr(l, 'tcs_amount', Z),
+                    'tcs_taxable_base': getattr(l, 'tcs_taxable_base', Z),
                     'position': l.position,
                 }
                 for l in o.lines.all().order_by('position', 'id')
@@ -7770,6 +7923,7 @@ class SalesOrderResource(Resource):
         except Exception:
             tds_tax_rate = Z
         tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
 
         so = SalesOrder.objects.create(
             organization=user_org,
@@ -7783,7 +7937,8 @@ class SalesOrderResource(Resource):
             salesperson=salesperson, project_name=project_name, subject=subject,
             billing_address_data=billing_addr, shipping_address_data=shipping_addr,
             custom_fields_data=cf_data,
-            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section
+            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
+            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
         )
         lines = parse_lines(data.get('lines', []), org=user_org)
         intra = is_intra_state(so.place_of_supply, user_org.state if user_org else Organization.get().state)
@@ -7803,7 +7958,13 @@ class SalesOrderResource(Resource):
                 tds_applicable=l.get('tds_applicable', False),
                 tds_section=l.get('tds_section', ''),
                 tds_rate=l.get('tds_rate', Z),
-                tds_amount=l.get('tds_amount', Z)
+                tds_amount=l.get('tds_amount', Z),
+                tds_taxable_base=l.get('tds_taxable_base', Z),
+                tcs_applicable=l.get('tcs_applicable', False),
+                tcs_rate=l.get('tcs_rate', Z),
+                tcs_section=l.get('tcs_section', ''),
+                tcs_amount=l.get('tcs_amount', Z),
+                tcs_taxable_base=l.get('tcs_taxable_base', Z)
             )
         services.log_audit(user, 'create', 'SalesOrder', so.number, f"Created sales order {so.number} for {cust.name} (₹{so.total})")
         return so
@@ -7913,13 +8074,16 @@ class SalesOrderResource(Resource):
                 obj.tds_tax_rate = Z
         if 'tds_section' in data:
             obj.tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
+        obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
 
         if 'lines' in data:
             lines = parse_lines(data.get('lines', []))
             intra = is_intra_state(obj.place_of_supply, Organization.get().state)
             comp, tot = compute(
                 lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
-                tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section
+                tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
+                tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
             )
             for k, v in tot.items():
                 setattr(obj, k, v)
@@ -7934,7 +8098,13 @@ class SalesOrderResource(Resource):
                     tds_applicable=l.get('tds_applicable', False),
                     tds_section=l.get('tds_section', ''),
                     tds_rate=l.get('tds_rate', Z),
-                    tds_amount=l.get('tds_amount', Z)
+                    tds_amount=l.get('tds_amount', Z),
+                    tds_taxable_base=l.get('tds_taxable_base', Z),
+                    tcs_applicable=l.get('tcs_applicable', False),
+                    tcs_rate=l.get('tcs_rate', Z),
+                    tcs_section=l.get('tcs_section', ''),
+                    tcs_amount=l.get('tcs_amount', Z),
+                    tcs_taxable_base=l.get('tcs_taxable_base', Z)
                 )
         else:
             obj.save()
@@ -8010,6 +8180,14 @@ class SalesOrderResource(Resource):
                 tds_tax_rate=getattr(obj, 'tds_tax_rate', Z),
                 tds_section=getattr(obj, 'tds_section', ''),
                 tds_amount=getattr(obj, 'tds_amount', Z),
+                tds_taxable_base=getattr(obj, 'tds_taxable_base', Z),
+                tcs_mode=getattr(obj, 'tcs_mode', 'none'),
+                tcs_rate=getattr(obj, 'tcs_rate', Z),
+                tcs_section=getattr(obj, 'tcs_section', ''),
+                tcs_amount=getattr(obj, 'tcs_amount', Z),
+                tcs_taxable_base=getattr(obj, 'tcs_taxable_base', Z),
+                gross_total=getattr(obj, 'gross_total', obj.total),
+                net_settlement=getattr(obj, 'net_settlement', obj.total),
                 billing_address_data=getattr(obj, 'billing_address_data', None) or {},
                 shipping_address_data=getattr(obj, 'shipping_address_data', None) or {},
                 custom_fields_data=getattr(obj, 'custom_fields_data', None) or {}
@@ -8031,6 +8209,12 @@ class SalesOrderResource(Resource):
                     tds_rate=getattr(l, 'tds_rate', Z),
                     tds_section=getattr(l, 'tds_section', ''),
                     tds_amount=getattr(l, 'tds_amount', Z),
+                    tds_taxable_base=getattr(l, 'tds_taxable_base', Z),
+                    tcs_applicable=getattr(l, 'tcs_applicable', False),
+                    tcs_rate=getattr(l, 'tcs_rate', Z),
+                    tcs_section=getattr(l, 'tcs_section', ''),
+                    tcs_amount=getattr(l, 'tcs_amount', Z),
+                    tcs_taxable_base=getattr(l, 'tcs_taxable_base', Z),
                     line_total=l.line_total,
                     position=l.position
                 )
@@ -8310,6 +8494,14 @@ class PurchaseOrderResource(Resource):
             'tds_tax_rate': getattr(o, 'tds_tax_rate', Z),
             'tds_section': getattr(o, 'tds_section', '') or '',
             'tds_amount': getattr(o, 'tds_amount', Z),
+            'tds_taxable_base': getattr(o, 'tds_taxable_base', Z),
+            'tcs_mode': getattr(o, 'tcs_mode', 'none') or 'none',
+            'tcs_rate': getattr(o, 'tcs_rate', Z),
+            'tcs_section': getattr(o, 'tcs_section', '') or '',
+            'tcs_amount': getattr(o, 'tcs_amount', Z),
+            'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Z),
+            'gross_total': getattr(o, 'gross_total', o.total),
+            'net_settlement': getattr(o, 'net_settlement', o.total),
             'signature_data': getattr(o, 'signature_data', '') or '',
             'signed_by': getattr(o, 'signed_by', '') or '',
             'signed_at': o.signed_at.isoformat() if getattr(o, 'signed_at', None) else None,
@@ -8360,6 +8552,12 @@ class PurchaseOrderResource(Resource):
              'tds_rate': getattr(l, 'tds_rate', Decimal('0.00')) or Decimal('0.00'),
              'tds_section': getattr(l, 'tds_section', '') or '',
              'tds_amount': getattr(l, 'tds_amount', Decimal('0.00')) or Decimal('0.00'),
+             'tds_taxable_base': getattr(l, 'tds_taxable_base', Z),
+             'tcs_applicable': getattr(l, 'tcs_applicable', False),
+             'tcs_rate': getattr(l, 'tcs_rate', Z),
+             'tcs_section': getattr(l, 'tcs_section', '') or '',
+             'tcs_amount': getattr(l, 'tcs_amount', Z),
+             'tcs_taxable_base': getattr(l, 'tcs_taxable_base', Z),
              'line_total': l.line_total}
             for l in o.lines.all()
         ]
@@ -8430,7 +8628,7 @@ class PurchaseOrderResource(Resource):
         allocation = DocumentNumberAllocation.objects.filter(
             organization=user_org, document_type='purchase_orders', number=num
         ).select_related('series').first() if user_org else None
-        po = tds_mode = str(data.get('tds_mode') or 'none').strip().lower()
+        tds_mode = str(data.get('tds_mode') or 'none').strip().lower()
         if tds_mode not in ('none', 'line', 'transaction'):
             tds_mode = 'none'
         try:
@@ -8438,6 +8636,7 @@ class PurchaseOrderResource(Resource):
         except Exception:
             tds_tax_rate = Z
         tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
 
         po = PurchaseOrder.objects.create(
             organization=user_org,
@@ -8456,7 +8655,9 @@ class PurchaseOrderResource(Resource):
         intra = is_intra_state(po.place_of_supply, Organization.get().state)
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(po.tax_pricing_type == 'tax_inclusive'),
-            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section
+            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
+            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+            adjustment=Decimal(str(data.get('adjustment') or 0))
         )
         for k, v in tot.items():
             setattr(po, k, v)
@@ -8471,7 +8672,13 @@ class PurchaseOrderResource(Resource):
                 tds_applicable=l.get('tds_applicable', False),
                 tds_section=l.get('tds_section', ''),
                 tds_rate=l.get('tds_rate', Z),
-                tds_amount=l.get('tds_amount', Z)
+                tds_amount=l.get('tds_amount', Z),
+                tds_taxable_base=l.get('tds_taxable_base', Z),
+                tcs_applicable=l.get('tcs_applicable', False),
+                tcs_rate=l.get('tcs_rate', Z),
+                tcs_section=l.get('tcs_section', ''),
+                tcs_amount=l.get('tcs_amount', Z),
+                tcs_taxable_base=l.get('tcs_taxable_base', Z)
             )
         services.log_audit(user, 'create', 'PurchaseOrder', po.number, f"Created purchase order {po.number} for {ven.name} (₹{po.total})")
         return po
@@ -8554,10 +8761,24 @@ class PurchaseOrderResource(Resource):
         prev_cf = obj.custom_fields_data or {}
         data.setdefault('custom_fields_data', prev_cf)
         obj.custom_fields_data = _clean_module_custom_fields(c, user_org, user, 'purchase_orders', previous_values=prev_cf)
+        if 'tds_mode' in data:
+            mode = str(data.get('tds_mode') or 'none').strip().lower()
+            obj.tds_mode = mode if mode in ('none', 'line', 'transaction') else 'none'
+        if 'tds_tax_rate' in data:
+            obj.tds_tax_rate = Decimal(str(data.get('tds_tax_rate') or 0))
+        if 'tds_section' in data:
+            obj.tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
+        obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
         head = {'adjustment': data.get('adjustment')}
         lines = parse_lines(data.get('lines', []))
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
-        comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'))
+        comp, tot = compute(
+            lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
+            tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
+            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+            adjustment=Decimal(str(data.get('adjustment', getattr(obj, 'adjustment', 0)) or 0)),
+        )
         for k, v in tot.items():
             if k == 'adjustment' and 'adjustment' in head:
                 continue
@@ -8576,6 +8797,12 @@ class PurchaseOrderResource(Resource):
                 tds_rate=l.get('tds_rate', Z),
                 tds_section=l.get('tds_section', ''),
                 tds_amount=l.get('tds_amount', Z),
+                tds_taxable_base=l.get('tds_taxable_base', Z),
+                tcs_applicable=l.get('tcs_applicable', False),
+                tcs_rate=l.get('tcs_rate', Z),
+                tcs_section=l.get('tcs_section', ''),
+                tcs_amount=l.get('tcs_amount', Z),
+                tcs_taxable_base=l.get('tcs_taxable_base', Z),
                 line_total=l['line_total'], position=l['position']
             )
         services.log_audit(user, 'update', 'PurchaseOrder', obj.number, f"Updated purchase order {obj.number}")
@@ -8639,6 +8866,14 @@ class PurchaseOrderResource(Resource):
                 tds_tax_rate=getattr(obj, 'tds_tax_rate', Z),
                 tds_section=getattr(obj, 'tds_section', ''),
                 tds_amount=getattr(obj, 'tds_amount', Z),
+                tds_taxable_base=getattr(obj, 'tds_taxable_base', Z),
+                tcs_mode=getattr(obj, 'tcs_mode', 'none'),
+                tcs_rate=getattr(obj, 'tcs_rate', Z),
+                tcs_section=getattr(obj, 'tcs_section', ''),
+                tcs_amount=getattr(obj, 'tcs_amount', Z),
+                tcs_taxable_base=getattr(obj, 'tcs_taxable_base', Z),
+                gross_total=getattr(obj, 'gross_total', obj.total),
+                net_settlement=getattr(obj, 'net_settlement', obj.total),
                 billing_address_data=getattr(obj, 'billing_address_data', None) or {},
                 shipping_address_data=getattr(obj, 'shipping_address_data', None) or {},
                 custom_fields_data=getattr(obj, 'custom_fields_data', None) or {}
@@ -8660,6 +8895,12 @@ class PurchaseOrderResource(Resource):
                     tds_rate=getattr(l, 'tds_rate', Z),
                     tds_section=getattr(l, 'tds_section', ''),
                     tds_amount=getattr(l, 'tds_amount', Z),
+                    tds_taxable_base=getattr(l, 'tds_taxable_base', Z),
+                    tcs_applicable=getattr(l, 'tcs_applicable', False),
+                    tcs_rate=getattr(l, 'tcs_rate', Z),
+                    tcs_section=getattr(l, 'tcs_section', ''),
+                    tcs_amount=getattr(l, 'tcs_amount', Z),
+                    tcs_taxable_base=getattr(l, 'tcs_taxable_base', Z),
                     line_total=l.line_total,
                     position=l.position
                 )
@@ -9070,6 +9311,14 @@ class CreditNoteResource(Resource):
             'tds_tax_rate': getattr(o, 'tds_tax_rate', Decimal('0.00')) or Decimal('0.00'),
             'tds_amount': getattr(o, 'tds_amount', Decimal('0.00')) or Decimal('0.00'),
             'tds_section': getattr(o, 'tds_section', '') or '',
+            'tds_taxable_base': getattr(o, 'tds_taxable_base', Z),
+            'tcs_mode': getattr(o, 'tcs_mode', 'none') or 'none',
+            'tcs_rate': getattr(o, 'tcs_rate', Z),
+            'tcs_amount': getattr(o, 'tcs_amount', Z),
+            'tcs_section': getattr(o, 'tcs_section', '') or '',
+            'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Z),
+            'gross_total': getattr(o, 'gross_total', o.total),
+            'net_settlement': getattr(o, 'net_settlement', o.total),
             'invoice_id': o.invoice_id, 'invoice_number': o.invoice.number if o.invoice else '',
             'total': o.total, 'balance': remaining, 'applied_amount': applied_sum, 'refunded_amount': refunded_sum,
             'reason': o.reason, 'status': o.status,
@@ -9106,6 +9355,12 @@ class CreditNoteResource(Resource):
              'tds_rate': getattr(l, 'tds_rate', Decimal('0.00')) or Decimal('0.00'),
              'tds_section': getattr(l, 'tds_section', '') or '',
              'tds_amount': getattr(l, 'tds_amount', Decimal('0.00')) or Decimal('0.00'),
+             'tds_taxable_base': getattr(l, 'tds_taxable_base', Z),
+             'tcs_applicable': getattr(l, 'tcs_applicable', False),
+             'tcs_rate': getattr(l, 'tcs_rate', Z),
+             'tcs_section': getattr(l, 'tcs_section', '') or '',
+             'tcs_amount': getattr(l, 'tcs_amount', Z),
+             'tcs_taxable_base': getattr(l, 'tcs_taxable_base', Z),
              'line_total': l.line_total}
             for l in lines
         ]
@@ -9179,6 +9434,7 @@ class CreditNoteResource(Resource):
             tds_mode = 'none'
         tds_tax_rate = Decimal(str(data.get('tds_tax_rate') or 0))
         tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
         cn = CreditNote.objects.create(
             organization=user_org,
             business_location=business_location,
@@ -9193,7 +9449,9 @@ class CreditNoteResource(Resource):
         lines = parse_lines(data.get('lines', []))
         intra = is_intra_state(cn.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(cn.tax_pricing_type == 'tax_inclusive'),
-                            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section)
+                            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
+                            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+                            adjustment=Decimal(str(data.get('adjustment') or 0)))
         for k, v in tot.items():
             setattr(cn, k, v)
         cn.save()
@@ -9206,6 +9464,12 @@ class CreditNoteResource(Resource):
                                          tds_rate=l.get('tds_rate', Z),
                                          tds_section=l.get('tds_section', ''),
                                          tds_amount=l.get('tds_amount', Z),
+                                         tds_taxable_base=l.get('tds_taxable_base', Z),
+                                         tcs_applicable=l.get('tcs_applicable', False),
+                                         tcs_rate=l.get('tcs_rate', Z),
+                                         tcs_section=l.get('tcs_section', ''),
+                                         tcs_amount=l.get('tcs_amount', Z),
+                                         tcs_taxable_base=l.get('tcs_taxable_base', Z),
                                          line_total=l['line_total'], position=l['position'])
         services.log_audit(user, 'create', 'CreditNote', cn.number, f"Created credit note {cn.number} for {cust.name} (₹{cn.total})")
         return cn
@@ -9284,12 +9548,16 @@ class CreditNoteResource(Resource):
             obj.tds_tax_rate = Decimal(str(data.get('tds_tax_rate') or 0))
         if 'tds_section' in data:
             obj.tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
+        obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
         c.done()
         head = {'adjustment': data.get('adjustment')}
         lines = parse_lines(data.get('lines', []))
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
-                            tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section)
+                            tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
+                            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+                            adjustment=Decimal(str(data.get('adjustment', getattr(obj, 'adjustment', 0)) or 0)))
         for k, v in tot.items():
             if k == 'adjustment' and 'adjustment' in head:
                 continue
@@ -9308,6 +9576,12 @@ class CreditNoteResource(Resource):
                 tds_rate=l.get('tds_rate', Z),
                 tds_section=l.get('tds_section', ''),
                 tds_amount=l.get('tds_amount', Z),
+                tds_taxable_base=l.get('tds_taxable_base', Z),
+                tcs_applicable=l.get('tcs_applicable', False),
+                tcs_rate=l.get('tcs_rate', Z),
+                tcs_section=l.get('tcs_section', ''),
+                tcs_amount=l.get('tcs_amount', Z),
+                tcs_taxable_base=l.get('tcs_taxable_base', Z),
                 line_total=l['line_total'], position=l['position']
             )
         services.log_audit(user, 'update', 'CreditNote', obj.number, f"Updated credit note {obj.number}")
@@ -9551,6 +9825,14 @@ class VendorCreditResource(Resource):
             'tds_tax_rate': getattr(o, 'tds_tax_rate', Decimal('0.00')) or Decimal('0.00'),
             'tds_amount': getattr(o, 'tds_amount', Decimal('0.00')) or Decimal('0.00'),
             'tds_section': getattr(o, 'tds_section', '') or '',
+            'tds_taxable_base': getattr(o, 'tds_taxable_base', Z),
+            'tcs_mode': getattr(o, 'tcs_mode', 'none') or 'none',
+            'tcs_rate': getattr(o, 'tcs_rate', Z),
+            'tcs_amount': getattr(o, 'tcs_amount', Z),
+            'tcs_section': getattr(o, 'tcs_section', '') or '',
+            'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Z),
+            'gross_total': getattr(o, 'gross_total', o.total),
+            'net_settlement': getattr(o, 'net_settlement', o.total),
             'bill_id': o.bill_id, 'bill_number': o.bill.number if o.bill else '',
             'total': o.total, 'balance': o.total, 'reason': o.reason, 'status': o.status,
             'signature_data': getattr(o, 'signature_data', '') or '',
@@ -9594,6 +9876,12 @@ class VendorCreditResource(Resource):
              'tds_rate': getattr(l, 'tds_rate', Decimal('0.00')) or Decimal('0.00'),
              'tds_section': getattr(l, 'tds_section', '') or '',
              'tds_amount': getattr(l, 'tds_amount', Decimal('0.00')) or Decimal('0.00'),
+             'tds_taxable_base': getattr(l, 'tds_taxable_base', Z),
+             'tcs_applicable': getattr(l, 'tcs_applicable', False),
+             'tcs_rate': getattr(l, 'tcs_rate', Z),
+             'tcs_section': getattr(l, 'tcs_section', '') or '',
+             'tcs_amount': getattr(l, 'tcs_amount', Z),
+             'tcs_taxable_base': getattr(l, 'tcs_taxable_base', Z),
              'line_total': l.line_total}
             for l in lines
         ]
@@ -9670,6 +9958,7 @@ class VendorCreditResource(Resource):
             tds_mode = 'none'
         tds_tax_rate = Decimal(str(data.get('tds_tax_rate') or 0))
         tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
         vc_kwargs = {
             'organization': user_org,
             'business_location': business_location,
@@ -9688,6 +9977,9 @@ class VendorCreditResource(Resource):
             'tds_mode': tds_mode,
             'tds_tax_rate': tds_tax_rate,
             'tds_section': tds_section,
+            'tcs_mode': tcs_mode,
+            'tcs_rate': tcs_rate,
+            'tcs_section': tcs_section,
         }
         if hasattr(VendorCredit, 'billing_address_data'):
             vc_kwargs['billing_address_data'] = billing_addr
@@ -9705,7 +9997,9 @@ class VendorCreditResource(Resource):
         lines = parse_lines(data.get('lines', []))
         intra = is_intra_state(vc.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(vc.tax_pricing_type == 'tax_inclusive'),
-                            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section)
+                            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
+                            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+                            adjustment=Decimal(str(data.get('adjustment') or 0)))
         for k, v in tot.items():
             setattr(vc, k, v)
         vc.save()
@@ -9718,6 +10012,12 @@ class VendorCreditResource(Resource):
                                            tds_rate=l.get('tds_rate', Z),
                                            tds_section=l.get('tds_section', ''),
                                            tds_amount=l.get('tds_amount', Z),
+                                           tds_taxable_base=l.get('tds_taxable_base', Z),
+                                           tcs_applicable=l.get('tcs_applicable', False),
+                                           tcs_rate=l.get('tcs_rate', Z),
+                                           tcs_section=l.get('tcs_section', ''),
+                                           tcs_amount=l.get('tcs_amount', Z),
+                                           tcs_taxable_base=l.get('tcs_taxable_base', Z),
                                            line_total=l['line_total'], position=l['position'])
         services.log_audit(user, 'create', 'VendorCredit', vc.number, f"Created vendor credit {vc.number} for {ven.name} (₹{vc.total})")
         return vc
@@ -9800,13 +10100,17 @@ class VendorCreditResource(Resource):
             obj.tds_tax_rate = Decimal(str(data.get('tds_tax_rate') or 0))
         if 'tds_section' in data:
             obj.tds_section = str(data.get('tds_section') or '').strip()
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
+        obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
         head = {
             'adjustment': data.get('adjustment'),
         }
         lines = parse_lines(data.get('lines', []))
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
-                            tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section)
+                            tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
+                            tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+                            adjustment=Decimal(str(data.get('adjustment', getattr(obj, 'adjustment', 0)) or 0)))
         for k, v in tot.items():
             if k == 'adjustment' and 'adjustment' in head:
                 continue
@@ -9825,6 +10129,12 @@ class VendorCreditResource(Resource):
                 tds_rate=l.get('tds_rate', Z),
                 tds_section=l.get('tds_section', ''),
                 tds_amount=l.get('tds_amount', Z),
+                tds_taxable_base=l.get('tds_taxable_base', Z),
+                tcs_applicable=l.get('tcs_applicable', False),
+                tcs_rate=l.get('tcs_rate', Z),
+                tcs_section=l.get('tcs_section', ''),
+                tcs_amount=l.get('tcs_amount', Z),
+                tcs_taxable_base=l.get('tcs_taxable_base', Z),
                 line_total=l['line_total'], position=l['position']
             )
         services.log_audit(user, 'update', 'VendorCredit', obj.number, f"Updated vendor credit {obj.number}")
@@ -9906,6 +10216,9 @@ class RecurringInvoiceResource(Resource):
             'tds_mode': meta.get('tds_mode', 'none'),
             'tds_tax_rate': meta.get('tds_tax_rate', '0'),
             'tds_section': meta.get('tds_section', ''),
+            'tcs_mode': meta.get('tcs_mode', 'none'),
+            'tcs_rate': meta.get('tcs_rate', '0'),
+            'tcs_section': meta.get('tcs_section', ''),
             'repeat_every': repeat_every,
             'start_date': o.start_date, 'end_date': o.end_date, 'next_date': o.next_date,
             'never_ends': getattr(o, 'never_ends', not bool(o.end_date)),
@@ -10065,6 +10378,9 @@ class RecurringInvoiceResource(Resource):
                         'tds_applicable': bool(rl.get('tds_applicable', True)),
                         'tds_rate': float(rl.get('tds_rate') or 0),
                         'tds_section': str(rl.get('tds_section') or '')[:50],
+                        'tcs_applicable': bool(rl.get('tcs_applicable', True)),
+                        'tcs_rate': float(rl.get('tcs_rate') or 0),
+                        'tcs_section': str(rl.get('tcs_section') or '')[:50],
                         'line_total': float(rl.get('line_total') or 0)
                     })
             if lines_data_clean:
@@ -10085,11 +10401,15 @@ class RecurringInvoiceResource(Resource):
             tds_mode = 'none'
         tds_tax_rate = _parse_tds_tax_rate(data.get('tds_tax_rate') or 0)
         tds_section = str(data.get('tds_section') or '').strip()[:50]
+        tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
         meta_dict = {
             'lines': lines_data_clean,
             'tds_mode': tds_mode,
             'tds_tax_rate': str(tds_tax_rate if tds_mode == 'transaction' else Decimal('0.00')),
             'tds_section': tds_section if tds_mode == 'transaction' else '',
+            'tcs_mode': tcs_mode,
+            'tcs_rate': str(tcs_rate if tcs_mode == 'transaction' else Decimal('0.00')),
+            'tcs_section': tcs_section if tcs_mode == 'transaction' else '',
             'repeat_every': repeat_every,
             'payment_terms': payment_terms,
             'auto_send': auto_send,
@@ -10282,6 +10602,9 @@ class RecurringInvoiceResource(Resource):
                     rl_copy['tds_applicable'] = bool(rl.get('tds_applicable', True))
                     rl_copy['tds_rate'] = float(rl.get('tds_rate') or 0)
                     rl_copy['tds_section'] = str(rl.get('tds_section') or '')[:50]
+                    rl_copy['tcs_applicable'] = bool(rl.get('tcs_applicable', True))
+                    rl_copy['tcs_rate'] = float(rl.get('tcs_rate') or 0)
+                    rl_copy['tcs_section'] = str(rl.get('tcs_section') or '')[:50]
                     clean_lines.append(rl_copy)
             meta['lines'] = clean_lines
         if 'tds_mode' in data or 'tds_tax_rate' in data or 'tds_section' in data:
@@ -10293,6 +10616,13 @@ class RecurringInvoiceResource(Resource):
             meta['tds_mode'] = tds_mode
             meta['tds_tax_rate'] = str(tds_tax_rate if tds_mode == 'transaction' else Decimal('0.00'))
             meta['tds_section'] = tds_section if tds_mode == 'transaction' else ''
+        if any(key in data for key in ('tcs_mode', 'tcs_rate', 'tcs_section')):
+            tcs_data = dict(meta)
+            tcs_data.update(data)
+            tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(tcs_data)
+            meta['tcs_mode'] = tcs_mode
+            meta['tcs_rate'] = str(tcs_rate if tcs_mode == 'transaction' else Decimal('0.00'))
+            meta['tcs_section'] = tcs_section if tcs_mode == 'transaction' else ''
 
         obj.lines_data = meta
         obj.save()
