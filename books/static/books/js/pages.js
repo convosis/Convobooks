@@ -2038,11 +2038,16 @@ function listPage(root, cfg) {
           </div>
           <div class="master-list-scroll" id="master-list-box">
             ${rows.length ? `<table class="customer-master-table"><thead><tr><th>Customer</th><th>Receivable</th><th>Status</th></tr></thead><tbody>
-              ${rows.map(row => `<tr class="${String(row.id) === String(splitSelectedId) ? 'active' : ''}" data-split-detail="${row.id}">
-                <td><button type="button" class="customer-master-name">${esc(row.name)}</button><span class="customer-master-contact">${esc(row.company || row.email || row.phone || '—')}</span></td>
-                <td class="customer-master-amount">${inr(row.outstanding)}</td>
+              ${rows.map(row => {
+                const customerName = row.name || '';
+                const customerCompany = row.company || row.email || row.phone || '—';
+                const receivable = inr(row.outstanding);
+                return `<tr class="${String(row.id) === String(splitSelectedId) ? 'active' : ''}" data-split-detail="${row.id}">
+                <td><button type="button" class="customer-master-name" title="${esc(customerName)}">${esc(customerName)}</button><span class="customer-master-contact" title="${esc(customerCompany)}">${esc(customerCompany)}</span></td>
+                <td class="customer-master-amount" title="${esc(receivable)}">${receivable.replace(/,/g, ',<wbr>')}</td>
                 <td>${row.active ? badge('Active', 'up') : badge('Inactive')}</td>
-              </tr>`).join('')}
+              </tr>`;
+              }).join('')}
             </tbody></table>` : `<div class="empty" style="margin:24px 10px;">${esc(st.q || Object.values(st.f).some(Boolean) ? 'No matching customers.' : 'No customers yet.')}</div>`}
           </div>
         </div>
@@ -7416,6 +7421,7 @@ async function customerMasterDetail(root, id, splitMode = false) {
 
   const setTab = tab => {
     activeTab = tab;
+    content.scrollTop = 0;
     root.querySelectorAll('[data-customer-tab]').forEach(button => {
       button.classList.toggle('on', button.dataset.customerTab === tab);
     });
