@@ -680,6 +680,7 @@ const TdsEngine = {
     const rate = Number(currentRate) || 0;
     return `
       <div class="tds-controls-wrap" style="margin-bottom:14px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--bd-glass);border-radius:8px;">
+        <div style="font-size:11px;color:var(--tx-muted);margin-bottom:8px;">Estimate only. Automatic statutory posting is disabled pending eligibility and effective-date verification.</div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
           <span style="font-size:12.5px;font-weight:600;color:var(--tx);">TDS Option</span>
           <div style="display:flex;align-items:center;gap:12px;font-size:12px;">
@@ -819,6 +820,7 @@ const TcsEngine = {
     const selectedMode = ['none', 'line', 'transaction'].includes(mode) ? mode : 'none';
     return `
       <div style="margin-bottom:14px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--bd-glass);border-radius:8px;">
+        <div style="font-size:11px;color:var(--tx-muted);margin-bottom:8px;">Estimate only. Automatic statutory posting is disabled pending eligibility and effective-date verification.</div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
           <span style="font-size:12.5px;font-weight:600;color:var(--tx);">TCS Option</span>
           <div style="display:flex;align-items:center;gap:12px;font-size:12px;">
@@ -5650,7 +5652,12 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
             </table>
           </div>
           <div class="er" data-err="lines" role="alert"></div>
-          <button type="button" class="btn" data-add style="margin-top:10px; font-weight:600;">+ Add line</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" class="btn" id="btn-doc-scan"><i class="fa-solid fa-barcode"></i> Scan Item</button>
+            <button type="button" class="btn" id="btn-doc-bulk-actions">Bulk Actions</button>
+            <button type="button" class="btn" data-add style="font-weight:600;">+ Add New Row</button>
+            <button type="button" class="btn" id="btn-doc-bulk-items">+ Add Items in Bulk</button>
+          </div>
 
           <div class="tot" aria-live="polite" style="margin-top:20px; margin-left:auto; margin-right:0; width:340px; max-width:100%; box-sizing:border-box;">
             <div><span>Taxable value</span><b data-t="sub">₹0.00</b></div>
@@ -5918,6 +5925,41 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
           toast('At least one line is required.', 'err');
         }
       }
+    });
+
+    $('#btn-doc-scan', form)?.addEventListener('click', () => {
+      openBarcodeScannerModal(items, scannedItem => {
+        tb.insertAdjacentHTML('beforeend', row({
+          item: scannedItem.id,
+          description: scannedItem.name,
+          hsn_sac: scannedItem.hsn_sac || '',
+          quantity: 1,
+          rate: inv ? scannedItem.selling_price || 0 : scannedItem.purchase_price || 0,
+          gst_rate: num(scannedItem.gst_rate) || 0
+        }));
+        calc();
+      });
+    });
+
+    $('#btn-doc-bulk-items', form)?.addEventListener('click', () => {
+      bulkItemPickerModal(items, selectedItems => {
+        selectedItems.forEach(item => {
+          tb.insertAdjacentHTML('beforeend', row({
+            item: item.item || item.id,
+            description: item.description || item.name,
+            hsn_sac: item.hsn_sac || '',
+            quantity: item.quantity || 1,
+            rate: item.rate != null ? item.rate : (inv ? item.selling_price || 0 : item.purchase_price || 0),
+            discount_percent: item.discount_percent || 0,
+            gst_rate: item.gst_rate != null ? num(item.gst_rate) : 0
+          }));
+        });
+        calc();
+      });
+    });
+
+    $('#btn-doc-bulk-actions', form)?.addEventListener('click', () => {
+      openItemBulkActionsModal(tb, calc);
     });
 
     const attachBox = $('#doc-attach-badges', form);
@@ -12796,6 +12838,7 @@ function initItemTableStockTracker(tbody, items, whList, onCalc) {
     const availBadge = $('.l-stock-avail', tr);
     const warnBox = $('.l-stock-warn', tr);
     const qtyInput = $('.l-qty', tr);
+    let avail = null;
 
     if (!it) {
       if (whWrap) whWrap.style.display = 'none';
@@ -12833,25 +12876,8 @@ function initItemTableStockTracker(tbody, items, whList, onCalc) {
         if (forceRefresh) {
           delete stockCache[`${it.id}_${whObj.id}`];
         }
-        const avail = await fetchStock(it.id, whObj.id);
+        avail = await fetchStock(it.id, whObj.id);
         availBadge.textContent = `Available Stock: ${avail} ${it.unit || 'Nos'}`;
-        const enteredQty = num(qtyInput?.value) || 0;
-        if (enteredQty > avail) {
-          if (warnBox) {
-            warnBox.textContent = `Insufficient Stock. Available quantity in ${whObj.name || 'selected warehouse'}: ${avail} ${it.unit || 'Nos'}. Requested quantity: ${enteredQty} ${it.unit || 'Nos'}.`;
-            warnBox.style.display = 'block';
-          }
-          if (qtyInput) {
-            qtyInput.style.borderColor = '#ef4444';
-            qtyInput.style.backgroundColor = '#fef2f2';
-          }
-        } else {
-          if (warnBox) warnBox.style.display = 'none';
-          if (qtyInput) {
-            qtyInput.style.borderColor = '';
-            qtyInput.style.backgroundColor = '';
-          }
-        }
       } else {
         availBadge.textContent = `Available Stock: ${it.type === 'service' ? 'N/A' : (it.stock != null ? `${it.stock} ${it.unit || 'Nos'}` : 'N/A')}`;
         if (warnBox) warnBox.style.display = 'none';
@@ -12863,7 +12889,7 @@ function initItemTableStockTracker(tbody, items, whList, onCalc) {
     }
 
     const enteredQty = num(qtyInput?.value) || 0;
-    if (enteredQty > avail) {
+    if (avail !== null && enteredQty > avail) {
       if (warnBox) {
         warnBox.textContent = `Insufficient Stock. Available quantity in ${whObj.name || 'selected warehouse'}: ${avail} ${it.unit || 'Nos'}. Requested quantity: ${enteredQty} ${it.unit || 'Nos'}.`;
         warnBox.style.display = 'block';
@@ -14694,11 +14720,32 @@ function openBarcodeScannerModal(items, onScan) {
 window.openBarcodeScannerModal = openBarcodeScannerModal;
 
 function openItemBulkActionsModal(tbody, onDone) {
+  const hasLineTds = !!tbody.querySelector('.l-tds') && !!(TdsEngine.sections && TdsEngine.sections.length);
+  const hasLineTcs = !!tbody.querySelector('.l-tcs-rate');
   const m = Modal.open({
     title: 'Bulk Line Actions',
     dialog: true,
     body: `
       <div style="padding:10px 0;display:flex;flex-direction:column;gap:16px;">
+        ${hasLineTds ? `
+          <div style="background:#f8fafc;padding:14px;border-radius:6px;border:1px solid var(--bd);">
+            <label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px;color:#0f172a;">Set TDS for All Items</label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select class="in" id="bulk-set-tds" style="flex:1;">${TdsEngine.getRateOptionsHtml(0, '')}</select>
+              <button type="button" class="btn p" id="btn-apply-bulk-tds">Apply to All</button>
+            </div>
+          </div>
+        ` : ''}
+        ${hasLineTcs ? `
+          <div style="background:#f8fafc;padding:14px;border-radius:6px;border:1px solid var(--bd);">
+            <label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px;color:#0f172a;">Set TCS for All Items</label>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <input class="in" type="number" id="bulk-set-tcs-rate" min="0" max="100" step="0.01" placeholder="Rate %" style="width:100px;">
+              <input class="in" type="text" id="bulk-set-tcs-section" maxlength="50" placeholder="Section" style="flex:1;min-width:120px;">
+              <button type="button" class="btn p" id="btn-apply-bulk-tcs">Apply to All</button>
+            </div>
+          </div>
+        ` : ''}
         <div style="background:#f8fafc;padding:14px;border-radius:6px;border:1px solid var(--bd);">
           <label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px;color:#0f172a;">Set Tax Rate for All Items</label>
           <div style="display:flex;gap:8px;align-items:center;">
@@ -14732,6 +14779,42 @@ function openItemBulkActionsModal(tbody, onDone) {
     const rate = $('#bulk-set-tax', m.el).value;
     tbody.querySelectorAll('.l-gst').forEach(sel => { sel.value = rate; });
     toast(`Applied GST [${rate}%] to all rows`, 'ok');
+    if (onDone) onDone();
+  });
+
+  $('#btn-apply-bulk-tds', m.el)?.addEventListener('click', () => {
+    const selected = TdsEngine.getSelectedTax($('#bulk-set-tds', m.el));
+    tbody.querySelectorAll('.td-tds').forEach(cell => {
+      const applicable = cell.querySelector('.l-tds-applicable');
+      const rate = cell.querySelector('.l-tds');
+      if (applicable) applicable.checked = selected.rate > 0;
+      if (rate) {
+        const option = Array.from(rate.options).find(item =>
+          Number(item.value) === selected.rate && (item.dataset.section || '') === selected.section
+        );
+        rate.value = option ? option.value : '0';
+        rate.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    if (onDone) onDone();
+  });
+
+  $('#btn-apply-bulk-tcs', m.el)?.addEventListener('click', () => {
+    const rate = $('#bulk-set-tcs-rate', m.el).value;
+    const section = $('#bulk-set-tcs-section', m.el).value.trim();
+    const numericRate = Number(rate);
+    if (!Number.isFinite(numericRate) || numericRate < 0 || numericRate > 100) {
+      toast('Enter a TCS rate between 0 and 100.', 'err');
+      return;
+    }
+    tbody.querySelectorAll('.td-tcs').forEach(cell => {
+      const applicable = cell.querySelector('.l-tcs-applicable');
+      const rateInput = cell.querySelector('.l-tcs-rate');
+      const sectionInput = cell.querySelector('.l-tcs-section');
+      if (applicable) applicable.checked = numericRate > 0;
+      if (rateInput) rateInput.value = rate;
+      if (sectionInput) sectionInput.value = section;
+    });
     if (onDone) onDone();
   });
 

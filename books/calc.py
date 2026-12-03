@@ -1,9 +1,19 @@
 """GST / totals calculation. Pure functions, no database access."""
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 TWO = Decimal('0.01')
 ZERO = Decimal('0.00')
 GST_SLABS = [Decimal(x) for x in ('0', '0.25', '3', '5', '12', '18', '28', '40')]
+TCS_206C_1H_END = date(2025, 4, 1)
+
+
+def tcs_section_is_applicable(section, event_date):
+    """Return whether a selected TCS section is effective on its triggering date."""
+    normalized_section = str(section or '').strip().upper()
+    if normalized_section == '206C(1H)' and event_date and event_date >= TCS_206C_1H_END:
+        return False
+    return True
 
 def q2(x):
     return Decimal(x).quantize(TWO, rounding=ROUND_HALF_UP)

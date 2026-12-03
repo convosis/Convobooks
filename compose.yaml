@@ -15,6 +15,21 @@ services:
       timeout: 5s
       retries: 10
 
+  migrate:
+    build: .
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-convosisbooks}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-convosisbooks}
+      DATABASE_SSL_REQUIRE: "0"
+      DJANGO_SETTINGS_MODULE: config.settings
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-0}
+      RUN_MIGRATIONS: "0"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   redis:
     image: redis:7-alpine
     healthcheck:
@@ -30,8 +45,10 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-convosisbooks}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-convosisbooks}
       DATABASE_SSL_REQUIRE: "0"
       REDIS_URL: redis://redis:6379/0
+      DJANGO_SETTINGS_MODULE: config.settings
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
       DJANGO_DEBUG: ${DJANGO_DEBUG:-0}
+      RUN_MIGRATIONS: "0"
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web,nginx
       DJANGO_CSRF_TRUSTED_ORIGINS: http://localhost,http://127.0.0.1
     depends_on:
@@ -39,18 +56,22 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - media_data:/app/media
 
   worker:
     build: .
-    command: ["celery", "-A", "config", "worker", "--loglevel=info"]
+    command: ["celery", "-A", "config.celery:app", "worker", "--loglevel=info"]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-convosisbooks}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-convosisbooks}
       DATABASE_SSL_REQUIRE: "0"
       REDIS_URL: redis://redis:6379/0
+      DJANGO_SETTINGS_MODULE: config.settings
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
       DJANGO_DEBUG: ${DJANGO_DEBUG:-0}
+      RUN_MIGRATIONS: "0"
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web,nginx
       DJANGO_CSRF_TRUSTED_ORIGINS: http://localhost,http://127.0.0.1
     depends_on:
@@ -58,6 +79,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   nginx:
     image: nginx:1.29-alpine

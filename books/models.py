@@ -376,7 +376,8 @@ class Invoice(Document):
 
     @property
     def balance_due(self):
-        return max(Decimal('0.00'), self.total - self.paid_amount)
+        gross_total = self.gross_total or self.total
+        return max(Decimal('0.00'), gross_total - self.paid_amount)
 
 class Bill(Document):
     vendor = models.ForeignKey(Vendor, on_delete=models.PROTECT, related_name='bills')
@@ -519,8 +520,9 @@ class ReceivedAllocation(models.Model):
             try:
                 inv.refresh_from_db()
                 paid = inv.paid_amount
+                invoice_total = inv.gross_total or inv.total
                 if inv.status != 'void':
-                    if paid >= inv.total and inv.total > 0:
+                    if paid >= invoice_total and invoice_total > 0:
                         new_st = 'paid'
                     elif paid > 0:
                         new_st = 'partial'
@@ -538,7 +540,8 @@ class ReceivedAllocation(models.Model):
             try:
                 inv.refresh_from_db()
                 paid = inv.paid_amount
-                if paid >= inv.total and inv.total > 0:
+                invoice_total = inv.gross_total or inv.total
+                if paid >= invoice_total and invoice_total > 0:
                     new_st = 'paid'
                 elif paid > 0:
                     new_st = 'partial'

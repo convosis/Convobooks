@@ -39,7 +39,7 @@ slug = slugify
 REQUIRED = 'This field is required.'
 
 from . import services
-from .calc import GST_SLABS, compute, is_intra_state, q2
+from .calc import GST_SLABS, compute, is_intra_state, q2, tcs_section_is_applicable
 from .cleaning import EXPENSE_REFERENCE_RE, GSTIN_RE, PAN_RE, ApiError, Cleaner
 from .features.module_gating import (
     get_organization_enabled_modules,
@@ -1974,7 +1974,7 @@ def _document_tcs_settings(data, current=None):
         raise ApiError(400, 'TCS section must be 50 characters or fewer.', {'tcs_section': 'TCS section must be 50 characters or fewer.'})
     return mode, rate, section
 
-def parse_lines(raw, org=None):
+def parse_lines(raw, org=None, tax_event_date=None):
     msg = 'Add at least one line item.'
     if not isinstance(raw, list) or not raw:
         raise ApiError(400, msg, {'lines': msg})
@@ -2050,6 +2050,8 @@ def parse_lines(raw, org=None):
             tcs_applicable = c.boolean('tcs_applicable', default=False)
         tcs_rate = c.number('tcs_rate', lo=Decimal('0'), hi=Decimal('100'), default=Decimal('0'))
         tcs_section = c.text('tcs_section', max_len=50) or ''
+        if not tcs_section_is_applicable(tcs_section, tax_event_date):
+            c.err('tcs_section', 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         raw_tcs_amt = c.number('tcs_amount', lo=Decimal('0'), default=Decimal('0.00'))
         tcs_amount = raw_tcs_amt if raw_tcs_amt is not None else Decimal('0.00')
         wh_id = c.integer('warehouse_id', lo=1, default=None)
@@ -2856,6 +2858,8 @@ class DocResource(Resource):
             tcs_mode = 'transaction'
         else:
             tcs_mode = 'none'
+        if not tcs_section_is_applicable(tcs_section, date_):
+            c.err('tcs_section', 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         head['tds_mode'] = tds_mode
         head['tds_tax_rate'] = tds_tax_rate
         head['tds_section'] = tds_section
@@ -2870,7 +2874,7 @@ class DocResource(Resource):
             head['signature_title'] = str(data.get('signature_title') or '')
         head.update(self.extra_clean(c, user_org=user_org, user=user))
         c.done()
-        return head, parse_lines(data.get('lines'), org=user_org)
+        return head, parse_lines(data.get('lines'), org=user_org, tax_event_date=date_)
 
     def write(self, obj, head, lines, user=None, user_org=None):
         user_org = user_org or (get_user_org(user) if user else getattr(obj, 'organization', None))
@@ -4828,7 +4832,8 @@ class PaymentReceivedResource(PaymentResource):
                 invoice_allocations = invoice_allocations.exclude(payment_id=exclude_payment_id)
             paid = sum((item.amount for item in invoice_allocations), Z)
             paid += sum((item.amount for item in invoice.retainer_allocations.all()), Z)
-            balance = max(Z, invoice.total - paid)
+            invoice_total = invoice.gross_total or invoice.total
+            balance = max(Z, invoice_total - paid)
             amount = q2(amount)
             if amount > balance:
                 raise ApiError(400, f'Amount exceeds the balance due on {invoice.number}.', {
@@ -4854,11 +4859,12 @@ class PaymentReceivedResource(PaymentResource):
                 raise ApiError(400, f'Invoice {invoice.number} has no configured income-TDS rate.', {
                     'allocations': f'Invoice {invoice.number} has no configured income-TDS rate on its originating quote.'
                 })
-            if invoice.total <= 0:
+            invoice_total = invoice.gross_total or invoice.total
+            if invoice_total <= 0:
                 raise ApiError(400, f'Invoice {invoice.number} has no taxable balance for TDS.', {
                     'allocations': f'Invoice {invoice.number} has no taxable balance for TDS.'
                 })
-            taxable_share = invoice.subtotal * amount / invoice.total
+            taxable_share = invoice.subtotal * amount / invoice_total
             total += q2(taxable_share * quote.tds_tcs_tax / Decimal('100'))
         return q2(total)
 
@@ -4945,7 +4951,8 @@ class PaymentReceivedResource(PaymentResource):
             return
         paid = sum((item.amount for item in invoice.allocations.all()), Z)
         paid += sum((item.amount for item in invoice.retainer_allocations.all()), Z)
-        invoice.status = 'paid' if paid >= invoice.total else ('partial' if paid > 0 else 'sent')
+        invoice_total = invoice.gross_total or invoice.total
+        invoice.status = 'paid' if paid >= invoice_total else ('partial' if paid > 0 else 'sent')
         invoice.save(update_fields=['status'])
 
     def _cash_received(self, amount, payment_type, tax_amount):
@@ -5226,13 +5233,15 @@ class PaymentReceivedResource(PaymentResource):
                 if invoice:
                     allocations.append({
                         'doc_id': invoice.pk, 'number': invoice.number, 'date': invoice.date,
-                        'invoice_amount': invoice.total, 'balance': invoice.balance_due,
+                        'invoice_amount': invoice.gross_total or invoice.total,
+                        'balance': invoice.balance_due,
                         'amount': item.get('amount'),
                     })
         else:
             allocations = [{
                 'doc_id': allocation.invoice_id, 'number': allocation.invoice.number,
-                'date': allocation.invoice.date, 'invoice_amount': allocation.invoice.total,
+                'date': allocation.invoice.date,
+                'invoice_amount': allocation.invoice.gross_total or allocation.invoice.total,
                 'balance': allocation.invoice.balance_due,
                 'amount': allocation.amount,
             } for allocation in o.allocations.select_related('invoice')]
@@ -7924,6 +7933,8 @@ class SalesOrderResource(Resource):
             tds_tax_rate = Z
         tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
+        if not tcs_section_is_applicable(tcs_section, dt):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
 
         so = SalesOrder.objects.create(
             organization=user_org,
@@ -7940,7 +7951,7 @@ class SalesOrderResource(Resource):
             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
         )
-        lines = parse_lines(data.get('lines', []), org=user_org)
+        lines = parse_lines(data.get('lines', []), org=user_org, tax_event_date=dt)
         intra = is_intra_state(so.place_of_supply, user_org.state if user_org else Organization.get().state)
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(so.tax_pricing_type == 'tax_inclusive'),
@@ -8076,9 +8087,11 @@ class SalesOrderResource(Resource):
             obj.tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
         obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
+        if not tcs_section_is_applicable(tcs_section, obj.date):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
 
         if 'lines' in data:
-            lines = parse_lines(data.get('lines', []))
+            lines = parse_lines(data.get('lines', []), tax_event_date=obj.date)
             intra = is_intra_state(obj.place_of_supply, Organization.get().state)
             comp, tot = compute(
                 lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
@@ -8637,6 +8650,8 @@ class PurchaseOrderResource(Resource):
             tds_tax_rate = Z
         tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
+        if not tcs_section_is_applicable(tcs_section, dt):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
 
         po = PurchaseOrder.objects.create(
             organization=user_org,
@@ -8651,7 +8666,7 @@ class PurchaseOrderResource(Resource):
             custom_fields_data=cf_data,
             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section
         )
-        lines = parse_lines(data.get('lines', []))
+        lines = parse_lines(data.get('lines', []), tax_event_date=dt)
         intra = is_intra_state(po.place_of_supply, Organization.get().state)
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(po.tax_pricing_type == 'tax_inclusive'),
@@ -8770,8 +8785,10 @@ class PurchaseOrderResource(Resource):
             obj.tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
         obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
+        if not tcs_section_is_applicable(tcs_section, obj.date):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         head = {'adjustment': data.get('adjustment')}
-        lines = parse_lines(data.get('lines', []))
+        lines = parse_lines(data.get('lines', []), tax_event_date=obj.date)
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
@@ -9435,6 +9452,8 @@ class CreditNoteResource(Resource):
         tds_tax_rate = Decimal(str(data.get('tds_tax_rate') or 0))
         tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
+        if not tcs_section_is_applicable(tcs_section, dt):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         cn = CreditNote.objects.create(
             organization=user_org,
             business_location=business_location,
@@ -9446,7 +9465,7 @@ class CreditNoteResource(Resource):
             transaction_series=allocation.series.name if allocation else series_name,
             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
         )
-        lines = parse_lines(data.get('lines', []))
+        lines = parse_lines(data.get('lines', []), tax_event_date=dt)
         intra = is_intra_state(cn.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(cn.tax_pricing_type == 'tax_inclusive'),
                             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
@@ -9550,9 +9569,11 @@ class CreditNoteResource(Resource):
             obj.tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
         obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
+        if not tcs_section_is_applicable(tcs_section, dt):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         c.done()
         head = {'adjustment': data.get('adjustment')}
-        lines = parse_lines(data.get('lines', []))
+        lines = parse_lines(data.get('lines', []), tax_event_date=dt)
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
                             tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
@@ -9679,7 +9700,7 @@ class CreditNoteResource(Resource):
                     raise ApiError(400, f'Invoice {inv.number} is already paid or void.')
                 curr_paid = sum((a.amount for a in inv.allocations.all()), Decimal('0.00')) + \
                             sum((a.amount for a in inv.retainer_allocations.all()), Decimal('0.00'))
-                inv_bal = max(Decimal('0.00'), inv.total - curr_paid)
+                inv_bal = inv.balance_due
                 amt = q2(item.get('amount') or 0)
                 if amt <= Decimal('0.00'):
                     continue
@@ -9715,7 +9736,7 @@ class CreditNoteResource(Resource):
                 )
                 ReceivedAllocation.objects.create(payment=pay, invoice=inv, amount=amt)
                 services.post_credit_note_apply_journal(obj, inv, amt, dt, user=request.user, org=user_org)
-                if curr_paid + amt >= inv.total:
+                if curr_paid + amt >= (inv.gross_total or inv.total):
                     inv.status = 'paid'
                     inv.save(update_fields=['status'])
                 elif curr_paid + amt > 0:
@@ -9959,6 +9980,8 @@ class VendorCreditResource(Resource):
         tds_tax_rate = Decimal(str(data.get('tds_tax_rate') or 0))
         tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
+        if not tcs_section_is_applicable(tcs_section, dt):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         vc_kwargs = {
             'organization': user_org,
             'business_location': business_location,
@@ -9994,7 +10017,7 @@ class VendorCreditResource(Resource):
             vc.shipping_address_data = shipping_addr
         if not hasattr(VendorCredit, 'custom_fields_data'):
             vc.custom_fields_data = cf_data
-        lines = parse_lines(data.get('lines', []))
+        lines = parse_lines(data.get('lines', []), tax_event_date=dt)
         intra = is_intra_state(vc.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(vc.tax_pricing_type == 'tax_inclusive'),
                             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
@@ -10102,10 +10125,12 @@ class VendorCreditResource(Resource):
             obj.tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
         obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
+        if not tcs_section_is_applicable(tcs_section, obj.date):
+            raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         head = {
             'adjustment': data.get('adjustment'),
         }
-        lines = parse_lines(data.get('lines', []))
+        lines = parse_lines(data.get('lines', []), tax_event_date=obj.date)
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
                             tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
@@ -10244,7 +10269,6 @@ class RecurringInvoiceResource(Resource):
         generated_invoices = []
         related_documents = []
         for inv in inv_qs[:50]:
-            paid = q2(getattr(inv, 'paid_sum', 0))
             rec_row = {
                 'id': inv.pk,
                 'number': inv.number,
@@ -10254,7 +10278,7 @@ class RecurringInvoiceResource(Resource):
                 'due_date': inv.due_date,
                 'status': inv.status,
                 'total': inv.total,
-                'balance': max(Decimal('0.00'), inv.total - paid)
+                'balance': inv.balance_due
             }
             generated_invoices.append(rec_row)
             related_documents.append({
@@ -20923,12 +20947,34 @@ def settings_taxes_view(request):
         {'section': '194Q', 'name': 'Purchase of Goods', 'rate': '0.1%', 'rates': [0.1], 'threshold': '₹50,00,000'},
         {'section': '194A', 'name': 'Interest other than Interest on Securities', 'rate': '10%', 'rates': [10], 'threshold': '₹40,000'},
     ]
+    for section in tds_sections:
+        section['verification_status'] = 'pending'
 
     tcs_sections = [
-        {'section': '206C(1H)', 'name': 'TCS on Sale of Goods', 'rate': '0.1%', 'threshold': '₹50,00,000'},
         {'section': '206C(1)', 'name': 'TCS on Alcoholic Liquor / Timber / Minerals', 'rate': '1% - 5%', 'threshold': 'Nil'},
         {'section': '206C(1G)', 'name': 'TCS on Foreign Remittance under LRS / Overseas Tour', 'rate': '5% / 20%', 'threshold': '₹7,00,000'},
     ]
+    for section in tcs_sections:
+        section['verification_status'] = 'pending'
+    legacy_tcs_sections = [{
+        'section': '206C(1H)',
+        'name': 'TCS on sale of goods (legacy; not applicable from 1 April 2025)',
+        'effective_to': '2025-03-31',
+        'verification_status': 'verified_obsolete',
+        'source_reference': 'https://wm.incometaxindia.gov.in/w/tcs-rates',
+    }]
+    direct_tax_rule_status = {
+        'automatic_posting_enabled': False,
+        'verification_status': 'pending',
+        'message': (
+            'TDS/TCS amounts are estimates. Automatic statutory posting is disabled until '
+            'effective-date, threshold, PAN, eligibility, and taxable-base rules are verified.'
+        ),
+        'income_tax_act_versions': [
+            {'act': 'Income-tax Act, 1961', 'event_date_before': '2026-04-01'},
+            {'act': 'Income-tax Act, 2025', 'event_date_from': '2026-04-01'},
+        ],
+    }
 
     tax_exemptions = (org.tax_settings or {}).get('tax_exemptions', [
         {'reason': 'Export under LUT/Bond', 'description': 'Zero rated export supplies without payment of IGST under Letter of Undertaking.'},
@@ -20945,6 +20991,8 @@ def settings_taxes_view(request):
             'taxes': all_taxes,
             'tds_sections': tds_sections,
             'tcs_sections': tcs_sections,
+            'legacy_tcs_sections': legacy_tcs_sections,
+            'direct_tax_rule_status': direct_tax_rule_status,
             'tax_exemptions': tax_exemptions,
             'tax_settings': org.tax_settings or {'default_tax_preference': 'taxable', 'gst_registered': True},
             'direct_tax_settings': org.direct_tax_settings or {'tds_level': 'transaction', 'enable_tds_liabilities_report': True}
@@ -21005,6 +21053,8 @@ def settings_taxes_view(request):
         'status': 'ok',
         'taxes': list(standard_taxes) + list(ts.get('custom_taxes', [])),
         'tax_exemptions': ts.get('tax_exemptions', tax_exemptions),
+        'legacy_tcs_sections': legacy_tcs_sections,
+        'direct_tax_rule_status': direct_tax_rule_status,
         'tax_settings': org.tax_settings,
         'direct_tax_settings': org.direct_tax_settings
     })

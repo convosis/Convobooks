@@ -24,7 +24,7 @@ from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from .calc import q2, compute, is_intra_state
+from .calc import q2, compute, is_intra_state, tcs_section_is_applicable
 from .cleaning import ApiError
 from .features.module_gating import (
     get_organization_module_preferences,
@@ -396,14 +396,19 @@ def ensure_default_transaction_series(org):
             any_group.save(update_fields=['is_default', 'updated_at'])
             default_group = any_group
         else:
-            default_group = TransactionSeries.objects.create(
+            default_group, _ = TransactionSeries.objects.get_or_create(
                 organization=org,
                 name='Default Transaction Series',
-                branch='',
-                location='',
-                is_default=True,
-                is_active=True
+                defaults={
+                    'branch': '',
+                    'location': '',
+                    'is_default': True,
+                    'is_active': True,
+                },
             )
+            if not default_group.is_default:
+                default_group.is_default = True
+                default_group.save(update_fields=['is_default', 'updated_at'])
 
     document_types = [item['key'] for item in SUPPORTED_TRANSACTION_TYPES]
     existing_series = DocumentNumberSeries.objects.filter(
@@ -1701,6 +1706,11 @@ def send_invoice(inv, user):
     check_transaction_lock(inv.date)
     if inv.status != 'draft':
         raise ApiError(409, 'Only draft invoices can be sent.')
+    if inv.tcs_amount > 0:
+        raise ApiError(
+            409,
+            'This TCS estimate is pending statutory eligibility verification and cannot be posted automatically.',
+        )
     delivery_challan = inv.source_delivery_challan
     if delivery_challan:
         if not delivery_challan.delivered_at or delivery_challan.status in ('returned', 'cancelled', 'closed'):
@@ -1754,6 +1764,11 @@ def approve_bill(bill, user):
     check_transaction_lock(bill.date)
     if bill.status != 'draft':
         raise ApiError(409, 'Only draft bills can be approved.')
+    if bill.tds_amount > 0 or bill.tcs_amount > 0:
+        raise ApiError(
+            409,
+            'This TDS/TCS estimate is pending statutory eligibility verification and cannot be posted automatically.',
+        )
     apply_stock(bill, +1, 'purchase', user)
     bill.status = 'open'
     bill.save(update_fields=['status'])
@@ -1922,7 +1937,7 @@ def apply_retainer_to_invoices(retainer, allocations, user, date_=None):
 
         curr_paid = sum((a.amount for a in inv.allocations.all()), Decimal('0.00')) + \
                     sum((a.amount for a in inv.retainer_allocations.all()), Decimal('0.00'))
-        inv_bal = max(Decimal('0.00'), inv.total - curr_paid)
+        inv_bal = inv.balance_due
         amt = q2(item.get('amount') or 0)
         if amt <= Decimal('0.00'):
             continue
@@ -1935,7 +1950,7 @@ def apply_retainer_to_invoices(retainer, allocations, user, date_=None):
         )
         created_allocs.append(alloc)
         post_retainer_apply_journal(alloc, user)
-        if curr_paid + amt >= inv.total:
+        if curr_paid + amt >= (inv.gross_total or inv.total):
             inv.status = 'paid'
             inv.save(update_fields=['status'])
         elif curr_paid + amt > 0:
@@ -2879,6 +2894,11 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
         tcs_mode = 'none'
     tcs_rate = Decimal(str(meta.get('tcs_rate') or 0))
     tcs_section = str(meta.get('tcs_section') or '')
+    if not tcs_section_is_applicable(tcs_section, target_date) or any(
+        not tcs_section_is_applicable(line.get('tcs_section'), target_date)
+        for line in parsed_lines
+    ):
+        raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
     comp, tot = compute(
         parsed_lines, intra, is_tax_inclusive=is_tax_inclusive,
         tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
@@ -3655,17 +3675,17 @@ def post_bill_of_entry(boe, user=None):
     return boe
 
 def post_invoice_journal(inv, user):
-    """Debit AR, Debit TDS Receivable (if withheld), Credit Sales Revenue, Credit Output Taxes, balance Adjustment/TCS."""
+    """Debit gross AR and credit sales, GST, TCS, and any balancing adjustment."""
     org = getattr(inv, 'organization', None)
     ensure_default_accounts(org)
-    tds_amt = getattr(inv, 'tds_amount', Decimal('0.00')) or Decimal('0.00')
     tcs_amt = getattr(inv, 'tcs_amount', Decimal('0.00')) or Decimal('0.00')
+    gross_total = getattr(inv, 'gross_total', Decimal('0.00')) or (
+        inv.total + (getattr(inv, 'tds_amount', Decimal('0.00')) or Decimal('0.00'))
+    )
     items = [
-        ('1200', inv.total, Decimal('0.00'), f'Invoice {inv.number} - {inv.customer.name}'),
+        ('1200', gross_total, Decimal('0.00'), f'Invoice {inv.number} - {inv.customer.name}'),
         ('4000', Decimal('0.00'), inv.subtotal, f'Invoice {inv.number} Taxable Sales')
     ]
-    if tds_amt > 0:
-        items.append(('1210', tds_amt, Decimal('0.00'), f'Income TDS Receivable on {inv.number}'))
     if inv.cgst > 0:
         items.append(('2210', Decimal('0.00'), inv.cgst, f'Output CGST on {inv.number}'))
     if inv.sgst > 0:
@@ -3674,7 +3694,7 @@ def post_invoice_journal(inv, user):
         items.append(('2230', Decimal('0.00'), inv.igst, f'Output IGST on {inv.number}'))
     if tcs_amt > 0:
         items.append(('2280', Decimal('0.00'), tcs_amt, f'Output TCS on {inv.number}'))
-    debits_sum = inv.total + tds_amt
+    debits_sum = gross_total
     credits_sum = inv.subtotal + inv.cgst + inv.sgst + inv.igst + tcs_amt
     diff = debits_sum - credits_sum
     if diff > 0:
@@ -3690,14 +3710,27 @@ def post_invoice_void_journal(inv, user):
     """Reversing journal entry on invoice void."""
     org = getattr(inv, 'organization', None)
     ensure_default_accounts(org)
-    tds_amt = getattr(inv, 'tds_amount', Decimal('0.00')) or Decimal('0.00')
+    original_journal = Journal.objects.filter(
+        organization=org, entry_type='invoice', reference=inv.number
+    ).prefetch_related('items__account').first()
+    if original_journal:
+        items = [
+            (line.account, line.credit, line.debit, f'Void {inv.number}: {line.description}')
+            for line in original_journal.items.all()
+        ]
+        return post_journal_entry(
+            inv.date, 'invoice_void', inv.number, f'Reversal of voided invoice {inv.number}',
+            items, user, org=org, business_location=inv.business_location,
+        )
+
     tcs_amt = getattr(inv, 'tcs_amount', Decimal('0.00')) or Decimal('0.00')
+    gross_total = getattr(inv, 'gross_total', Decimal('0.00')) or (
+        inv.total + (getattr(inv, 'tds_amount', Decimal('0.00')) or Decimal('0.00'))
+    )
     items = [
-        ('1200', Decimal('0.00'), inv.total, f'Void Invoice {inv.number} - {inv.customer.name}'),
+        ('1200', Decimal('0.00'), gross_total, f'Void Invoice {inv.number} - {inv.customer.name}'),
         ('4000', inv.subtotal, Decimal('0.00'), f'Void Invoice {inv.number} Sales')
     ]
-    if tds_amt > 0:
-        items.append(('1210', Decimal('0.00'), tds_amt, f'Reversal of Income TDS Receivable on {inv.number}'))
     if inv.cgst > 0:
         items.append(('2210', inv.cgst, Decimal('0.00'), f'Reversal of Output CGST on {inv.number}'))
     if inv.sgst > 0:
@@ -3706,7 +3739,7 @@ def post_invoice_void_journal(inv, user):
         items.append(('2230', inv.igst, Decimal('0.00'), f'Reversal of Output IGST on {inv.number}'))
     if tcs_amt > 0:
         items.append(('2280', tcs_amt, Decimal('0.00'), f'Reversal of Output TCS on {inv.number}'))
-    debits_sum = inv.total + tds_amt
+    debits_sum = gross_total
     credits_sum = inv.subtotal + inv.cgst + inv.sgst + inv.igst + tcs_amt
     diff = debits_sum - credits_sum
     if diff > 0:
@@ -3721,6 +3754,11 @@ def post_invoice_void_journal(inv, user):
 def post_credit_note_journal(cn, user):
     """Debit Sales Revenue (4000) and Output Tax (2210/2220/2230), Credit AR (1200)."""
     org = getattr(cn, 'organization', None)
+    if cn.tds_amount > Z or cn.tcs_amount > Z:
+        raise ApiError(
+            409,
+            'Credit notes with direct-tax amounts cannot be posted until the applicable tax treatment is verified.',
+        )
     items = [
         ('4000', cn.subtotal, Decimal('0.00'), f'Sales Return on Credit Note {cn.number} - {cn.customer.name}'),
     ]
@@ -4208,7 +4246,10 @@ def customer_statement_report(customer_id, start=None, end=None, org=None, busin
         opening_payments = opening_payments.filter(business_location=business_location)
     opening += sum((i.balance_due for i in opening_invoices), Z)
     opening -= sum((c.total for c in opening_credits), Z)
-    opening -= sum((p.amount for p in opening_payments), Z)
+    opening -= sum((
+        p.amount + (p.tds_amount if p.payment_type == 'invoice_payment' else Z)
+        for p in opening_payments
+    ), Z)
 
     rows = []
     invoices = invoice_qs(org).filter(customer=customer, date__range=(s, e)).exclude(status='void')
@@ -4220,10 +4261,12 @@ def customer_statement_report(customer_id, start=None, end=None, org=None, busin
         credits = credits.filter(business_location=business_location)
     for invoice in invoices:
         rows.append({'date': invoice.date, 'type': 'Invoice', 'number': invoice.number, 'reference': invoice.order_number,
-                     'debit': invoice.total, 'credit': Z, 'balance': Z})
+                     'debit': invoice.gross_total or invoice.total, 'credit': Z, 'balance': Z})
     for payment in payments:
         rows.append({'date': payment.date, 'type': 'Payment', 'number': payment.number, 'reference': payment.reference,
-                     'debit': Z, 'credit': payment.amount, 'balance': Z})
+                     'debit': Z,
+                     'credit': payment.amount + (payment.tds_amount if payment.payment_type == 'invoice_payment' else Z),
+                     'balance': Z})
     for credit in credits:
         rows.append({'date': credit.date, 'type': 'Credit Note', 'number': credit.number, 'reference': credit.reason,
                      'debit': Z, 'credit': credit.total, 'balance': Z})
@@ -4242,7 +4285,8 @@ def customer_statement_report(customer_id, start=None, end=None, org=None, busin
         balance_due = invoice.balance_due
         if balance_due > Z:
             outstanding.append({'number': invoice.number, 'date': invoice.date, 'due_date': invoice.due_date,
-                                'total': invoice.total, 'paid': invoice.paid_amount, 'balance': balance_due})
+                                'total': invoice.gross_total or invoice.total,
+                                'paid': invoice.paid_amount, 'balance': balance_due})
     return {
         'customer': {'id': customer.pk, 'name': customer.name, 'email': customer.email, 'gstin': customer.gstin},
         'start': s,

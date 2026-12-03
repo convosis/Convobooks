@@ -31,9 +31,15 @@ phases:
       - set -Eeuo pipefail
       - echo Pushing the Docker image...
       - docker push "$ECS_IMAGE_URI"
-      - printf '[{"name":"web","imageUri":"%s"}]' "$ECS_IMAGE_URI" > imagedefinitions.json
-      - printf '[{"name":"worker","imageUri":"%s"}]' "$ECS_IMAGE_URI" > imagedefinitions-worker.json
-      - cat imagedefinitions.json imagedefinitions-worker.json
+      - |
+        ECS_IMAGE_DIGEST_URI="$(docker image inspect --format='{{index .RepoDigests 0}}' "$ECS_IMAGE_URI")"
+        if [[ ! "$ECS_IMAGE_DIGEST_URI" =~ @sha256:[[:xdigit:]]{64}$ ]]; then
+          echo "ERROR: Docker did not report a pushed SHA-256 image digest." >&2
+          exit 2
+        fi
+        printf '[{"name":"web","imageUri":"%s"}]' "$ECS_IMAGE_DIGEST_URI" > imagedefinitions.json
+        printf '[{"name":"worker","imageUri":"%s"}]' "$ECS_IMAGE_DIGEST_URI" > imagedefinitions-worker.json
+        cat imagedefinitions.json imagedefinitions-worker.json
 
 artifacts:
   files:

@@ -1,20 +1,28 @@
 import json
+from datetime import date
 from decimal import Decimal
 from django.test import TestCase, Client
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from books.models import (
     Organization, Customer, Vendor, Item, BankAccount, Account,
-    Invoice, InvoiceLine, Quote, QuoteLine, SalesOrder, SalesOrderLine,
+    Invoice, InvoiceLine, JournalItem, Quote, QuoteLine, SalesOrder, SalesOrderLine,
     Bill, BillLine, PurchaseOrder, PurchaseOrderLine, CreditNote, CreditNoteLine,
-    VendorCredit, VendorCreditLine, RetainerInvoice, RetainerInvoiceLine, RecurringInvoice, UserProfile
+    VendorCredit, VendorCreditLine, RetainerInvoice, RetainerInvoiceLine, RecurringInvoice,
+    PaymentReceived, ReceivedAllocation, UserProfile
 )
-from books.calc import compute, q2
+from books.calc import compute, q2, tcs_section_is_applicable
+from books.cleaning import ApiError
 from books import services
 
 User = get_user_model()
 
 class TdsEngineCalculationTestCase(TestCase):
+    def test_tcs_206c_1h_effective_date_boundary(self):
+        self.assertTrue(tcs_section_is_applicable('206C(1H)', date(2025, 3, 31)))
+        self.assertFalse(tcs_section_is_applicable('206C(1H)', date(2025, 4, 1)))
+        self.assertTrue(tcs_section_is_applicable('206C(1)', date(2025, 4, 1)))
+
     def test_line_level_tds_calculation(self):
         """Test compute function with line-level TDS."""
         lines = [
@@ -180,6 +188,215 @@ class TdsTransactionApiIntegrationTestCase(TestCase):
         sections = {section['section']: section for section in response.json()['tds_sections']}
         self.assertEqual(sections['194C']['rates'], [1, 2])
         self.assertEqual(sections['194Q']['rates'], [0.1])
+        self.assertEqual(sections['194C']['verification_status'], 'pending')
+        self.assertFalse(response.json()['direct_tax_rule_status']['automatic_posting_enabled'])
+        self.assertNotIn(
+            '206C(1H)',
+            {section['section'] for section in response.json()['tcs_sections']},
+        )
+        self.assertEqual(
+            response.json()['legacy_tcs_sections'][0]['verification_status'],
+            'verified_obsolete',
+        )
+
+    def test_obsolete_goods_tcs_is_rejected_by_event_date(self):
+        base_payload = {
+            'customer': self.customer.id,
+            'due_date': '2025-03-31',
+            'place_of_supply': 'Kerala',
+            'tcs_mode': 'transaction',
+            'tcs_rate': '0.1',
+            'tcs_section': '206C(1H)',
+            'lines': [{
+                'item': self.item.id,
+                'description': 'Goods',
+                'quantity': 1,
+                'rate': '5000.00',
+                'gst_rate': '18.00',
+            }],
+        }
+        historical_payload = {**base_payload, 'date': '2025-03-31'}
+        historical = self.client.post(
+            '/api/invoices/', data=json.dumps(historical_payload), content_type='application/json'
+        )
+        self.assertIn(historical.status_code, (200, 201), historical.content)
+
+        current_payload = {**base_payload, 'date': '2025-04-01', 'due_date': '2025-04-01'}
+        current = self.client.post(
+            '/api/invoices/', data=json.dumps(current_payload), content_type='application/json'
+        )
+        self.assertEqual(current.status_code, 400, current.content)
+        self.assertIn(b'206C(1H)', current.content)
+
+        line_payload = {
+            **base_payload,
+            'date': '2025-04-01',
+            'due_date': '2025-04-01',
+            'tcs_mode': 'line',
+            'tcs_rate': '0',
+            'tcs_section': '',
+            'lines': [{
+                **base_payload['lines'][0],
+                'tcs_applicable': True,
+                'tcs_rate': '0.1',
+                'tcs_section': '206C(1H)',
+            }],
+        }
+        line_response = self.client.post(
+            '/api/invoices/', data=json.dumps(line_payload), content_type='application/json'
+        )
+        self.assertEqual(line_response.status_code, 400, line_response.content)
+        self.assertIn(b'206C(1H)', line_response.content)
+
+    def test_invoice_journal_keeps_estimated_tds_out_of_receivable_ledger(self):
+        payload = {
+            'customer': self.customer.id,
+            'date': str(timezone.localdate()),
+            'due_date': str(timezone.localdate()),
+            'place_of_supply': 'Kerala',
+            'tds_mode': 'line',
+            'lines': [{
+                'item': self.item.id,
+                'description': 'Consulting',
+                'quantity': 1,
+                'rate': '10000.00',
+                'gst_rate': '18.00',
+                'tds_applicable': True,
+                'tds_rate': '10.00',
+                'tds_section': '194J',
+            }],
+        }
+        response = self.client.post(
+            '/api/invoices/', data=json.dumps(payload), content_type='application/json'
+        )
+        self.assertIn(response.status_code, (200, 201), response.content)
+        invoice = Invoice.objects.get(pk=response.json()['id'])
+        self.assertEqual(invoice.total, Decimal('10800.00'))
+        self.assertEqual(invoice.gross_total, Decimal('11800.00'))
+        self.assertEqual(invoice.balance_due, Decimal('11800.00'))
+
+        journal = services.post_invoice_journal(invoice, self.user)
+        items = list(JournalItem.objects.filter(journal=journal).select_related('account'))
+        self.assertEqual(
+            sum((item.debit for item in items if item.account.code == '1200'), Decimal('0.00')),
+            Decimal('11800.00'),
+        )
+        self.assertFalse(any(item.account.code == '1210' for item in items))
+        self.assertEqual(
+            sum((item.debit for item in items), Decimal('0.00')),
+            sum((item.credit for item in items), Decimal('0.00')),
+        )
+
+    def test_partial_invoice_withholding_keeps_gross_receivable_outstanding(self):
+        today = timezone.localdate()
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='INV-TDS-PARTIAL',
+            date=today,
+            due_date=today,
+            place_of_supply='Kerala',
+            status='sent',
+            subtotal=Decimal('10000.00'),
+            cgst=Decimal('900.00'),
+            sgst=Decimal('900.00'),
+            total=Decimal('10800.00'),
+            gross_total=Decimal('11800.00'),
+        )
+        payment = PaymentReceived.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='RCV-TDS-PARTIAL',
+            date=today,
+            amount=Decimal('9800.00'),
+            tds_amount=Decimal('1000.00'),
+            payment_type=PaymentReceived.INVOICE_PAYMENT,
+        )
+        ReceivedAllocation.objects.create(
+            payment=payment, invoice=invoice, amount=Decimal('10800.00')
+        )
+
+        statement = services.customer_statement_report(
+            self.customer.pk, today, today, org=self.org
+        )
+        invoice_row = next(row for row in statement['results'] if row['type'] == 'Invoice')
+        payment_row = next(row for row in statement['results'] if row['type'] == 'Payment')
+
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.status, 'partial')
+        self.assertEqual(invoice.balance_due, Decimal('1000.00'))
+        self.assertEqual(invoice_row['debit'], Decimal('11800.00'))
+        self.assertEqual(payment_row['credit'], Decimal('10800.00'))
+        self.assertEqual(statement['closing_balance'], Decimal('1000.00'))
+
+    def test_credit_note_with_unverified_direct_tax_cannot_be_posted(self):
+        credit_note = CreditNote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='CN-TDS-UNVERIFIED',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            place_of_supply='Kerala',
+            subtotal=Decimal('100.00'),
+            total=Decimal('100.00'),
+            tds_amount=Decimal('1.00'),
+        )
+
+        with self.assertRaises(ApiError):
+            services.post_credit_note_journal(credit_note, self.user)
+
+        self.assertFalse(
+            JournalItem.objects.filter(journal__reference=credit_note.number).exists()
+        )
+
+    def test_unverified_tcs_and_vendor_tds_cannot_be_posted(self):
+        invoice_response = self.client.post(
+            '/api/invoices/',
+            data=json.dumps({
+                'customer': self.customer.id,
+                'date': str(timezone.localdate()),
+                'due_date': str(timezone.localdate()),
+                'place_of_supply': 'Kerala',
+                'tcs_mode': 'transaction',
+                'tcs_rate': '0.1',
+                'tcs_section': '206C(1)',
+                'lines': [{
+                    'item': self.item.id,
+                    'description': 'Goods',
+                    'quantity': 1,
+                    'rate': '5000.00',
+                    'gst_rate': '18.00',
+                }],
+            }),
+            content_type='application/json',
+        )
+        invoice = Invoice.objects.get(pk=invoice_response.json()['id'])
+        with self.assertRaises(ApiError):
+            services.send_invoice(invoice, self.user)
+
+        bill_response = self.client.post(
+            '/api/bills/',
+            data=json.dumps({
+                'vendor': self.vendor.id,
+                'date': str(timezone.localdate()),
+                'due_date': str(timezone.localdate()),
+                'place_of_supply': 'Kerala',
+                'tds_mode': 'transaction',
+                'tds_tax_rate': '2',
+                'tds_section': '194C',
+                'lines': [{
+                    'item': self.item.id,
+                    'description': 'Contract work',
+                    'quantity': 1,
+                    'rate': '5000.00',
+                    'gst_rate': '18.00',
+                }],
+            }),
+            content_type='application/json',
+        )
+        bill = Bill.objects.get(pk=bill_response.json()['id'])
+        with self.assertRaises(ApiError):
+            services.approve_bill(bill, self.user)
 
     def test_sales_invoice_line_tds_persistence(self):
         payload = {
