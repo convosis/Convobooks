@@ -287,6 +287,35 @@ class StandardizedModulesTestCase(TestCase):
         self.assertIn('id="btn-paym-num-pref"', content)
         self.assertIn('id="alloc"', content)
 
+    def test_purchase_documents_open_list_before_preview(self):
+        """Purchase Orders and Bills use list routes first and open previews only for selected records."""
+        from pathlib import Path
+        root = Path(__file__).resolve().parent
+        app_js = (root / 'static' / 'books' / 'js' / 'app.js').read_text(encoding='utf-8')
+        pages_js = (root / 'static' / 'books' / 'js' / 'pages.js').read_text(encoding='utf-8')
+
+        self.assertIn(
+            "'purchases/purchase-orders': r => listPage(r, LISTS['purchase-orders'])",
+            app_js,
+        )
+        self.assertIn("'purchases/bills': r => listPage(r, LISTS.bills)", app_js)
+
+        detail_start = pages_js.index('async function docMasterDetail(')
+        detail_end = pages_js.index('async function docDetail(', detail_start)
+        detail_renderer = pages_js[detail_start:detail_end]
+        self.assertIn("const PURCHASE_PREVIEW_ROUTES = Object.freeze({", pages_js)
+        self.assertIn(
+            "if (isRoutedPreview) {\n"
+            "        if (selectedId) loadDetail(selectedId);\n"
+            "        else renderDetailPane();\n"
+            "        return;\n"
+            "      }",
+            detail_renderer,
+        )
+        self.assertIn("if (closePurchaseDocumentPreview(kind)) return;", detail_renderer)
+        self.assertIn("function closePurchaseDocumentPreview(kind)", pages_js)
+        self.assertIn("history.replaceState(history.state, '', target);", pages_js)
+
     def test_quote_customer_and_address_layout_reuses_invoice_patterns(self):
         """Quotes reuse the Invoice customer row and address-card styles."""
         from pathlib import Path

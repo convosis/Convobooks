@@ -1867,15 +1867,36 @@ const SALES_PREVIEW_ROUTES = Object.freeze({
   'retainer-invoices': 'sales/retainer-invoices',
   'delivery-challans': 'sales/delivery-challans'
 });
-const SALES_TRANSACTION_LIST_STATE = window._salesTransactionListState || (window._salesTransactionListState = {});
+const PURCHASE_PREVIEW_ROUTES = Object.freeze({
+  bills: 'purchases/bills',
+  'purchase-orders': 'purchases/purchase-orders'
+});
+const DOCUMENT_LIST_STATE = window._salesTransactionListState || (window._salesTransactionListState = {});
+
+function hasDocumentPreviewRoute(kind) {
+  return Boolean(SALES_PREVIEW_ROUTES[kind] || PURCHASE_PREVIEW_ROUTES[kind]);
+}
 
 function salesPreviewHash(kind, id) {
   const route = SALES_PREVIEW_ROUTES[kind];
   return route && id != null ? `#/${route}/${encodeURIComponent(id)}` : '';
 }
 
+function purchasePreviewHash(kind, id) {
+  const route = PURCHASE_PREVIEW_ROUTES[kind];
+  return route && id != null ? `#/${route}/${encodeURIComponent(id)}` : '';
+}
+
 function openSalesDocumentPreview(kind, id) {
   const target = salesPreviewHash(kind, id);
+  if (!target) return false;
+  if (location.hash === target) route();
+  else location.hash = target;
+  return true;
+}
+
+function openPurchaseDocumentPreview(kind, id) {
+  const target = purchasePreviewHash(kind, id);
   if (!target) return false;
   if (location.hash === target) route();
   else location.hash = target;
@@ -1892,8 +1913,18 @@ function closeSalesDocumentPreview(kind) {
   return true;
 }
 
+function closePurchaseDocumentPreview(kind) {
+  const routePath = PURCHASE_PREVIEW_ROUTES[kind];
+  if (!routePath) return false;
+  const target = `#/${routePath}`;
+  history.replaceState(history.state, '', target);
+  window._lastAppHash = target;
+  route();
+  return true;
+}
+
 function listPage(root, cfg) {
-  const savedState = SALES_PREVIEW_ROUTES[cfg.api] ? (SALES_TRANSACTION_LIST_STATE[cfg.api] || {}) : {};
+  const savedState = hasDocumentPreviewRoute(cfg.api) ? (DOCUMENT_LIST_STATE[cfg.api] || {}) : {};
   const st = {
     q: savedState.q || '',
     page: Number(savedState.page) || 1,
@@ -1901,7 +1932,7 @@ function listPage(root, cfg) {
     ordering: savedState.ordering || cfg.ordering || '',
     f: { ...(savedState.f || {}) }
   };
-  let restoreSalesListScroll = Boolean(SALES_PREVIEW_ROUTES[cfg.api] && savedState);
+  let restoreListScroll = Boolean(hasDocumentPreviewRoute(cfg.api) && savedState);
   let cache = {};
   let loadSequence = 0;
   const selectedIds = new Set();
@@ -1994,8 +2025,8 @@ function listPage(root, cfg) {
     }
   }
   const params = () => ({ ...(cfg.params || {}), ...st.f, q: st.q, ordering: st.ordering });
-  function saveSalesListState() {
-    if (!SALES_PREVIEW_ROUTES[cfg.api]) return;
+  function saveDocumentListState() {
+    if (!hasDocumentPreviewRoute(cfg.api)) return;
     const search = $('#tq', root);
     if (search) {
       const query = search.value.trim();
@@ -2004,15 +2035,15 @@ function listPage(root, cfg) {
     }
     root.querySelectorAll('select[data-f]').forEach(select => { st.f[select.dataset.f] = select.value; });
     const list = $('#lt', root);
-    const previous = SALES_TRANSACTION_LIST_STATE[cfg.api] || {};
-    SALES_TRANSACTION_LIST_STATE[cfg.api] = {
+    const previous = DOCUMENT_LIST_STATE[cfg.api] || {};
+    DOCUMENT_LIST_STATE[cfg.api] = {
       q: st.q,
       page: st.page,
       size: st.size,
       ordering: st.ordering,
       f: { ...st.f },
-      scrollTop: restoreSalesListScroll ? Number(previous.scrollTop) || 0 : (list ? list.scrollTop : 0),
-      scrollLeft: restoreSalesListScroll ? Number(previous.scrollLeft) || 0 : (list ? list.scrollLeft : 0)
+      scrollTop: restoreListScroll ? Number(previous.scrollTop) || 0 : (list ? list.scrollTop : 0),
+      scrollLeft: restoreListScroll ? Number(previous.scrollLeft) || 0 : (list ? list.scrollLeft : 0)
     };
   }
   function setItemTableView(enabled) {
@@ -2318,15 +2349,15 @@ function listPage(root, cfg) {
       $('#cnt', root).textContent = p.count + (p.count === 1 ? ' record' : ' records');
       $('#pgr', root).innerHTML = `<span class="sub">Page ${p.page} of ${p.pages}</span><span class="act"><select class="btn" data-size aria-label="Rows per page">${opts([10, 25, 50, 100].map(n => [n, n + ' / page']), st.size)}</select><button class="btn" data-x="pv" type="button" ${p.page <= 1 ? 'disabled' : ''}>Previous</button><button class="btn" data-x="nx" type="button" ${p.page >= p.pages ? 'disabled' : ''}>Next</button></span>`;
       updateSelectionUI();
-      if (SALES_PREVIEW_ROUTES[cfg.api]) {
+      if (hasDocumentPreviewRoute(cfg.api)) {
         const list = $('#lt', root);
-        const saved = SALES_TRANSACTION_LIST_STATE[cfg.api] || {};
-        if (restoreSalesListScroll && list) {
+        const saved = DOCUMENT_LIST_STATE[cfg.api] || {};
+        if (restoreListScroll && list) {
           list.scrollTop = Number(saved.scrollTop) || 0;
           list.scrollLeft = Number(saved.scrollLeft) || 0;
-          restoreSalesListScroll = false;
+          restoreListScroll = false;
         }
-        saveSalesListState();
+        saveDocumentListState();
       }
     } catch (e) { if (root.isConnected && requestSequence === loadSequence) $('#lt', root).innerHTML = errBox(e.message, true); }
   }
@@ -2653,9 +2684,10 @@ function listPage(root, cfg) {
       if (b.disabled || b.dataset.busy === '1') return;
       b.dataset.busy = '1';
       setTimeout(() => { delete b.dataset.busy; }, 600);
-      if (b.dataset.act === 'view' && SALES_PREVIEW_ROUTES[cfg.api]) {
-        saveSalesListState();
-        openSalesDocumentPreview(cfg.api, b.dataset.id);
+      if (b.dataset.act === 'view' && hasDocumentPreviewRoute(cfg.api)) {
+        saveDocumentListState();
+        if (SALES_PREVIEW_ROUTES[cfg.api]) openSalesDocumentPreview(cfg.api, b.dataset.id);
+        else openPurchaseDocumentPreview(cfg.api, b.dataset.id);
         return;
       }
       try { await cfg.onAction(b.dataset.act, cache[b.dataset.id]); } catch (err) { toast(err.message, 'err'); }
@@ -4778,15 +4810,21 @@ function openInvoicePreferencesModal(onDone) {
 }
 
 async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {}) {
-  if (root.id === 'pg' && SALES_PREVIEW_ROUTES[kind] && selectedId && selectedId !== 'new') {
+  if (root.id === 'pg' && SALES_PREVIEW_ROUTES[kind] && selectedId && selectedId !== 'new' && !openEdit) {
     openSalesDocumentPreview(kind, selectedId);
+    return;
+  }
+  if (root.id === 'pg' && PURCHASE_PREVIEW_ROUTES[kind] && selectedId && selectedId !== 'new' && !openEdit) {
+    openPurchaseDocumentPreview(kind, selectedId);
     return;
   }
   const routeVersion = window.__appRouteVersion;
   const instanceToken = `${kind}:${Date.now()}:${Math.random()}`;
   const isSalesPreview = Boolean(SALES_PREVIEW_ROUTES[kind]);
+  const isPurchasePreview = Boolean(PURCHASE_PREVIEW_ROUTES[kind]);
+  const isRoutedPreview = isSalesPreview || isPurchasePreview;
   root.dataset.docMasterDetailToken = instanceToken;
-  const isCurrent = () => !isSalesPreview || (root.isConnected &&
+  const isCurrent = () => !isRoutedPreview || (root.isConnected &&
     root.dataset.docMasterDetailToken === instanceToken &&
     routeVersion === window.__appRouteVersion);
   const KIND_CONFIG = {
@@ -4970,8 +5008,9 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       meta.formFn(editId, $('#pg'), (savedDoc) => {
         if (savedDoc) {
           docMasterDetail($('#pg'), kind, savedDoc.id);
-        } else if (SALES_PREVIEW_ROUTES[kind] && !editId && !curDoc) {
-          closeSalesDocumentPreview(kind);
+        } else if (isRoutedPreview && !editId && !curDoc) {
+          if (isSalesPreview) closeSalesDocumentPreview(kind);
+          else closePurchaseDocumentPreview(kind);
         } else {
           docMasterDetail($('#pg'), kind, editId || (curDoc ? curDoc.id : null));
         }
@@ -5051,7 +5090,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         openForm(selectedId);
         return;
       }
-      if (SALES_PREVIEW_ROUTES[kind]) {
+      if (isRoutedPreview) {
         if (selectedId) loadDetail(selectedId);
         else renderDetailPane();
         return;
@@ -5529,6 +5568,13 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
           history.pushState(history.state, '', target);
           window._lastAppHash = target;
         }
+      } else if (PURCHASE_PREVIEW_ROUTES[kind]) {
+        selectedId = id;
+        const target = purchasePreviewHash(kind, id);
+        if (target && location.hash !== target) {
+          history.replaceState(history.state, '', target);
+          window._lastAppHash = target;
+        }
       }
       loadDetail(id);
       return;
@@ -5881,6 +5927,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       }
       if (act === 'close') {
         if (closeSalesDocumentPreview(kind)) return;
+        if (closePurchaseDocumentPreview(kind)) return;
         curDoc = null;
         const splitView = root.querySelector('.split-view-container');
         if (splitView) splitView.classList.remove('has-selection');
@@ -5908,6 +5955,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     if (e.key === 'Escape' && curDoc && !document.querySelector('.modal-backdrop, .custom-modal-overlay')) {
       e.preventDefault();
       if (closeSalesDocumentPreview(kind)) return;
+      if (closePurchaseDocumentPreview(kind)) return;
       curDoc = null;
       const splitView = root.querySelector('.split-view-container');
       if (splitView) splitView.classList.remove('has-selection');
@@ -5996,6 +6044,10 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (curDoc) {
         e.preventDefault();
         if (closeSalesDocumentPreview(kind)) {
+          document.removeEventListener('keydown', onDocMasterKeyDown);
+          return;
+        }
+        if (closePurchaseDocumentPreview(kind)) {
           document.removeEventListener('keydown', onDocMasterKeyDown);
           return;
         }
