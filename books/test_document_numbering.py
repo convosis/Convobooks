@@ -78,7 +78,7 @@ class DocumentNumberingAndUUIDTests(TestCase):
                 'name': f'Vendor {i}',
                 'state': 'Kerala'
             }), content_type='application/json')
-            self.assertEqual(res.status_code, 201)
+            self.assertEqual(res.status_code, 201, res.content)
             data = res.json()
             code = data.get('code')
             vend_codes.append(code)
@@ -118,8 +118,8 @@ class DocumentNumberingAndUUIDTests(TestCase):
             self.assertEqual(sku, expected)
         self.assertEqual(len(item_uuids), 10, "Every item must have a distinct unique UUID")
 
-    def test_04_invoices_and_bills_numbering(self):
-        """Invoices receive ABC/INV/26-27/00001 (5 digits) and Bills receive ABC/BILL/26-27/00001."""
+    def test_04_invoices_are_numbered_and_bills_use_manual_numbers(self):
+        """Invoices retain automatic numbering while Bills preserve supplier-entered numbers."""
         cust = Customer.objects.create(organization=self.org1, name="Acme Buyer", state="Kerala")
         vend = Vendor.objects.create(organization=self.org1, name="Acme Supplier", state="Kerala")
         item = Item.objects.create(organization=self.org1, name="Hardware Kit", sku="ABC/ITEM/000099", selling_price=1000, purchase_price=600)
@@ -138,9 +138,11 @@ class DocumentNumberingAndUUIDTests(TestCase):
             self.assertEqual(res.status_code, 201)
             self.assertEqual(res.json()['number'], f"ABC/INV/{fy}/{i:05d}")
 
-        # Bills
+        # Bills no longer use the shared automatic numbering series.
         for i in range(1, 4):
+            number = f'SUPPLIER-000{i}'
             res = self.client.post('/api/bills/', data=json.dumps({
+                'number': number,
                 'vendor': vend.id,
                 'date': '2026-10-15',
                 'due_date': '2026-11-15',
@@ -148,7 +150,8 @@ class DocumentNumberingAndUUIDTests(TestCase):
                 'lines': [{'item': item.id, 'quantity': 1, 'rate': 600, 'gst_rate': 18}]
             }), content_type='application/json')
             self.assertEqual(res.status_code, 201)
-            self.assertEqual(res.json()['number'], f"ABC/BILL/{fy}/{i:05d}")
+            self.assertEqual(res.json()['number'], number)
+            self.assertEqual(res.json()['transaction_series'], '')
 
     def test_05_payments_received_and_made_numbering(self):
         """Payment Received gets ABC/PR/26-27/00001 and Payment Made gets ABC/PM/26-27/00001."""
@@ -162,7 +165,7 @@ class DocumentNumberingAndUUIDTests(TestCase):
             'date': '2026-10-15',
             'mode': 'bank_transfer'
         }), content_type='application/json')
-        self.assertEqual(res_pr.status_code, 201)
+        self.assertEqual(res_pr.status_code, 201, res_pr.content)
         self.assertEqual(res_pr.json()['number'], f"ABC/PR/{fy}/00001")
 
         res_pm = self.client.post('/api/payments-made/', data=json.dumps({
@@ -171,7 +174,7 @@ class DocumentNumberingAndUUIDTests(TestCase):
             'date': '2026-10-15',
             'mode': 'bank_transfer'
         }), content_type='application/json')
-        self.assertEqual(res_pm.status_code, 201)
+        self.assertEqual(res_pm.status_code, 201, res_pm.content)
         self.assertEqual(res_pm.json()['number'], f"ABC/PM/{fy}/00001")
 
     def test_06_journal_duplicate_key_error_permanently_fixed(self):

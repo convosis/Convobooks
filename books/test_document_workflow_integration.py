@@ -330,8 +330,13 @@ class DocumentWorkflowIntegrationTests(TestCase):
         self.assertEqual(bill.total, Decimal('5900.00'))
         self.assertEqual(bill.terms, 'Net 30 payment')
         self.assertEqual(bill.business_location, branch)
-        self.assertEqual(bill.transaction_series, series.name)
-        self.assertTrue(bill.number.startswith('BR-BILL/'))
+        self.assertEqual(bill.transaction_series, '')
+        self.assertEqual(bill.number, '')
+        self.assertFalse(DocumentNumberAllocation.objects.filter(
+            organization=self.org,
+            document_type='bills',
+            number__startswith='BR-BILL/',
+        ).exists())
 
         # PO updated
         po.refresh_from_db()
@@ -563,12 +568,19 @@ class DocumentWorkflowIntegrationTests(TestCase):
                 target_id = data.get(target_id_key)
                 self.assertIsNotNone(target_id)
                 target_series = child_series[target_type]
-                allocation = DocumentNumberAllocation.objects.get(
-                    organization=self.org,
-                    document_type=target_type,
-                    number=data[target_number_key],
-                )
-                self.assertEqual(allocation.series_id, target_series.pk)
+                if target_type == 'bills':
+                    self.assertEqual(data[target_number_key], '')
+                    self.assertFalse(DocumentNumberAllocation.objects.filter(
+                        organization=self.org,
+                        document_type=target_type,
+                    ).exists())
+                else:
+                    allocation = DocumentNumberAllocation.objects.get(
+                        organization=self.org,
+                        document_type=target_type,
+                        number=data[target_number_key],
+                    )
+                    self.assertEqual(allocation.series_id, target_series.pk)
                 target_model = {
                     'invoices': Invoice,
                     'bills': Bill,
@@ -577,7 +589,7 @@ class DocumentWorkflowIntegrationTests(TestCase):
                 }[target_type]
                 target = target_model.objects.get(pk=target_id)
                 self.assertEqual(target.business_location_id, branch.pk)
-                if hasattr(target, 'transaction_series'):
+                if hasattr(target, 'transaction_series') and target_type != 'bills':
                     self.assertEqual(target.transaction_series, group.name)
 
     def test_recurring_invoice_generation(self):

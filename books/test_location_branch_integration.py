@@ -381,6 +381,7 @@ class LocationBranchIntegrationTests(TestCase):
             account_type=Account.EXPENSE,
         )
         expense = self.post_json('/api/expenses/', {
+            'number': 'EXP-LOCATION-001',
             'date': '2026-11-24',
             'expense_account': expense_account.id,
             'vendor': self.vendor.id,

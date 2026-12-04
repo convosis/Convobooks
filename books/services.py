@@ -1785,7 +1785,8 @@ def void_bill(bill, user):
     apply_stock(bill, -1, 'purchase_void', user)
     bill.status = 'void'
     bill.save(update_fields=['status'])
-    mark_document_number_cancelled(bill.organization, 'bills', bill.number)
+    if bill.transaction_series:
+        mark_document_number_cancelled(bill.organization, 'bills', bill.number)
     post_bill_void_journal(bill, user)
     log_audit(user, 'void', 'Bill', bill.pk, f'Bill {bill.number} voided and reversed in ledger')
 
@@ -2208,18 +2209,23 @@ def clone_document(doc, user=None):
     location = getattr(doc, 'location', '') or ''
     business_location_id = getattr(doc, 'business_location_id', None)
     series_name = getattr(doc, 'transaction_series', '') or ''
-    new_num = next_document_number(
-        pfx, org=org, date=today,
-        customer_type=_customer_type_from_party(party_val),
-        branch=branch, location=location,
-        business_location_id=business_location_id,
-        party=party_val, series=series_name, user=user,
-    )
-    allocation = DocumentNumberAllocation.objects.filter(
-        organization=org,
-        document_type=_number_series_doc_type(pfx),
-        number=new_num,
-    ).select_related('series').first()
+    requires_manual_number = model_name == 'Bill'
+    if requires_manual_number:
+        new_num = ''
+        allocation = None
+    else:
+        new_num = next_document_number(
+            pfx, org=org, date=today,
+            customer_type=_customer_type_from_party(party_val),
+            branch=branch, location=location,
+            business_location_id=business_location_id,
+            party=party_val, series=series_name, user=user,
+        )
+        allocation = DocumentNumberAllocation.objects.filter(
+            organization=org,
+            document_type=_number_series_doc_type(pfx),
+            number=new_num,
+        ).select_related('series').first()
 
     term_days = 30
     if party_val and hasattr(party_val, 'payment_terms'):
@@ -2234,7 +2240,7 @@ def clone_document(doc, user=None):
         'business_location_id': business_location_id,
         'branch': branch,
         'location': location,
-        'transaction_series': allocation.series.name if allocation else series_name,
+        'transaction_series': '' if requires_manual_number else (allocation.series.name if allocation else series_name),
         'subtotal': getattr(doc, 'subtotal', Decimal('0.00')),
         'cgst': getattr(doc, 'cgst', Decimal('0.00')),
         'sgst': getattr(doc, 'sgst', Decimal('0.00')),

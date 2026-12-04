@@ -5322,6 +5322,7 @@ class TestConfiguredDocumentNumberSeries(BaseAccountingTestCase):
         response = self.client.post(
             '/api/expenses/',
             data=json.dumps({
+                'number': 'EXP-BUSINESS-LOCATION-001',
                 'date': '2026-10-15',
                 'expense_account': self.gl_exp.pk,
                 'amount': '100.00',
@@ -5956,6 +5957,7 @@ class TestTimeTrackingWorkflows(BaseAccountingTestCase):
         expense_response = self.client.post(
             '/api/expenses/',
             data=json.dumps({
+                'number': 'EXP-BILLABLE-001',
                 'date': str(timezone.localdate()),
                 'expense_account': self.gl_exp.pk,
                 'amount': '100.00', 'gst_rate': '18.00',
@@ -5999,6 +6001,7 @@ class TestTimeTrackingWorkflows(BaseAccountingTestCase):
             response = self.client.post(
                 '/api/expenses/',
                 data=json.dumps({
+                    'number': f'EXP-BILLABLE-{key}',
                     'date': str(timezone.localdate()),
                     'expense_account': self.gl_exp.pk,
                     'amount': '500.00', 'gst_rate': '18.00',

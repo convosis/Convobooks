@@ -19,6 +19,7 @@ class ExpenseReferenceValidationTests(BaseAccountingTestCase):
         session['active_org_id'] = self.org.id
         session.save()
         self.expense_data = {
+            'number': 'EXP-REFERENCE-001',
             'date': '2026-11-11',
             'expense_account': self.gl_exp.pk,
             'amount': '100.00',

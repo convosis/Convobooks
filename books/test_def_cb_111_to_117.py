@@ -116,6 +116,7 @@ class DefCb111To117TestCase(TestCase):
             account_type=Account.EXPENSE
         )
         exp_data = {
+            'number': 'EXP-DEF-CB-113-001',
             'date': str(timezone.localdate()),
             'expense_account': exp_acc.id,
             'vendor': vendor.id,

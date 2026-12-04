@@ -380,6 +380,9 @@ class Invoice(Document):
         return max(Decimal('0.00'), gross_total - self.paid_amount)
 
 class Bill(Document):
+    number = models.CharField(max_length=60)
+    number_normalized = models.CharField(max_length=60, blank=True, default='', editable=False)
+    number_financial_year = models.CharField(max_length=5, blank=True, default='', editable=False)
     vendor = models.ForeignKey(Vendor, on_delete=models.PROTECT, related_name='bills')
     source_purchase_order = models.ForeignKey('PurchaseOrder', null=True, blank=True, on_delete=models.SET_NULL, related_name='derived_bills')
     accounts_payable = models.CharField(max_length=120, default='Accounts Payable', blank=True)
@@ -387,6 +390,28 @@ class Bill(Document):
     custom_fields_data = models.JSONField(default=dict, blank=True)
     billing_address_data = models.JSONField(default=dict, blank=True)
     shipping_address_data = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'vendor', 'number_financial_year', 'number_normalized'],
+                condition=~Q(number_normalized=''),
+                name='uniq_bill_vendor_number_period',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.number_normalized = (self.number or '').strip().casefold()
+        if self.date:
+            from .services import get_financial_year
+            self.number_financial_year = get_financial_year(self.date, org=self.organization)
+        else:
+            self.number_financial_year = ''
+        if kwargs.get('update_fields') is not None:
+            kwargs['update_fields'] = set(kwargs['update_fields']) | {
+                'number_normalized', 'number_financial_year'
+            }
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.number
@@ -1252,7 +1277,8 @@ class Expense(models.Model):
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='expenses')
     business_location = models.ForeignKey('Branch', null=True, blank=True, on_delete=models.PROTECT, related_name='expenses')
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)
-    number = models.CharField(max_length=60, unique=True)
+    number = models.CharField(max_length=60)
+    number_normalized = models.CharField(max_length=60, blank=True, default='', editable=False)
     date = models.DateField()
     branch = models.CharField(max_length=120, blank=True, default='')
     location = models.CharField(max_length=120, default='HO Kottayam', blank=True)
@@ -1278,6 +1304,19 @@ class Expense(models.Model):
 
     class Meta:
         ordering = ['-date', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'number_normalized'],
+                condition=~Q(number_normalized=''),
+                name='uniq_expense_org_number',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.number_normalized = (self.number or '').strip().casefold()
+        if kwargs.get('update_fields') is not None:
+            kwargs['update_fields'] = set(kwargs['update_fields']) | {'number_normalized'}
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f'{self.number} ({inr_amount(self.total)})'

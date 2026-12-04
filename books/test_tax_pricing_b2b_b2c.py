@@ -209,6 +209,7 @@ class TaxPricingB2BTestCase(TestCase):
         """Test purchase bills with registered vs unregistered supplier and tax inclusive/exclusive."""
         # Registered supplier + tax inclusive
         p1 = {
+            'number': 'SUP-REGISTERED-001',
             'vendor': self.reg_vendor.id,
             'customer_type': 'registered',
             'tax_pricing_type': 'tax_inclusive',
@@ -235,6 +236,7 @@ class TaxPricingB2BTestCase(TestCase):
 
         # Unregistered supplier + tax exclusive
         p2 = {
+            'number': 'SUP-UNREGISTERED-001',
             'vendor': self.unreg_vendor.id,
             'customer_type': 'unregistered',
             'tax_pricing_type': 'tax_exclusive',

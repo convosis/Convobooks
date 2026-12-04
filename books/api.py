@@ -974,6 +974,10 @@ class Resource:
                         if isinstance(self, DocResource):
                             num_val = (str(clean_item.get('number') or clean_item.get('quote_number') or clean_item.get('invoice_number') or clean_item.get('bill_number') or '')).strip().upper()
                             identifier_key = num_val or f"_doc_{idx}"
+                            if self.Model is Bill and num_val:
+                                vendor_key = str(clean_item.get('vendor') or clean_item.get('vendor_id') or '').strip()
+                                financial_year = services.get_financial_year(clean_item.get('date'), org=user_org)
+                                identifier_key = f'{vendor_key}:{financial_year}:{num_val}'
                         else:
                             num_val = ''
                             identifier_key = sku_val or code_val or name_val
@@ -2492,7 +2496,11 @@ class DocResource(Resource):
              'date': o.date, 'due_date': o.due_date, 'place_of_supply': o.place_of_supply,
              'location': getattr(o, 'location', 'HO Kottayam') or 'HO Kottayam',
              'branch': getattr(o, 'branch', '') or '',
-             'transaction_series': getattr(o, 'transaction_series', 'Default Transaction Series') or 'Default Transaction Series',
+             'transaction_series': (
+                 getattr(o, 'transaction_series', '') or ''
+                 if self.Model is Bill
+                 else getattr(o, 'transaction_series', 'Default Transaction Series') or 'Default Transaction Series'
+             ),
              'order_number': getattr(o, 'order_number', '') or '', 'attachment_count': att_count,
              'salesperson': getattr(o, 'salesperson', '') or '',
              'project_name': getattr(o, 'project_name', '') or '',
@@ -2522,9 +2530,14 @@ class DocResource(Resource):
              'signed_by': getattr(o, 'signed_by', '') or '',
              'signed_at': o.signed_at.isoformat() if getattr(o, 'signed_at', None) else None,
              'signature_title': getattr(o, 'signature_title', '') or ''}
-        allocation = DocumentNumberAllocation.objects.filter(
-            organization=o.organization, number=o.number
-        ).select_related('series').first()
+        allocation = None
+        if self.Model is not Bill or o.transaction_series:
+            allocation_qs = DocumentNumberAllocation.objects.filter(
+                organization=o.organization, number=o.number
+            )
+            if self.Model is Bill:
+                allocation_qs = allocation_qs.filter(document_type='bills')
+            allocation = allocation_qs.select_related('series').first()
         if allocation:
             r.update({
                 'numbering_series_id': allocation.series_id,
@@ -2808,6 +2821,8 @@ class DocResource(Resource):
                 'tax_pricing_type': tax_pricing, 'customer_type': cust_type,
                 'notes': c.text('notes', max_len=2000)}
         for fld in ('branch', 'location', 'transaction_series', 'order_number', 'salesperson', 'project_name', 'subject', 'terms', 'accounts_receivable', 'accounts_payable'):
+            if fld == 'transaction_series' and self.Model is Bill:
+                continue
             if fld in data:
                 head[fld] = str(data.get(fld) or '').strip()
         location_id = data.get('branch_id') or data.get('business_location_id') or data.get('business_location')
@@ -2935,6 +2950,22 @@ class DocResource(Resource):
                                                  tcs_taxable_base=l.get('tcs_taxable_base', Z),
                                                  line_total=l['line_total'], position=l['position']) for l in comp])
 
+    def save_parsed_document(self, obj, head, lines, user=None, user_org=None):
+        if self.Model is not Bill:
+            self.write(obj, head, lines, user=user, user_org=user_org)
+            return
+
+        self.validate_bill_number(head['number'], head[self.party_attr], head['date'], user_org, current=obj)
+        try:
+            with transaction.atomic():
+                self.write(obj, head, lines, user=user, user_org=user_org)
+        except IntegrityError as exc:
+            if self.bill_number_exists(
+                head['number'], head[self.party_attr], head['date'], user_org, current=obj
+            ):
+                raise self.bill_number_conflict() from exc
+            raise
+
     def create(self, data, user):
         return self._create(data, user, get_user_org(user))
 
@@ -2946,6 +2977,16 @@ class DocResource(Resource):
         services.check_subscription_limits(user_org, 'record')
         head, lines = self.parse(data, user=user, user_org=user_org)
         services.check_transaction_lock(head['date'], org=user_org)
+        if self.Model is Bill:
+            obj = Bill(
+                organization=user_org,
+                number=head['number'],
+                status='draft',
+                transaction_series='',
+            )
+            self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
+            return obj
+
         num = (data.get('number') or '').strip()
         pfx = self.get_prefix() if hasattr(self, 'get_prefix') else self.prefix
         series_name = (data.get('transaction_series') or data.get('series') or data.get('numbering_series') or '').strip()
@@ -3006,7 +3047,7 @@ class DocResource(Resource):
             obj.organization = user_org
         if hasattr(obj, 'transaction_series') and series_name:
             obj.transaction_series = series_name
-        self.write(obj, head, lines, user=user, user_org=user_org)
+        self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
         return obj
 
     def update(self, obj, data, user):
@@ -3036,7 +3077,7 @@ class DocResource(Resource):
                 services.apply_stock(obj, -1, 'purchase_void', user)
             head, lines = self.parse(data, user=user, user_org=user_org, current=obj)
             services.check_transaction_lock(head['date'], org=user_org)
-            self.write(obj, head, lines, user=user, user_org=user_org)
+            self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
             if is_inv and obj.status == 'sent':
                 services.apply_stock(obj, -1, 'sale', user)
             elif not is_inv and not is_ret and obj.status == 'open':
@@ -3044,7 +3085,7 @@ class DocResource(Resource):
             return
         head, lines = self.parse(data, user=user, user_org=user_org, current=obj)
         services.check_transaction_lock(head['date'], org=user_org)
-        self.write(obj, head, lines, user=user, user_org=user_org)
+        self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
 
     def destroy(self, obj):
         services.check_transaction_lock(obj.date)
@@ -3081,7 +3122,12 @@ class DocResource(Resource):
             return unsign_document_action(obj, request)
         elif name in ('clone', 'duplicate'):
             cloned = services.clone_document(obj, request.user)
-            return j({'status': 'ok', 'id': cloned.pk, 'number': cloned.number, 'message': f'Document cloned as draft {cloned.number}'})
+            message = (
+                'Bill cloned as a draft. Enter the supplier bill number before saving.'
+                if self.Model is Bill and not cloned.number
+                else f'Document cloned as draft {cloned.number}'
+            )
+            return j({'status': 'ok', 'id': cloned.pk, 'number': cloned.number, 'message': message})
         elif name in ('email', 'send-email'):
             b = body(request)
             to_email = b.get('to_email') or b.get('email')
@@ -4012,6 +4058,99 @@ class BillResource(DocResource):
     def get_template_sample(self):
         return ['BILL-00201', 'Reliable Hardware Supplies', '2026-10-10', '2026-11-09', 'Ergonomic Mesh Chair', 'Raw frame materials', '940310', '10', '5200.00', '18.00', 'Standard supplies bill']
 
+    def preprocess_import_records(self, records):
+        grouped = []
+        doc_map = {}
+        organization = getattr(self, 'current_user_org', None) or Organization.get()
+        for record in records:
+            number = str(
+                record.get('number')
+                or record.get('bill_number')
+                or record.get('invoice_number')
+                or ''
+            ).strip()
+            vendor_value = str(
+                record.get('vendor')
+                or record.get('vendor_id')
+                or record.get('vendor_name')
+                or record.get('supplier')
+                or ''
+            ).strip()
+            if vendor_value.isdigit():
+                vendor_key = vendor_value
+            elif vendor_value and organization:
+                vendor = Vendor.objects.filter(organization=organization).filter(
+                    Q(name__iexact=vendor_value) | Q(company__iexact=vendor_value)
+                ).first()
+                vendor_key = str(vendor.pk) if vendor else vendor_value.casefold()
+            else:
+                vendor_key = vendor_value.casefold()
+            date_ = Cleaner(record).date('date') or timezone.localdate()
+            financial_year = services.get_financial_year(date_, org=organization)
+            key = (vendor_key, financial_year, number.casefold())
+            line = self.extract_line_from_record(record)
+            if number and key in doc_map:
+                existing = doc_map[key]
+                if line:
+                    existing.setdefault('lines', []).append(line)
+            else:
+                doc_copy = dict(record)
+                if line and 'lines' not in doc_copy:
+                    doc_copy['lines'] = [line]
+                grouped.append(doc_copy)
+                if number:
+                    doc_map[key] = doc_copy
+        return grouped
+
+    def bill_number_exists(self, number, vendor, date_, organization, current=None):
+        financial_year = services.get_financial_year(date_, org=organization)
+        qs = Bill.objects.filter(
+            organization=organization,
+            vendor=vendor,
+            number_financial_year=financial_year,
+            number_normalized=str(number or '').strip().casefold(),
+        )
+        if current is not None:
+            qs = qs.exclude(pk=current.pk)
+        return qs.exists()
+
+    def bill_number_conflict(self):
+        return ApiError(
+            400,
+            'This bill number is already used for this vendor in the accounting period.',
+            {'number': 'Enter a bill number not already used for this vendor in this financial year.'},
+        )
+
+    def validate_bill_number(self, number, vendor, date_, organization, current=None):
+        if not str(number or '').strip():
+            raise ApiError(400, 'Please enter a bill number.', {'number': REQUIRED})
+        if self.bill_number_exists(number, vendor, date_, organization, current=current):
+            raise self.bill_number_conflict()
+
+    def find_existing(self, clean_item, user=None):
+        number = str(
+            clean_item.get('number')
+            or clean_item.get('bill_number')
+            or clean_item.get('invoice_number')
+            or ''
+        ).strip()
+        vendor_id = clean_item.get('vendor') or clean_item.get('vendor_id')
+        if not number or not str(vendor_id or '').isdigit():
+            return None
+        organization = get_user_org(user) if user else None
+        if not organization:
+            return None
+        vendor = Vendor.objects.filter(pk=int(vendor_id), organization=organization).first()
+        if not vendor:
+            return None
+        date_ = Cleaner(clean_item).date('date') or timezone.localdate()
+        return Bill.objects.filter(
+            organization=organization,
+            vendor=vendor,
+            number_normalized=number.casefold(),
+            number_financial_year=services.get_financial_year(date_, org=organization),
+        ).first()
+
     def extra_clean(self, c, user_org=None, user=None):
         ven_id = c.integer('vendor', lo=1) or c.integer('vendor_id', lo=1)
         vendor = Vendor.objects.filter(pk=ven_id, organization=user_org).first() if ven_id and user_org else (Vendor.objects.filter(pk=ven_id).first() if ven_id else None)
@@ -4019,6 +4158,7 @@ class BillResource(DocResource):
         shipping_fallback = _party_address_snapshot(vendor, 'shipping')
         custom_fields = _clean_module_custom_fields(c, user_org, user, 'bills')
         return {
+            'number': c.text('number', required=True, max_len=60),
             'vendor_ref': c.text('vendor_ref', max_len=60) or c.text('reference_number', max_len=60) or '',
             'order_number': c.text('order_number', max_len=60) or '',
             'branch': c.text('branch', max_len=120) or '',
@@ -8842,24 +8982,11 @@ class PurchaseOrderResource(Resource):
             if obj.status == 'closed' or obj.converted_to_bill_id:
                 target = obj.converted_to_bill.number if obj.converted_to_bill else ''
                 raise ApiError(400, f'Purchase order {obj.number} has already been converted to Bill {target}.')
-            numbering_context = _conversion_number_series_context(
-                obj.organization, 'purchase_orders', obj.number, 'bills',
-                getattr(obj, 'transaction_series', ''),
-                business_location_id=obj.business_location_id,
-            )
             bill = Bill.objects.create(
                 organization=obj.organization,
                 vendor=obj.vendor,
                 source_purchase_order=obj,
-                number=services.next_document_number(
-                    'BILL', org=obj.organization, date=timezone.localdate(),
-                    customer_type='b2b' if getattr(obj, 'customer_type', '') == 'registered' else 'b2c',
-                    branch=getattr(obj, 'branch', ''), location=getattr(obj, 'location', ''),
-                    series=numbering_context['series'],
-                    series_id=numbering_context['series_id'],
-                    business_location_id=numbering_context['business_location_id'],
-                    gstin=getattr(obj.organization, 'gstin', ''), user=request.user
-                ),
+                number='',
                 date=timezone.localdate(),
                 due_date=timezone.localdate() + timedelta(days=30),
                 place_of_supply=obj.place_of_supply,
@@ -8875,8 +9002,8 @@ class PurchaseOrderResource(Resource):
                 vendor_ref=obj.number,
                 branch=getattr(obj, 'branch', ''),
                 location=getattr(obj, 'location', 'HO Kottayam') or 'HO Kottayam',
-                business_location_id=numbering_context['business_location_id'],
-                transaction_series=numbering_context['transaction_series'],
+                business_location_id=obj.business_location_id,
+                transaction_series='',
                 notes=obj.notes,
                 terms=obj.terms,
                 tds_mode=getattr(obj, 'tds_mode', 'none'),
@@ -8940,7 +9067,7 @@ class ExpenseResource(Resource):
     model = Expense
     search_fields = ('number', 'vendor__name', 'notes', 'reference')
     default_ordering = ('-date', '-id')
-    csv_cols = [('Date', 'date'), ('Expense Account', 'expense_account'), ('Vendor', 'vendor'),
+    csv_cols = [('Expense#', 'number'), ('Date', 'date'), ('Expense Account', 'expense_account'), ('Vendor', 'vendor'),
                 ('Amount', 'amount'), ('GST Rate (%)', 'gst_rate'), ('Paid Through', 'paid_through'),
                 ('Reference', 'reference'), ('Notes', 'notes')]
 
@@ -8959,7 +9086,7 @@ class ExpenseResource(Resource):
         return qs
 
     def get_template_sample(self):
-        return ['2026-10-20', 'Office Supplies', 'Reliable Hardware Supplies', '2450.00', '18.00', 'Bank Account', 'REF-98120', 'Office stationery']
+        return ['EXP-00020', '2026-10-20', 'Office Supplies', 'Reliable Hardware Supplies', '2450.00', '18.00', 'Bank Account', 'REF-98120', 'Office stationery']
 
     def prepare_import_record(self, rec):
         user_org = getattr(self, 'current_user_org', None)
@@ -9023,6 +9150,22 @@ class ExpenseResource(Resource):
             }
         return result
 
+    def expense_number_exists(self, number, organization, current=None):
+        qs = Expense.objects.filter(
+            organization=organization,
+            number_normalized=str(number or '').strip().casefold(),
+        )
+        if current is not None:
+            qs = qs.exclude(pk=current.pk)
+        return qs.exists()
+
+    def expense_number_conflict(self):
+        return ApiError(
+            400,
+            'This expense number is already used in your organization.',
+            {'number': 'Enter an expense number not already used in your organization.'},
+        )
+
     def create(self, data, user):
         user_org = getattr(self, 'current_user_org', None) or get_user_org(user)
         return self._create(data, user, user_org)
@@ -9079,6 +9222,7 @@ class ExpenseResource(Resource):
         gst_r = c.number('gst_rate', default=Decimal('0.00'), lo=Decimal('0'), hi=Decimal('100'))
         tax_amt = q2(amt * gst_r / Decimal(100))
         tot = amt + tax_amt
+        num = c.text('number', required=True, max_len=60)
         paid_via = c.text('paid_through', default='Bank Account', max_len=80)
         ref = c.text(
             'reference',
@@ -9093,28 +9237,24 @@ class ExpenseResource(Resource):
         if business_location:
             location = business_location.name
 
-        num = (data.get('number') or '').strip()
-        num_exists = Expense.objects.filter(number=num, organization=user_org).exists() if num else False
-        if not num or num_exists or services.has_document_number_series('EXP', org=user_org):
-            series_name = (data.get('transaction_series') or data.get('series') or '').strip()
-            num = services.next_document_number(
-                'EXP', org=user_org, date=dt, branch=branch, location=location,
-                gstin=business_location.gstin if business_location else getattr(user_org, 'gstin', ''),
-                business_location_id=business_location.pk if business_location else None,
-                series=series_name,
-                series_id=data.get('series_id') or data.get('numbering_series_id'),
-                user=user
-            )
-        exp = Expense.objects.create(
-            organization=user_org,
-            business_location=business_location,
-            number=num, date=dt, branch=branch, location=location,
-            expense_account=acc, vendor=ven, bank_account=bank_account, project=project,
-            billable_to_customer=billable,
-            amount=amt, gst_rate=gst_r, tax_amount=tax_amt, total=tot,
-            paid_through=paid_via, reference=ref, notes=notes,
-            created_by=user if getattr(user, 'pk', None) else None
-        )
+        if self.expense_number_exists(num, user_org):
+            raise self.expense_number_conflict()
+        try:
+            with transaction.atomic():
+                exp = Expense.objects.create(
+                    organization=user_org,
+                    business_location=business_location,
+                    number=num, date=dt, branch=branch, location=location,
+                    expense_account=acc, vendor=ven, bank_account=bank_account, project=project,
+                    billable_to_customer=billable,
+                    amount=amt, gst_rate=gst_r, tax_amount=tax_amt, total=tot,
+                    paid_through=paid_via, reference=ref, notes=notes,
+                    created_by=user if getattr(user, 'pk', None) else None
+                )
+        except IntegrityError as exc:
+            if self.expense_number_exists(num, user_org):
+                raise self.expense_number_conflict() from exc
+            raise
         services.post_expense_journal(exp, user)
         services.log_audit(user, 'create', 'Expense', exp.number, f"Recorded expense {exp.number} for ₹{exp.total}")
         return exp
@@ -9123,8 +9263,11 @@ class ExpenseResource(Resource):
     def update(self, obj, data, user):
         if obj.invoice_id:
             raise ApiError(409, 'An expense already included on an invoice cannot be edited.')
+        original_number = obj.number
         user_org = obj.organization or get_user_org(user)
         c = Cleaner(data)
+        if 'number' in data:
+            obj.number = c.text('number', required=True, max_len=60, default=obj.number)
         if 'branch' in data:
             obj.branch = c.text('branch', max_len=120)
         if 'location' in data:
@@ -9208,10 +9351,22 @@ class ExpenseResource(Resource):
         if 'notes' in data:
             obj.notes = c.text('notes', max_len=1000)
         c.done()
+        if self.expense_number_exists(obj.number, user_org, current=obj):
+            raise self.expense_number_conflict()
         services.reverse_expense_bank_transaction(obj)
-        obj.save()
+        try:
+            with transaction.atomic():
+                obj.save()
+        except IntegrityError as exc:
+            if self.expense_number_exists(obj.number, user_org, current=obj):
+                raise self.expense_number_conflict() from exc
+            raise
 
-        Journal.objects.filter(reference=obj.number, entry_type='expense').delete()
+        Journal.objects.filter(
+            organization=user_org,
+            reference__in={original_number, obj.number},
+            entry_type='expense',
+        ).delete()
         services.post_expense_journal(obj, user)
         services.log_audit(user, 'update', 'Expense', obj.number, f"Updated expense {obj.number} for ₹{obj.total}")
         return obj

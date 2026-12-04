@@ -377,6 +377,7 @@ class TdsTransactionApiIntegrationTestCase(TestCase):
         bill_response = self.client.post(
             '/api/bills/',
             data=json.dumps({
+                'number': 'SUP-TDS-001',
                 'vendor': self.vendor.id,
                 'date': str(timezone.localdate()),
                 'due_date': str(timezone.localdate()),
@@ -606,6 +607,7 @@ class TdsTransactionApiIntegrationTestCase(TestCase):
 
     def test_purchase_bill_transaction_tds_persistence(self):
         payload = {
+            'number': 'SUP-TDS-PERSIST-001',
             'vendor': self.vendor.id,
             'date': str(timezone.localdate()),
             'due_date': str(timezone.localdate()),

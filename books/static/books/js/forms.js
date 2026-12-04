@@ -10017,11 +10017,10 @@ async function journalForm(id) {
 async function expenseForm(id) {
   const referencePattern = /^[A-Za-z0-9 #\/().:_-]{0,80}$/;
   const referenceError = 'Use letters, numbers, spaces, and # / - _ . ( ) or : only.';
-  const [vendors, accounts, projects, txSeriesList, existing, businessLocations, bankAccounts] = await Promise.all([
+  const [vendors, accounts, projects, existing, businessLocations, bankAccounts] = await Promise.all([
     api('lookup/vendors/').catch(() => []),
     api('lookup/accounts/').catch(() => []),
     api('lookup/projects/').catch(() => []),
-    api('lookup/transaction-series/').catch(() => []),
     id ? api(`expenses/${id}/`).catch(() => null) : Promise.resolve(null),
     api('lookup/branches/').catch(() => []),
     api('lookup/bank-accounts/')
@@ -10032,26 +10031,19 @@ async function expenseForm(id) {
   const expBusinessLocationId = defaultBusinessLocationId(
     expLocations, existing?.business_location_id, !id
   );
-  const nextNum = id ? null : await api(
-    'lookup/next-expense-number/?' + qs({ branch_id: expBusinessLocationId })
-  ).catch(() => ({ next_number: 'EXP-000001' }));
   const expAccounts = accounts.filter(a => a.type === 'expense');
-  const activeSeries = Array.isArray(txSeriesList) ? txSeriesList : [];
   const o = existing || {
-    date: APP.today, expense_account: expAccounts[0]?.id || '', vendor: '',
+    date: APP.today, number: '', expense_account: expAccounts[0]?.id || '', vendor: '',
     amount: '', gst_rate: '18', paid_through: 'Bank Account', bank_account_id: '', reference: '', notes: '',
     branch: '', location: 'HO Kottayam', project_id: '', billable_to_customer: false
   };
   const expLocationText = expLocations.find(item => String(item.id) === expBusinessLocationId)?.name
     || o.location
     || 'HO Kottayam';
-  const expSeries = o.transaction_series || (activeSeries.find(s => s.is_default)?.name || activeSeries[0].name);
-  const expNum = o.number || (nextNum && (nextNum.next_number || nextNum.number)) || 'EXP-000001';
 
   formModal({
     title: id ? 'Edit Expense' : 'New Expense',
     wide: true,
-    headerActions: `<button type="button" class="btn ic" id="btn-exp-top-pref" title="Settings" style="border:none;background:transparent;color:#3b82f6;font-size:16px;cursor:pointer;"><i class="fa-solid fa-gear"></i></button>`,
     body: `
       <style>
         .exp-three-cards-grid {
@@ -10242,15 +10234,8 @@ async function expenseForm(id) {
 
           <div class="exp-card-field">
             <label class="exp-card-label required" for="exp-number">Expense#</label>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <select class="in" id="exp-series" name="transaction_series" style="flex:1;min-width:0;padding:0 8px;" title="Transaction Series">
-                ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(expSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
-              </select>
-              <input class="in" id="exp-number" name="number" value="${esc(expNum)}" required readonly aria-readonly="true" style="flex:1.2;min-width:0;padding:0 12px;background:#f8fafc;">
-              <button type="button" class="btn ic" id="btn-exp-num-pref" title="Configure Expense Preferences" style="width:38px;height:38px;border:1px solid #e2e8f0;border-radius:8px;padding:0;display:flex;align-items:center;justify-content:center;color:#0284c7;background:#fff;cursor:pointer;flex-shrink:0;box-sizing:border-box;">
-                <i class="fa-solid fa-gear" style="font-size:13px;"></i>
-              </button>
-            </div>
+            <input class="in" type="text" id="exp-number" name="number" value="${esc(o.number || '')}" required maxlength="60" autocomplete="off" placeholder="Enter expense number" style="width:100%;box-sizing:border-box;padding:0 12px;">
+            <div class="er" data-err="number" role="alert" style="font-size:11.5px;color:#ef4444;margin-top:2px;"></div>
           </div>
 
           <div class="exp-card-field">
@@ -10295,6 +10280,10 @@ async function expenseForm(id) {
       </div>
     `,
     onSubmit: async d => {
+      d.number = String(d.number || '').trim();
+      if (!d.number) {
+        throw new ApiErr(400, { number: 'Enter an expense number.' }, 'Please enter an expense number.');
+      }
       if (!referencePattern.test(d.reference || '')) {
         throw new ApiErr(400, { reference: referenceError }, 'Please correct the highlighted fields.');
       }
@@ -10404,37 +10393,6 @@ async function expenseForm(id) {
           });
         }
       });
-
-      const refreshExpenseNumber = async () => {
-        try {
-          const res = await api('lookup/next-expense-number/?' + qs({
-            series: $('#exp-series', form)?.value || '',
-            location: $('#exp-location', form)?.value || '',
-            branch_id: selectedBusinessLocationId(form, '#exp-business-location')
-          }));
-          if (res && res.next_number) {
-            $('#exp-number', form).value = res.next_number;
-          }
-        } catch (err) {
-          console.warn(`Could not refresh expense number preview: ${err.message}`);
-        }
-      };
-      $('#exp-series', form)?.addEventListener('change', refreshExpenseNumber);
-      $('#exp-business-location', form)?.addEventListener('change', refreshExpenseNumber);
-
-      const openExpPrefModal = () => {
-        openDocNumberPreferencesModal({
-          kind: 'expenses',
-          series: $('#exp-series', form)?.value || 'Default Transaction Series',
-          location: $('#exp-location', form)?.value || 'HO Kottayam',
-          onSave: (resOrPfx, next) => {
-            const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-            if (val) $('#exp-number', form).value = val;
-          }
-        });
-      };
-      $('#btn-exp-num-pref', form)?.addEventListener('click', openExpPrefModal);
-      $('#btn-exp-top-pref', m.el)?.addEventListener('click', openExpPrefModal);
 
       const input = $('[name="reference"]', form);
       if (input) {
@@ -17177,14 +17135,12 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
     srcPO = await api(`purchase-orders/${extraOpts.fromPO}/`).catch(() => null);
   }
 
-  const [parties, items, whList, businessLocations, nextNum, rec, txSeriesList, customFieldResponse] = await Promise.all([
+  const [parties, items, whList, businessLocations, rec, customFieldResponse] = await Promise.all([
     api('lookup/vendors/').catch(() => []),
     api('lookup/items/').catch(() => []),
     api('lookup/warehouses/').catch(() => []),
     api('lookup/branches/').catch(() => []),
-    id ? Promise.resolve(null) : api('lookup/next-bill-number/').catch(() => ({ next_number: 'BILL-000001' })),
     id ? api(`bills/${id}/`).catch(() => null) : Promise.resolve(null),
-    api('lookup/transaction-series/').catch(() => []),
     api('custom-fields/?module=bills&page_size=100').catch(() => [])
   ]);
 
@@ -17192,7 +17148,6 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
     ? customFieldResponse
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
 
-  const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
   const warehouses = (whList && whList.length) ? whList : [{ id: 1, name: 'HO Kottayam', code: 'WH-MAIN' }];
   const billLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const billBusinessLocationId = defaultBusinessLocationId(
@@ -17203,10 +17158,9 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
   const billBusinessLocation = billLocations.find(item => String(item.id) === billBusinessLocationId);
   const billLocation = billBusinessLocation?.name || (rec ? (rec.location || 'HO Kottayam') : (srcPO ? (srcPO.location || 'HO Kottayam') : 'HO Kottayam'));
   const billBranch = rec ? (rec.branch || '') : (srcPO ? (srcPO.branch || '') : '');
-  const billSeries = rec ? (rec.transaction_series || 'Default Transaction Series') : (activeSeries.find(s => s.is_default)?.name || activeSeries[0].name);
   const billAccountsPay = rec ? (rec.accounts_payable || 'Accounts Payable') : 'Accounts Payable';
   const billProject = rec ? (rec.project_name || '') : '';
-  const billNum = rec ? rec.number : (nextNum ? nextNum.next_number : 'BILL-000001');
+  const billNum = rec ? rec.number : '';
   const billVendor = rec ? (rec.vendor_id || rec.party_id) : (srcPO ? srcPO.vendor_id : '');
   const selectedBillVendor = parties.find(p => String(p.id) === String(billVendor));
   const billVendorInfo = selectedBillVendor || rec?.party_details || srcPO?.party_details;
@@ -17278,7 +17232,6 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
           <h1 style="font-size:20px;font-weight:700;margin:0;color:#0f172a;">${id ? 'Edit Bill' : 'New Bill'}</h1>
         </div>
         <div style="display:flex;align-items:center;gap:14px;">
-          <button type="button" class="btn ic" title="Settings" style="border:none;background:transparent;color:#3b82f6;font-size:16px;cursor:pointer;"><i class="fa-solid fa-gear"></i></button>
           <button type="button" class="btn ic" id="btn-bill-close-x" title="Close" style="border:none;background:transparent;color:#64748b;font-size:18px;cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
         </div>
       </div>
@@ -17308,20 +17261,8 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
           <!-- Card 1: Transaction Details -->
           <div class="transaction-card">
             <div class="transaction-card-field">
-              <label class="transaction-card-label required" for="bill-series">Transaction Series*</label>
-              <select class="in" id="bill-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Series">
-                ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(billSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
-              </select>
-            </div>
-
-            <div class="transaction-card-field">
               <label class="transaction-card-label required" for="bill-number">Bill Number*</label>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <input class="in" id="bill-number" name="number" value="${billNum}" required readonly aria-readonly="true" style="flex:1;min-width:0;padding:0 12px;background:#f8fafc;">
-                <button type="button" class="btn ic" id="btn-bill-num-pref" title="Configure Bill Preferences" style="width:38px;height:38px;border:1px solid #e2e8f0;border-radius:8px;padding:0;display:flex;align-items:center;justify-content:center;color:#0284c7;background:#fff;cursor:pointer;flex-shrink:0;box-sizing:border-box;">
-                  <i class="fa-solid fa-gear" style="font-size:13px;"></i>
-                </button>
-              </div>
+              <input class="in" type="text" id="bill-number" name="number" value="${esc(billNum)}" required maxlength="60" autocomplete="off" placeholder="Enter bill number" style="width:100%;box-sizing:border-box;padding:0 12px;">
             </div>
             <div class="transaction-card-field">
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
@@ -17525,28 +17466,6 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
   setupProjectSelectorForCustomer($('#bill-project', form), billVendor, billProject);
   $('#bill-vendor', form)?.addEventListener('change', (e) => {
     setupProjectSelectorForCustomer($('#bill-project', form), e.target.value);
-  });
-
-  $('#btn-bill-num-pref', form)?.addEventListener('click', () => {
-    openDocNumberPreferencesModal({
-      kind: 'bills',
-      series: $('#bill-series', form)?.value || 'Default Transaction Series',
-      location: $('#bill-location', form)?.value || 'HO Kottayam',
-      branch_id: selectedBusinessLocationId(form, '#bill-business-location'),
-      onSave: (resOrPfx, next) => {
-        const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-        if (val) $('#bill-number', form).value = val;
-      }
-    });
-  });
-
-  $('#bill-series', form)?.addEventListener('change', async (e) => {
-    try {
-      const res = await api('lookup/next-bill-number/?' + qs({ series: e.target.value }));
-      if (res && res.next_number) {
-        $('#bill-number', form).value = res.next_number;
-      }
-    } catch (err) {}
   });
 
   $$('.btn-bill-tax-mode', form).forEach(btn => {
@@ -17755,7 +17674,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
       signature_data: $('#bill-signature-data', form)?.value || '',
       signed_by: $('#bill-signed-by', form)?.value || '',
       signature_title: $('#bill-signature-title', form)?.value || '',
-      number: billNum
+      number: $('#bill-number', form)?.value.trim() || ''
     };
     openSignatureModal(curSigObj, 'bills', updated => {
       if ($('#bill-signature-data', form)) $('#bill-signature-data', form).value = updated.signature_data || '';
@@ -17912,7 +17831,6 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
       vendor_ref: $('#bill-order-number', form).value.trim(),
       business_location_id: selectedBusinessLocationId(form, '#bill-business-location'),
       location: $('#bill-location', form)?.value || 'HO Kottayam',
-      transaction_series: $('#bill-series', form)?.value || 'Default Transaction Series',
       accounts_payable: $('#bill-accounts-payable', form)?.value || 'Accounts Payable',
       project_name: $('#bill-project', form)?.value || '',
       date: dt,
@@ -17968,22 +17886,6 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
   $('#btn-bill-save-draft', target).addEventListener('click', () => saveBill(true));
   $('#btn-bill-save-approve', target).addEventListener('click', () => saveBill(false));
 
-  if (!id) {
-    const docPreview = bindDocumentNumberPreview(form, {
-      endpoint: 'next-bill-number',
-      number: '#bill-number',
-      date: '#bill-date',
-      series: '#bill-series',
-      customerType: '#bill-customer-type',
-      location: '#bill-location',
-      party: '#bill-vendor',
-      parties: parties,
-      placeholder: 'Select vendor to generate bill#',
-      getGstin: () => parties.find(p => String(p.id) === String($('#bill-vendor', form)?.value))?.gstin || '',
-      businessLocation: '#bill-business-location'
-    });
-    form._docPreview = docPreview;
-  }
   calcBill();
 }
 window.billForm = billForm;

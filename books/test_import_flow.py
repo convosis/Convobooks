@@ -95,6 +95,7 @@ class TestUniversalImport(TestCase):
         services.ensure_default_accounts()
         records = [
             {
+                'number': 'EXP-IMPORT-001',
                 'date': '2026-10-25',
                 'expense_account': 'Office Supplies',
                 'vendor': 'Stationery Hub',

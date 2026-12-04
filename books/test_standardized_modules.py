@@ -218,8 +218,15 @@ class StandardizedModulesTestCase(TestCase):
         self.assertIn('2. Account Details</h3>', content)
         self.assertIn('3. Expense Details</h3>', content)
         self.assertIn('id="btn-exp-vendor-lookup"', content)
-        self.assertIn('id="btn-exp-num-pref"', content)
+        self.assertIn('placeholder="Enter expense number"', content)
+        self.assertNotIn('id="exp-series"', content)
+        self.assertNotIn('id="btn-exp-num-pref"', content)
         self.assertIn('id="exp-sum-total"', content)
+        expense_form = content[
+            content.index('async function expenseForm('):
+            content.index('async function bankAccountForm(')
+        ]
+        self.assertNotIn('openDocNumberPreferencesModal', expense_form)
 
         # 2. Purchases -> Purchase Orders (Standardized Quote-style cards without headings)
         self.assertIn('.po-three-cards-grid', content)
@@ -234,8 +241,16 @@ class StandardizedModulesTestCase(TestCase):
         self.assertIn('for="bill-vendor">Vendor Name*</label>', content)
         self.assertIn('id="bill-vendor-addresses"', content)
         self.assertIn('id="btn-bill-vendor-lookup"', content)
-        self.assertIn('id="btn-bill-num-pref"', content)
+        self.assertIn('placeholder="Enter bill number"', content)
+        self.assertNotIn('id="bill-series"', content)
+        self.assertNotIn('id="btn-bill-num-pref"', content)
         self.assertIn('btn-bill-tax-mode', content)
+        bill_form = content[
+            content.index('async function billForm('):
+            content.index('window.billForm = billForm')
+        ]
+        self.assertNotIn('title="Settings"', bill_form)
+        self.assertNotIn('openDocNumberPreferencesModal', bill_form)
 
         # 4. Purchases -> Payments Made (Standardized Quote-style cards without headings)
         self.assertIn('.paym-three-cards-grid', content)
@@ -269,7 +284,7 @@ class StandardizedModulesTestCase(TestCase):
         bill_card_3 = bill_form.split('<!-- Card 3: Custom Fields ONLY -->')[1]
         bill_card_3 = bill_card_3.split('<input type="hidden" id="bill-location"')[0]
         assert_order(bill_card_1, [
-            'id="bill-series"', 'id="bill-number"', 'id="bill-date"',
+            'id="bill-number"', 'id="bill-date"',
             'id="bill-due-date"', 'id="bill-customer-type"', 'id="bill-order-number"',
         ])
         assert_order(bill_card_2, [
@@ -312,6 +327,7 @@ class StandardizedModulesTestCase(TestCase):
 
         # Test Expense creation (with optional vendor)
         exp_resp = self.client.post('/api/expenses/', {
+            'number': 'EXP-STANDARD-001',
             'date': today.isoformat(),
             'expense_account': exp_acc.id,
             'vendor': vendor.id,
@@ -326,6 +342,7 @@ class StandardizedModulesTestCase(TestCase):
 
         # Test Direct Expense creation (no vendor)
         direct_resp = self.client.post('/api/expenses/', {
+            'number': 'EXP-STANDARD-002',
             'date': today.isoformat(),
             'expense_account': exp_acc.id,
             'vendor': '',
@@ -363,6 +380,7 @@ class StandardizedModulesTestCase(TestCase):
 
         # Test Bill creation
         bill_resp = self.client.post('/api/bills/', {
+            'number': 'BILL-STANDARD-001',
             'vendor': vendor.id,
             'date': today.isoformat(),
             'due_date': (today + timedelta(days=30)).isoformat(),
@@ -374,6 +392,7 @@ class StandardizedModulesTestCase(TestCase):
         bill_id = bill_resp.json()['id']
         self.assertEqual(Bill.objects.get(pk=bill_id).business_location_id, branch.id)
         bill_update = self.client.put(f'/api/bills/{bill_id}/', {
+            'number': 'BILL-STANDARD-002',
             'vendor': vendor.id,
             'date': today.isoformat(),
             'due_date': (today + timedelta(days=30)).isoformat(),
