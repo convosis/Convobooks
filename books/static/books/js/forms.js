@@ -245,6 +245,7 @@ function bindTransactionSeriesToBusinessLocation(form, seriesSelector, locationS
       options, location, currentOption?.value || '', currentOption?.dataset.id || '', true
     );
     select.innerHTML = transactionSeriesOptionsHtml(options, selected?.id);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 
@@ -18679,9 +18680,15 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
   const warehouses = (whList && whList.length) ? whList : [{ id: 1, name: 'HO Kottayam', code: 'WH-MAIN' }];
   const poLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const poBusinessLocationId = defaultBusinessLocationId(poLocations, rec?.business_location_id, !rec);
+  const poBusinessLocation = poLocations.find(item => String(item.id) === poBusinessLocationId);
+  const poAvailableSeries = transactionSeriesForBusinessLocation(activeSeries, poLocations, poBusinessLocationId);
+  const poSeriesOption = chooseTransactionSeries(
+    poAvailableSeries, poBusinessLocation, rec?.transaction_series || '',
+    rec?.numbering_series_id, !rec
+  );
   const poLocation = rec ? (rec.location || 'HO Kottayam') : 'HO Kottayam';
   const poBranch = rec ? (rec.branch || '') : '';
-  const poSeries = rec ? (rec.transaction_series || 'Default Transaction Series') : (activeSeries.find(s => s.is_default)?.name || activeSeries[0].name);
+  const poSeries = poSeriesOption?.name || '';
   const poProject = rec ? (rec.project_name || '') : '';
   const poNumber = rec ? rec.number : (nextNum ? nextNum.next_number : 'PO-000001');
   const poVendor = rec ? (rec.vendor_id || rec.party_id) : '';
@@ -18787,7 +18794,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
             <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('purchase_orders') ? '' : 'style="display:none;"'}>
               <label class="transaction-card-label required" for="po-series">Transaction Series*</label>
               <select class="in" id="po-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Series">
-                ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(poSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+                ${transactionSeriesOptionsHtml(poAvailableSeries, poSeriesOption?.id)}
               </select>
             </div>
 
@@ -18960,6 +18967,9 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
 
   const form = $('#po-form-element', target);
   bindBusinessLocationSelection(form, '#po-business-location', poLocations);
+  bindTransactionSeriesToBusinessLocation(
+    form, '#po-series', '#po-business-location', activeSeries, poLocations
+  );
   const tbody = $('#po-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, warehouses, () => calcPo());
@@ -19476,7 +19486,6 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
 
   const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
-  const invSeries = rec ? (rec.transaction_series || 'Default Transaction Series') : (activeSeries.find(s => s.is_default)?.name || activeSeries[0].name);
   const whList = (warehouses && warehouses.length) ? warehouses : [{ id: 1, name: 'HO Kottayam', code: 'WH-MAIN' }];
   const invBusinessLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const invBusinessLocationId = defaultBusinessLocationId(
@@ -19485,6 +19494,12 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
     !rec && !srcQuote?.business_location_id && !srcSO?.business_location_id
   );
   const invBusinessLocation = invBusinessLocations.find(item => String(item.id) === invBusinessLocationId);
+  const invAvailableSeries = transactionSeriesForBusinessLocation(activeSeries, invBusinessLocations, invBusinessLocationId);
+  const invSeriesOption = chooseTransactionSeries(
+    invAvailableSeries, invBusinessLocation, rec?.transaction_series || '',
+    rec?.numbering_series_id, !rec
+  );
+  const invSeries = invSeriesOption?.name || '';
   const invLocation = invBusinessLocation?.name || rec?.location || srcQuote?.location || srcSO?.location || 'HO Kottayam';
   const invNum = rec ? rec.number : ((nextNum && !nextNum.requires_customer_type) ? (nextNum.next_number || '') : '');
   const invCustomer = rec ? (rec.customer_id || rec.party_id) : (srcQuote ? (srcQuote.customer_id || srcQuote.party_id) : (srcSO ? srcSO.customer_id : (extraOpts.customerId || '')));
@@ -19593,7 +19608,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
             <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('invoices') ? '' : 'style="display:none;"'}>
               <label class="transaction-card-label" for="inv-series">Invoice Series</label>
               <select class="in" id="inv-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
-                ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(invSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+                ${transactionSeriesOptionsHtml(invAvailableSeries, invSeriesOption?.id)}
               </select>
             </div>
 
@@ -19834,6 +19849,9 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
 
   const form = $('#invoice-form-element', target);
   bindBusinessLocationSelection(form, '#inv-business-location', invBusinessLocations, '#inv-location');
+  bindTransactionSeriesToBusinessLocation(
+    form, '#inv-series', '#inv-business-location', activeSeries, invBusinessLocations
+  );
   const tbody = $('#invoice-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, whList, () => calcInvoice());
@@ -20483,7 +20501,13 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
   const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
   const retLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const retBusinessLocationId = defaultBusinessLocationId(retLocations, rec?.business_location_id, !rec);
-  const retSeries = rec ? (rec.transaction_series || 'Default Transaction Series') : (activeSeries.find(s => s.is_default)?.name || activeSeries[0].name);
+  const retBusinessLocation = retLocations.find(item => String(item.id) === retBusinessLocationId);
+  const retAvailableSeries = transactionSeriesForBusinessLocation(activeSeries, retLocations, retBusinessLocationId);
+  const retSeriesOption = chooseTransactionSeries(
+    retAvailableSeries, retBusinessLocation, rec?.transaction_series || '',
+    rec?.numbering_series_id, !rec
+  );
+  const retSeries = retSeriesOption?.name || '';
   const retOrg = APP && APP.org ? APP.org : {};
   const retNum = rec ? rec.number : (nextNum ? (nextNum.next_number || nextNum.formatted || 'RET-000001') : 'RET-000001');
   const retPdfTheme = retOrg.template_theme || 'convosis';
@@ -20699,7 +20723,7 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
             <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('retainer_invoices') ? '' : 'style="display:none;"'}>
               <label class="transaction-card-label" for="ret-series">Retainer Series</label>
               <select class="in" id="ret-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
-                ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(retSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+                ${transactionSeriesOptionsHtml(retAvailableSeries, retSeriesOption?.id)}
               </select>
             </div>
 
@@ -20834,6 +20858,9 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
 
   const form = $('#retainer-form-element', target);
   bindBusinessLocationSelection(form, '#ret-business-location', retLocations);
+  bindTransactionSeriesToBusinessLocation(
+    form, '#ret-series', '#ret-business-location', activeSeries, retLocations
+  );
   const tbody = $('#retainer-line-tbody', form);
   const projectSaveButtons = [$('#btn-ret-save-draft', target), $('#btn-ret-save-send', target)].filter(Boolean);
 

@@ -311,6 +311,20 @@ class StandardizedModulesTestCase(TestCase):
                 content,
             )
 
+    def test_purchase_invoice_and_retainer_series_follow_business_location(self):
+        """These forms resolve series from the selected branch and retain branch-change behavior."""
+        from pathlib import Path
+        js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
+        content = js_path.read_text(encoding='utf-8')
+        for selector, location_selector, locations, available_series in (
+            ('#po-series', '#po-business-location', 'poLocations', 'poAvailableSeries'),
+            ('#inv-series', '#inv-business-location', 'invBusinessLocations', 'invAvailableSeries'),
+            ('#ret-series', '#ret-business-location', 'retLocations', 'retAvailableSeries'),
+        ):
+            self.assertIn(f"transactionSeriesForBusinessLocation(activeSeries, {locations},", content)
+            self.assertIn(f"form, '{selector}', '{location_selector}',", content)
+            self.assertIn(f"transactionSeriesOptionsHtml({available_series},", content)
+
     def test_bill_and_purchase_order_card_field_order(self):
         """Verify Bills and Purchase Orders keep the required fields in exactly three cards."""
         from pathlib import Path
