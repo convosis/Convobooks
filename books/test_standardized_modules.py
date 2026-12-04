@@ -3,7 +3,10 @@ from datetime import timedelta
 from django.test import TestCase, Client
 from django.contrib.auth import get_user_model
 from django.utils import timezone
-from books.models import Organization, Customer, Item, RecurringInvoice, RetainerInvoice, Quote, UserProfile
+from books.models import (
+    DocumentNumberSeries, Organization, Customer, Item, RecurringInvoice,
+    RetainerInvoice, Quote, TransactionSeries, UserProfile
+)
 from books import services
 
 User = get_user_model()
@@ -21,9 +24,24 @@ class StandardizedModulesTestCase(TestCase):
     def test_recurring_invoice_never_ends_and_generation(self):
         """Test recurring invoice created with never_ends=True, end_date=None, and invoice generation."""
         today = timezone.localdate()
+        series_group = TransactionSeries.objects.create(
+            organization=self.org,
+            name='Recurring Profile Series',
+            is_active=True,
+        )
+        recurring_series = DocumentNumberSeries.objects.create(
+            organization=self.org,
+            series_group=series_group,
+            name=series_group.name,
+            document_type='recurring_invoices',
+            prefix='RPROF-',
+            active=True,
+        )
         payload = {
             'profile_name': 'Indefinite Support Plan',
             'customer': self.customer.id,
+            'transaction_series': recurring_series.name,
+            'numbering_series_id': recurring_series.id,
             'frequency': 'monthly',
             'start_date': today.isoformat(),
             'next_date': today.isoformat(),
@@ -50,12 +68,14 @@ class StandardizedModulesTestCase(TestCase):
 
         rec_profile = RecurringInvoice.objects.get(pk=data['id'])
         self.assertIsNone(rec_profile.end_date)
+        self.assertEqual(rec_profile.lines_data['transaction_series'], recurring_series.name)
 
         # Generate invoice
         gen_resp = self.client.post(f"/api/recurring-invoices/{rec_profile.id}/generate-invoice/", {}, content_type='application/json')
         self.assertEqual(gen_resp.status_code, 200)
         gen_data = gen_resp.json()
         self.assertTrue(gen_data.get('success'))
+        self.assertTrue(gen_data['invoice_number'].startswith('RPROF-'))
 
         rec_profile.refresh_from_db()
         self.assertEqual(rec_profile.status, 'active') # Continues indefinitely
@@ -288,7 +308,7 @@ class StandardizedModulesTestCase(TestCase):
         self.assertNotIn('quote-customer-row', quote_form)
         self.assertNotIn('quote-customer-address', quote_form)
 
-    def test_transaction_series_selector_visibility_is_scoped_to_six_forms(self):
+    def test_transaction_series_selector_visibility_is_scoped_to_seven_forms(self):
         """Only the requested transaction forms read the organization visibility flags."""
         from pathlib import Path
         js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
@@ -296,6 +316,7 @@ class StandardizedModulesTestCase(TestCase):
         document_types = (
             'quotes',
             'sales_orders',
+            'recurring_invoices',
             'invoices',
             'retainer_invoices',
             'purchase_orders',
@@ -307,23 +328,58 @@ class StandardizedModulesTestCase(TestCase):
         )
         for document_type in document_types:
             self.assertIn(
-                f"isTransactionSeriesSelectorVisible('{document_type}') ? '' : 'style=\"display:none;\"'",
+                f"isTransactionSeriesSelectorVisible('{document_type}') ? '' : 'style=\"display:none !important;\"'",
                 content,
             )
 
-    def test_purchase_invoice_and_retainer_series_follow_business_location(self):
+    def test_document_forms_load_series_for_their_document_type_and_branch(self):
         """These forms resolve series from the selected branch and retain branch-change behavior."""
         from pathlib import Path
         js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
         content = js_path.read_text(encoding='utf-8')
-        for selector, location_selector, locations, available_series in (
-            ('#po-series', '#po-business-location', 'poLocations', 'poAvailableSeries'),
-            ('#inv-series', '#inv-business-location', 'invBusinessLocations', 'invAvailableSeries'),
-            ('#ret-series', '#ret-business-location', 'retLocations', 'retAvailableSeries'),
+        for selector, location_selector, locations, available_series, series_list, document_type in (
+            ('#po-series', '#po-business-location', 'poLocations', 'poAvailableSeries', 'activeSeries', 'purchase_orders'),
+            ('#inv-series', '#inv-business-location', 'invBusinessLocations', 'invAvailableSeries', 'activeSeries', 'invoices'),
+            ('#ret-series', '#ret-business-location', 'retLocations', 'retAvailableSeries', 'activeSeries', 'retainer_invoices'),
+            ('#rec-series', '#rec-business-location', 'recLocations', 'recAvailableSeries', 'activeRecSeries', 'recurring_invoices'),
         ):
-            self.assertIn(f"transactionSeriesForBusinessLocation(activeSeries, {locations},", content)
+            self.assertIn(f"{series_list}, {locations}", content)
             self.assertIn(f"form, '{selector}', '{location_selector}',", content)
             self.assertIn(f"transactionSeriesOptionsHtml({available_series},", content)
+            self.assertIn(f"lookup/transaction-series/?document_type={document_type}", content)
+
+    def test_recurring_invoice_number_controls_are_outside_series_visibility(self):
+        from pathlib import Path
+        js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
+        content = js_path.read_text(encoding='utf-8')
+        selector_condition = "isTransactionSeriesSelectorVisible('recurring_invoices')"
+        selector_start = content.index(selector_condition)
+        selector_end = content.index('</div>', selector_start)
+        number_input = content.index('id="rec-number"', selector_end)
+        gear_button = content.index('id="btn-rec-num-pref"', selector_end)
+        self.assertIn('endpoint: \'next-recurring-invoice-number\'', content)
+        self.assertIn("kind: 'recurring-invoices'", content)
+        self.assertLess(number_input, gear_button)
+
+    def test_all_series_toggles_hide_only_the_selector_field(self):
+        from pathlib import Path
+        js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
+        content = js_path.read_text(encoding='utf-8')
+        controls = (
+            ('quotes', 'q-number', 'btn-quote-num-pref'),
+            ('sales_orders', 'so-number', 'btn-so-num-pref'),
+            ('invoices', 'inv-number', 'btn-inv-num-pref'),
+            ('recurring_invoices', 'rec-number', 'btn-rec-num-pref'),
+            ('retainer_invoices', 'ret-number', 'btn-ret-num-pref'),
+            ('purchase_orders', 'po-number', 'btn-po-num-pref'),
+            ('payments_made', 'paym-number', 'btn-paym-num-pref'),
+        )
+        for document_type, number_id, gear_id in controls:
+            condition = f"isTransactionSeriesSelectorVisible('{document_type}')"
+            condition_position = content.index(condition)
+            selector_container_end = content.index('</div>', condition_position)
+            self.assertGreater(content.index(f'id="{number_id}"', selector_container_end), selector_container_end)
+            self.assertGreater(content.index(f'id="{gear_id}"', selector_container_end), selector_container_end)
 
     def test_bill_and_purchase_order_card_field_order(self):
         """Verify Bills and Purchase Orders keep the required fields in exactly three cards."""

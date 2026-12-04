@@ -245,7 +245,6 @@ function bindTransactionSeriesToBusinessLocation(form, seriesSelector, locationS
       options, location, currentOption?.value || '', currentOption?.dataset.id || '', true
     );
     select.innerHTML = transactionSeriesOptionsHtml(options, selected?.id);
-    select.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 
@@ -8450,7 +8449,7 @@ async function paymentMadeForm(pre = {}) {
       <div class="transaction-three-cards-grid">
         <!-- Card 1: Transaction Details -->
         <div class="transaction-card">
-          <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('payments_made') ? '' : 'style="display:none;"'}>
+          <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('payments_made') ? '' : 'style="display:none !important;"'}>
             <label class="transaction-card-label required" for="paym-series">Transaction Series*</label>
             <select class="in" id="paym-series" name="transaction_series" required style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Series">
               ${transactionSeriesOptionsHtml(paymAvailableSeries, paySeriesOption?.id)}
@@ -13671,7 +13670,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     id = null;
   }
 
-  const [parties, items, whList, rec, salespersons, customFieldResponse, businessLocations, invoicePdfTemplateResponse] = await Promise.all([
+  const [parties, items, whList, rec, salespersons, customFieldResponse, businessLocations, invoicePdfTemplateResponse, txSeriesList] = await Promise.all([
     api('lookup/customers/').catch(() => []),
     api('lookup/items/').catch(() => []),
     api('lookup/warehouses/').catch(() => []),
@@ -13679,7 +13678,8 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     api('lookup/salespersons/').catch(() => []),
     api('custom-fields/?module=recurring_invoices&page_size=100').catch(() => []),
     api('lookup/branches/').catch(() => []),
-    api('pdf-templates/?module=invoices').catch(() => ({ templates: [] }))
+    api('pdf-templates/?module=invoices').catch(() => ({ templates: [] })),
+    api('lookup/transaction-series/?document_type=recurring_invoices').catch(() => [])
   ]);
 
   const recCustomFields = Array.isArray(customFieldResponse)
@@ -13687,6 +13687,17 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
   const recLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const recBusinessLocationId = defaultBusinessLocationId(recLocations, rec?.business_location_id, !rec);
+  const activeRecSeries = Array.isArray(txSeriesList) && txSeriesList.length
+    ? txSeriesList
+    : [{ id: '', name: 'Default Transaction Series', is_default: true }];
+  const recBusinessLocation = recLocations.find(item => String(item.id) === recBusinessLocationId);
+  const recAvailableSeries = transactionSeriesForBusinessLocation(
+    activeRecSeries, recLocations, recBusinessLocationId
+  );
+  const recSeriesOption = chooseTransactionSeries(
+    recAvailableSeries, recBusinessLocation, rec?.transaction_series || '',
+    rec?.numbering_series_id, !rec
+  );
   const invoicePdfTemplates = Array.isArray(invoicePdfTemplateResponse?.templates)
     ? invoicePdfTemplateResponse.templates
     : [];
@@ -13697,6 +13708,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const rRepeatEvery = rec ? (rec.repeat_every != null ? rec.repeat_every : 1) : 1;
   const rFrequency = rec ? (rec.frequency || 'monthly') : 'monthly';
   const rStartDate = rec ? (rec.start_date || (window.APP && window.APP.today ? window.APP.today : new Date().toISOString().slice(0, 10))) : (window.APP && window.APP.today ? window.APP.today : new Date().toISOString().slice(0, 10));
+  const rPreviewDate = rec?.next_date || rStartDate;
   const rEndDate = rec ? (rec.end_date || '') : '';
   const rNeverEnds = rec ? (rec.never_ends !== undefined ? !!rec.never_ends : !rec.end_date) : true;
   const rPaymentTerms = rec ? (rec.payment_terms != null ? String(rec.payment_terms) : 'Due on Receipt') : 'Due on Receipt';
@@ -13781,6 +13793,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
 
       <form id="recurring-form-element" style="padding:24px 28px 100px 28px;max-width:1240px;width:100%;box-sizing:border-box;margin:0 auto;display:flex;flex-direction:column;gap:24px;" novalidate>
         <div class="fe" data-err="_" role="alert"></div>
+        <input type="hidden" id="rec-number-date" value="${esc(rPreviewDate)}">
 
         <!-- Customer Name & Addresses Row -->
         <div class="transaction-party-row">
@@ -13804,6 +13817,23 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
         <div class="transaction-three-cards-grid">
           <!-- Card 1: Transaction Information -->
           <div class="transaction-card">
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('recurring_invoices') ? '' : 'style="display:none !important;"'}>
+              <label class="transaction-card-label" for="rec-series">Transaction Series</label>
+              <select class="in" id="rec-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Series">
+                ${transactionSeriesOptionsHtml(recAvailableSeries, recSeriesOption?.id)}
+              </select>
+            </div>
+
+            <div class="transaction-card-field">
+              <label class="transaction-card-label" for="rec-number">Next Invoice #</label>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <input class="in" id="rec-number" value="" readonly aria-readonly="true" placeholder="Generating…" style="flex:1;min-width:0;padding:0 12px;background:#f8fafc;">
+                <button type="button" class="btn ic" id="btn-rec-num-pref" title="Configure Recurring Invoice Number Preferences" aria-label="Configure recurring invoice number" style="width:38px;height:38px;border:1px solid #e2e8f0;border-radius:8px;padding:0;display:flex;align-items:center;justify-content:center;color:#0284c7;background:#fff;cursor:pointer;flex-shrink:0;box-sizing:border-box;">
+                  <i class="fa-solid fa-gear" style="font-size:13px;"></i>
+                </button>
+              </div>
+            </div>
+
             <div class="transaction-card-field">
               <label class="transaction-card-label required" for="rec-profile-name">Profile Name*</label>
               <input class="in" id="rec-profile-name" name="profile_name" value="${esc(rProfileName)}" required placeholder="e.g. Monthly Support Retainer" style="width:100%;">
@@ -14062,6 +14092,27 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
 
   const form = $('#recurring-form-element', target);
   bindBusinessLocationSelection(form, '#rec-business-location', recLocations);
+  bindTransactionSeriesToBusinessLocation(
+    form, '#rec-series', '#rec-business-location', activeRecSeries, recLocations
+  );
+  const recNumberPreview = bindDocumentNumberPreview(form, {
+    endpoint: 'next-recurring-invoice-number',
+    number: '#rec-number',
+    date: '#rec-number-date',
+    series: '#rec-series',
+    party: '#rec-customer',
+    parties,
+    businessLocation: '#rec-business-location'
+  });
+  if (!rec) {
+    $('#rec-start-date', form)?.addEventListener('change', event => {
+      const dateInput = $('#rec-number-date', form);
+      if (dateInput) {
+        dateInput.value = event.target.value;
+        recNumberPreview?.refresh(true);
+      }
+    });
+  }
   const tbody = $('#recurring-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, whList, () => calcRecTotals());
@@ -14445,6 +14496,22 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   $('#btn-rec-close-x', target)?.addEventListener('click', handleClose);
   $('#btn-rec-cancel', target)?.addEventListener('click', handleClose);
 
+  $('#btn-rec-num-pref', form)?.addEventListener('click', () => {
+    openDocNumberPreferencesModal({
+      kind: 'recurring-invoices',
+      series: $('#rec-series', form)?.value || 'Default Transaction Series',
+      location: $('#rec-business-location option:checked', form)?.textContent || 'HO Kottayam',
+      branch_id: selectedBusinessLocationId(form, '#rec-business-location'),
+      currentNumber: $('#rec-number', form)?.value || '',
+      onSave: result => {
+        const number = typeof result === 'string'
+          ? result
+          : (result?.preview_formatted || result?.formatted || '');
+        if (number) $('#rec-number', form).value = number;
+      }
+    });
+  });
+
   async function saveRecurringInvoice(forceDraft = false) {
     const custId = $('#rec-customer', form).value;
     if (!custId || custId === '__new_customer__') {
@@ -14564,6 +14631,8 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
       accounts_receivable: $('#rec-accounts-receivable', form)?.value || 'Accounts Receivable',
       location: recLocations.find(item => String(item.id) === String($('#rec-business-location', form)?.value))?.name || (rec && rec.location) || 'HO Kottayam',
       branch_id: selectedBusinessLocationId(form, '#rec-business-location'),
+      transaction_series: $('#rec-series', form)?.value || '',
+      numbering_series_id: selectedNumberingSeriesId(form, '#rec-series'),
       frequency: $('#rec-frequency', form)?.value || 'monthly',
       repeat_every: Number($('#rec-repeat-every', form)?.value || 1),
       start_date: sd,
@@ -16052,7 +16121,7 @@ ${renderStockQuantityCell(l, items, whList)}
 
           <!-- Card 1: quote reference information -->
           <div class="quote-card">
-            <div class="quote-card-field" ${isTransactionSeriesSelectorVisible('quotes') ? '' : 'style="display:none;"'}>
+            <div class="quote-card-field" ${isTransactionSeriesSelectorVisible('quotes') ? '' : 'style="display:none !important;"'}>
               <label class="quote-card-label required" for="q-series">Transaction Series*</label>
               <select class="in" id="q-series" name="transaction_series" required style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${transactionSeriesOptionsHtml(qAvailableSeries, qSeriesOption?.id)}
@@ -17207,7 +17276,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
 
           <!-- Card 1: Transaction Details -->
           <div class="transaction-card">
-            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('sales_orders') ? '' : 'style="display:none;"'}>
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('sales_orders') ? '' : 'style="display:none !important;"'}>
               <label class="transaction-card-label required" for="so-series">Transaction Series*</label>
               <select class="in" id="so-series" name="transaction_series" required style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${transactionSeriesOptionsHtml(soAvailableSeries, soSeriesOption?.id)}
@@ -18668,7 +18737,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
     api('lookup/branches/').catch(() => []),
     id ? Promise.resolve(null) : api('lookup/next-po-number/').catch(() => ({ next_number: 'PO-000001' })),
     id ? api(`purchase-orders/${id}/`).catch(() => null) : Promise.resolve(null),
-    api('lookup/transaction-series/').catch(() => []),
+    api('lookup/transaction-series/?document_type=purchase_orders').catch(() => []),
     api('custom-fields/?module=purchase_orders&page_size=100').catch(() => [])
   ]);
 
@@ -18676,7 +18745,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
     ? customFieldResponse
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
 
-  const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
+  const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: '', name: 'Default Transaction Series', is_default: true }];
   const warehouses = (whList && whList.length) ? whList : [{ id: 1, name: 'HO Kottayam', code: 'WH-MAIN' }];
   const poLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const poBusinessLocationId = defaultBusinessLocationId(poLocations, rec?.business_location_id, !rec);
@@ -18791,7 +18860,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
         <div class="transaction-three-cards-grid">
           <!-- Card 1: Transaction Details -->
           <div class="transaction-card">
-            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('purchase_orders') ? '' : 'style="display:none;"'}>
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('purchase_orders') ? '' : 'style="display:none !important;"'}>
               <label class="transaction-card-label required" for="po-series">Transaction Series*</label>
               <select class="in" id="po-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Series">
                 ${transactionSeriesOptionsHtml(poAvailableSeries, poSeriesOption?.id)}
@@ -19477,7 +19546,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
     id ? api(`invoices/${id}/`).catch(() => null) : Promise.resolve(null),
     api('lookup/warehouses/').catch(() => []),
     api('lookup/branches/').catch(() => []),
-    api('lookup/transaction-series/').catch(() => []),
+    api('lookup/transaction-series/?document_type=invoices').catch(() => []),
     api('custom-fields/?module=invoices&page_size=100').catch(() => [])
   ]);
 
@@ -19485,7 +19554,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
     ? customFieldResponse
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
 
-  const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
+  const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: '', name: 'Default Transaction Series', is_default: true }];
   const whList = (warehouses && warehouses.length) ? warehouses : [{ id: 1, name: 'HO Kottayam', code: 'WH-MAIN' }];
   const invBusinessLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const invBusinessLocationId = defaultBusinessLocationId(
@@ -19605,7 +19674,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         <div class="transaction-three-cards-grid">
           <!-- Card 1: Transaction Information -->
           <div class="transaction-card">
-            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('invoices') ? '' : 'style="display:none;"'}>
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('invoices') ? '' : 'style="display:none !important;"'}>
               <label class="transaction-card-label" for="inv-series">Invoice Series</label>
               <select class="in" id="inv-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${transactionSeriesOptionsHtml(invAvailableSeries, invSeriesOption?.id)}
@@ -20489,7 +20558,7 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
     api('lookup/customers/').catch(() => []),
     id ? Promise.resolve(null) : api('lookup/next-retainer-number/').catch(() => ({ next_number: 'RET-000001' })),
     id ? api(`retainer-invoices/${id}/`).catch(() => null) : Promise.resolve(null),
-    api('lookup/transaction-series/').catch(() => []),
+    api('lookup/transaction-series/?document_type=retainer_invoices').catch(() => []),
     api('custom-fields/?module=retainer_invoices&page_size=100').catch(() => []),
     api('lookup/branches/').catch(() => [])
   ]);
@@ -20498,7 +20567,7 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
     ? customFieldResponse
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
 
-  const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
+  const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: '', name: 'Default Transaction Series', is_default: true }];
   const retLocations = Array.isArray(businessLocations) ? businessLocations : [];
   const retBusinessLocationId = defaultBusinessLocationId(retLocations, rec?.business_location_id, !rec);
   const retBusinessLocation = retLocations.find(item => String(item.id) === retBusinessLocationId);
@@ -20720,7 +20789,7 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
         <div class="transaction-three-cards-grid">
           <!-- Card 1: Transaction Information -->
           <div class="transaction-card">
-            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('retainer_invoices') ? '' : 'style="display:none;"'}>
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('retainer_invoices') ? '' : 'style="display:none !important;"'}>
               <label class="transaction-card-label" for="ret-series">Retainer Series</label>
               <select class="in" id="ret-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${transactionSeriesOptionsHtml(retAvailableSeries, retSeriesOption?.id)}

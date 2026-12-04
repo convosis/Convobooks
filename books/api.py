@@ -11106,6 +11106,8 @@ class RecurringInvoiceResource(Resource):
             'frequency_label': freq_disp,
             'branch': getattr(o, 'branch', '') or '',
             'location': getattr(o, 'location', 'HO Kottayam') or 'HO Kottayam',
+            'transaction_series': meta.get('transaction_series', ''),
+            'numbering_series_id': meta.get('numbering_series_id'),
             'order_number': getattr(o, 'order_number', '') or '',
             'reference_number': getattr(o, 'order_number', '') or '',
             'salesperson': getattr(o, 'salesperson', '') or '',
@@ -11136,6 +11138,40 @@ class RecurringInvoiceResource(Resource):
             'custom_fields_labels': cf_labels,
             'custom_fields_pdf_labels': cf_pdf,
         }
+
+    @staticmethod
+    def _resolve_numbering_series(cleaner, organization, business_location, series_id, series_name):
+        if not series_id and not series_name:
+            return None
+        series_queryset = DocumentNumberSeries.objects.filter(
+            organization=organization,
+            document_type='recurring_invoices',
+            active=True,
+        )
+        selected_series = None
+        if series_id:
+            selected_series = series_queryset.filter(pk=series_id).first()
+            if not selected_series:
+                selected_series = series_queryset.filter(series_group_id=series_id).first()
+        else:
+            selected_series = series_queryset.filter(name__iexact=series_name).first()
+        if not selected_series:
+            cleaner.err('numbering_series_id', 'Select an active recurring invoice transaction series.')
+            return None
+        if series_name and selected_series.name.casefold() != series_name.casefold():
+            cleaner.err('transaction_series', 'The selected transaction series does not match its series ID.')
+        if selected_series.business_location_id and (
+            not business_location
+            or selected_series.business_location_id != business_location.pk
+        ):
+            cleaner.err('numbering_series_id', 'The selected transaction series belongs to a different business location.')
+        if business_location:
+            assigned_series_ids = set(
+                business_location.transaction_series.values_list('pk', flat=True)
+            )
+            if assigned_series_ids and selected_series.pk not in assigned_series_ids:
+                cleaner.err('numbering_series_id', 'The selected transaction series is not assigned to this business location.')
+        return selected_series
 
     def detail(self, o):
         d = self.row(o)
@@ -11230,6 +11266,11 @@ class RecurringInvoiceResource(Resource):
             c.err('business_location_id', 'Select an active business location in your organization.')
         elif business_location and not _user_can_access_business_location(user, business_location):
             c.err('business_location_id', 'You are not assigned to this business location.')
+        series_id = c.integer('numbering_series_id', lo=1)
+        series_name = c.text('transaction_series', max_len=120)
+        selected_series = self._resolve_numbering_series(
+            c, user_org, business_location, series_id, series_name
+        )
         invoice_pdf_template_id = c.integer('invoice_pdf_template_id', lo=1)
         invoice_pdf_template = PDFTemplate.objects.filter(
             pk=invoice_pdf_template_id, organization=user_org, module_type='invoices',
@@ -11321,6 +11362,9 @@ class RecurringInvoiceResource(Resource):
             'occurrences_count': 0,
             'history': []
         }
+        if selected_series:
+            meta_dict['transaction_series'] = selected_series.name
+            meta_dict['numbering_series_id'] = selected_series.pk
 
         rec = RecurringInvoice.objects.create(
             organization=user_org,
@@ -11430,6 +11474,14 @@ class RecurringInvoiceResource(Resource):
             if invoice_pdf_template_id and not invoice_pdf_template:
                 c.err('invoice_pdf_template_id', 'Select an invoice PDF template in your organization.')
             obj.invoice_pdf_template = invoice_pdf_template
+        series_was_provided = 'transaction_series' in data or 'numbering_series_id' in data
+        selected_series = None
+        if series_was_provided:
+            series_id = c.integer('numbering_series_id', lo=1)
+            series_name = c.text('transaction_series', max_len=120)
+            selected_series = self._resolve_numbering_series(
+                c, user_org, obj.business_location, series_id, series_name
+            )
         if 'location' in data:
             obj.location = str(data.get('location') or 'HO Kottayam').strip()
         if 'order_number' in data:
@@ -11509,6 +11561,13 @@ class RecurringInvoiceResource(Resource):
                     rl_copy['tcs_section'] = str(rl.get('tcs_section') or '')[:50]
                     clean_lines.append(rl_copy)
             meta['lines'] = clean_lines
+        if series_was_provided:
+            if selected_series:
+                meta['transaction_series'] = selected_series.name
+                meta['numbering_series_id'] = selected_series.pk
+            else:
+                meta.pop('transaction_series', None)
+                meta.pop('numbering_series_id', None)
         if 'tds_mode' in data or 'tds_tax_rate' in data or 'tds_section' in data:
             tds_mode = str(data.get('tds_mode', meta.get('tds_mode', 'none')) or 'none').strip().lower()
             if tds_mode not in ('none', 'line', 'transaction'):
@@ -14198,6 +14257,7 @@ def action(request, name, pk, act):
 _TRANSACTION_SERIES_VISIBILITY_FIELDS = {
     'quotes': 'showTransactionSeriesQuotes',
     'sales_orders': 'showTransactionSeriesSalesOrders',
+    'recurring_invoices': 'showTransactionSeriesRecurringInvoices',
     'invoices': 'showTransactionSeriesInvoices',
     'retainer_invoices': 'showTransactionSeriesRetainerInvoices',
     'purchase_orders': 'showTransactionSeriesPurchaseOrders',

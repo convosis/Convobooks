@@ -893,6 +893,13 @@
           "help": "Show the Transaction Series selector on Sales Order forms."
         },
         {
+          "key": "showTransactionSeriesRecurringInvoices",
+          "label": "Recurring Invoices",
+          "section": "Show Transaction Series",
+          "type": "toggle",
+          "help": "Show the Transaction Series selector on Recurring Invoice forms."
+        },
+        {
           "key": "showTransactionSeriesInvoices",
           "label": "Invoices",
           "section": "Show Transaction Series",

@@ -2916,6 +2916,8 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
         branch=getattr(profile, 'branch', ''), location=getattr(profile, 'location', ''),
         gstin=profile.business_location.gstin if profile.business_location_id else getattr(org, 'gstin', ''),
         business_location_id=profile.business_location_id,
+        series=meta.get('transaction_series') or None,
+        series_id=meta.get('numbering_series_id') or None,
         user=user, party=profile.customer,
     )
     allocation = DocumentNumberAllocation.objects.filter(

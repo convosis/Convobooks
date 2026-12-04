@@ -108,6 +108,7 @@ class ModuleGatingTestCase(TestCase):
             {
                 'showTransactionSeriesQuotes': False,
                 'showTransactionSeriesSalesOrders': False,
+                'showTransactionSeriesRecurringInvoices': False,
                 'showTransactionSeriesInvoices': False,
                 'showTransactionSeriesRetainerInvoices': False,
                 'showTransactionSeriesPurchaseOrders': False,

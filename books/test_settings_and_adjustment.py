@@ -205,6 +205,7 @@ class SettingsAndAdjustmentTests(TestCase):
         document_types = (
             'quotes',
             'sales_orders',
+            'recurring_invoices',
             'invoices',
             'retainer_invoices',
             'purchase_orders',
@@ -213,6 +214,7 @@ class SettingsAndAdjustmentTests(TestCase):
         field_keys = (
             'showTransactionSeriesQuotes',
             'showTransactionSeriesSalesOrders',
+            'showTransactionSeriesRecurringInvoices',
             'showTransactionSeriesInvoices',
             'showTransactionSeriesRetainerInvoices',
             'showTransactionSeriesPurchaseOrders',
