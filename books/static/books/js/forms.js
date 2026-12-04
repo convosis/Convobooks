@@ -12762,6 +12762,13 @@ async function challanModal(id) {
 
   const body = `
     <style>
+      .delivery-challan-form-view .on-screen-form-body-wrap {
+        max-width: none;
+        padding: 0 24px 60px;
+      }
+      .delivery-challan-form-view .on-screen-form-content {
+        padding: 0;
+      }
       .dc-form-layout .dc-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
@@ -12813,6 +12820,12 @@ async function challanModal(id) {
         color: #ef4444;
       }
       @media (max-width: 768px) {
+        .delivery-challan-form-view .on-screen-form-body-wrap {
+          padding: 0 0 60px;
+        }
+        .delivery-challan-form-view .dc-form-layout {
+          padding: 18px 16px !important;
+        }
         .dc-form-layout .dc-notes-summary-grid {
           grid-template-columns: 1fr !important;
           gap: 16px !important;
@@ -12843,10 +12856,10 @@ async function challanModal(id) {
         <div class="transaction-card-field">
           <label class="transaction-card-label required" for="dc-number-preview">Delivery Challan#*</label>
           <div style="display:flex;align-items:center;gap:8px;">
-            <select class="in" id="dc-series" name="transaction_series" style="flex:1;min-width:0;padding:0 8px;" title="Transaction Number Series">
+            <select class="in" id="dc-series" name="transaction_series" style="flex:1;min-width:0;padding:0 8px;${isTransactionSeriesSelectorVisible('delivery_challans') ? '' : 'display:none !important;'}" title="Transaction Number Series" aria-label="Transaction Number Series">
               ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(dcSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
             </select>
-            <input class="in" id="dc-number-preview" name="number" value="${esc(o.number || '')}" placeholder="Generating…" required readonly aria-readonly="true" style="flex:1.2;min-width:0;padding:0 12px;background:#f8fafc;">
+            <input class="in" id="dc-number-preview" name="number" value="${esc(o.number || '')}" placeholder="Generating…" required readonly aria-readonly="true" style="flex:1;min-width:0;padding:0 12px;background:#f8fafc;">
             <button type="button" class="btn ic" id="btn-dc-num-pref" title="Configure Delivery Challan Preferences" style="width:38px;height:38px;border:1px solid #e2e8f0;border-radius:8px;padding:0;display:flex;align-items:center;justify-content:center;color:#0284c7;background:#fff;cursor:pointer;flex-shrink:0;box-sizing:border-box;">
               <i class="fa-solid fa-gear" style="font-size:13px;"></i>
             </button>
@@ -13001,6 +13014,7 @@ async function challanModal(id) {
     ],
     onReady: (form, m) => {
       modal = m;
+      m.el.classList.add('delivery-challan-form-view');
       const customerSelect = form.elements.customer;
       const customerType = form.elements.customer_type;
       const gstin = form.elements.gstin;

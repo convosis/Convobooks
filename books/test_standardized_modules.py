@@ -1,6 +1,6 @@
 from decimal import Decimal
 from datetime import timedelta
-from django.test import TestCase, Client
+from django.test import SimpleTestCase, TestCase, Client
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from books.models import (
@@ -10,6 +10,42 @@ from books.models import (
 from books import services
 
 User = get_user_model()
+
+
+class DeliveryChallanLayoutRegressionTests(SimpleTestCase):
+    def test_series_visibility_and_invoice_width_are_scoped_to_delivery_challans(self):
+        from pathlib import Path
+
+        js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
+        content = js_path.read_text(encoding='utf-8')
+        challan_form = content[
+            content.index('async function challanModal'):
+            content.index('async function challanAction')
+        ]
+        series_start = challan_form.index('<select class="in" id="dc-series"')
+        series_end = challan_form.index('</select>', series_start)
+        series_selector = challan_form[series_start:series_end]
+        number_start = challan_form.index('<input class="in" id="dc-number-preview"')
+        number_end = challan_form.index('>', number_start)
+        number_input = challan_form[number_start:number_end]
+        gear_start = challan_form.index('<button type="button" class="btn ic" id="btn-dc-num-pref"')
+        gear_end = challan_form.index('>', gear_start)
+        gear_button = challan_form[gear_start:gear_end]
+
+        self.assertIn(
+            "isTransactionSeriesSelectorVisible('delivery_challans') ? '' : 'display:none !important;'",
+            series_selector,
+        )
+        self.assertNotIn('display:none', number_input)
+        self.assertNotIn('display:none', gear_button)
+        self.assertIn('flex:1;min-width:0', number_input)
+        self.assertIn("m.el.classList.add('delivery-challan-form-view')", challan_form)
+        self.assertIn('.delivery-challan-form-view .on-screen-form-body-wrap', challan_form)
+        self.assertIn('max-width: none;', challan_form)
+        self.assertIn('padding: 0 24px 60px;', challan_form)
+        self.assertIn('padding: 0 0 60px;', challan_form)
+        self.assertIn('max-width:1240px;width:100%;box-sizing:border-box;margin:0 auto;', challan_form)
+
 
 class StandardizedModulesTestCase(TestCase):
     def setUp(self):
