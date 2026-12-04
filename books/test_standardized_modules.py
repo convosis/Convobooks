@@ -260,6 +260,27 @@ class StandardizedModulesTestCase(TestCase):
         self.assertIn('id="btn-paym-num-pref"', content)
         self.assertIn('id="alloc"', content)
 
+    def test_quote_customer_and_address_layout_reuses_invoice_patterns(self):
+        """Quotes reuse the Invoice customer row and address-card styles."""
+        from pathlib import Path
+        js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
+        content = js_path.read_text(encoding='utf-8')
+        quote_start = content.index('async function quoteForm(')
+        quote_end = content.index('async function salesOrderForm(', quote_start)
+        quote_form = content[quote_start:quote_end]
+
+        self.assertIn('#quote-form-element .transaction-party-row', quote_form)
+        self.assertNotIn('ensureTransactionCardStyles();', quote_form)
+        self.assertIn('class="transaction-party-row"', quote_form)
+        self.assertIn('class="transaction-party-addresses" id="q-customer-addresses"', quote_form)
+        self.assertIn('#quote-form-element .transaction-address-card', quote_form)
+        self.assertIn('class="transaction-address-card"', quote_form)
+        self.assertIn('class="transaction-address-edit" data-quote-address-edit="${side}"', quote_form)
+        self.assertIn('billing_address_data: normalizeQuoteAddress(quoteAddressData.billing)', quote_form)
+        self.assertIn('shipping_address_data: normalizeQuoteAddress(quoteAddressData.shipping)', quote_form)
+        self.assertNotIn('quote-customer-row', quote_form)
+        self.assertNotIn('quote-customer-address', quote_form)
+
     def test_bill_and_purchase_order_card_field_order(self):
         """Verify Bills and Purchase Orders keep the required fields in exactly three cards."""
         from pathlib import Path

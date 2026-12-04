@@ -15081,12 +15081,6 @@ ${renderStockQuantityCell(l, items, whList)}
           [data-theme="dark"] .quote-card-label.required {
             color: #f87171 !important;
           }
-          [data-theme="dark"] .quote-customer-address {
-            color: #cbd5e1;
-          }
-          [data-theme="dark"] .quote-customer-address strong {
-            color: #f1f5f9;
-          }
           [data-theme="dark"] .q-custom-help-popover {
             background: #1e293b;
             border-color: #475569;
@@ -15111,47 +15105,132 @@ ${renderStockQuantityCell(l, items, whList)}
             border-color: #475569 !important;
             color: #f8fafc !important;
           }
-          .quote-customer-row {
-            display: grid;
-            grid-template-columns: minmax(320px, 42%) minmax(0, 1fr);
-            align-items: start;
-            gap: 16px;
-            margin-bottom: 14px;
+          #quote-form-element .transaction-party-row {
+            display: grid !important;
+            grid-template-columns: minmax(320px, 42%) minmax(0, 1fr) !important;
+            align-items: start !important;
+            gap: 16px !important;
+            margin-bottom: 14px !important;
+            width: 100% !important;
+            box-sizing: border-box !important;
           }
-          .quote-customer-row .customer-select-outer {
-            width: 100%;
-            min-width: 0;
+          #quote-form-element .transaction-party-row .customer-select-outer {
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            margin-bottom: 0 !important;
+            box-sizing: border-box !important;
           }
-          .quote-customer-addresses {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            align-items: start;
-            gap: 12px;
+          #quote-form-element .transaction-party-row .customer-select-outer > div {
+            width: 100% !important;
+            box-sizing: border-box !important;
           }
-          .quote-customer-address {
-            min-width: 0;
-            color: var(--tx, #334155);
-            font-size: 12px;
-            line-height: 1.45;
-            overflow-wrap: anywhere;
+          #quote-form-element .transaction-party-addresses {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            align-items: start !important;
+            gap: 12px !important;
+            min-width: 0 !important;
+            box-sizing: border-box !important;
           }
-          .quote-customer-address-heading {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            margin-bottom: 3px;
+          #quote-form-element .transaction-address-card {
+            min-width: 0 !important;
+            color: var(--tx, #334155) !important;
+            font-size: 12px !important;
+            line-height: 1.45 !important;
+            overflow-wrap: anywhere !important;
+            background: #f8fafc !important;
+            border: 1px solid #e2e8f0 !important;
+            border-radius: 8px !important;
+            padding: 8px 12px !important;
+            box-sizing: border-box !important;
           }
-          .quote-customer-address-edit {
-            padding: 0;
-            border: 0;
-            background: transparent;
-            color: var(--accent, #0284c7);
-            font: inherit;
-            cursor: pointer;
+          #quote-form-element .transaction-address-heading {
+            display: flex !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+            margin-bottom: 4px !important;
+            padding-bottom: 4px !important;
+            border-bottom: 1px solid #e2e8f0 !important;
           }
-          .quote-customer-address-lines {
-            white-space: pre-line;
+          #quote-form-element .transaction-address-heading strong {
+            font-size: 12px !important;
+            color: #0f172a !important;
+            font-weight: 600 !important;
+          }
+          #quote-form-element .transaction-address-edit {
+            padding: 0 !important;
+            border: 0 !important;
+            background: transparent !important;
+            color: var(--accent, #0284c7) !important;
+            font: inherit !important;
+            font-size: 12px !important;
+            font-weight: 600 !important;
+            cursor: pointer !important;
+          }
+          #quote-form-element .transaction-address-edit:hover {
+            text-decoration: underline !important;
+          }
+          #quote-form-element .transaction-address-lines {
+            white-space: pre-line !important;
+            color: #475569 !important;
+          }
+          #quote-form-element .customer-select-outer {
+            margin-bottom: 0 !important;
+            width: 42% !important;
+            min-width: 320px !important;
+            max-width: 100% !important;
+            box-sizing: border-box !important;
+          }
+          #quote-form-element .customer-select-outer-label {
+            font-size: 13px !important;
+            font-weight: 600 !important;
+            color: #ef4444 !important;
+            display: block !important;
+            margin-bottom: 8px !important;
+            line-height: 1.2 !important;
+          }
+          #quote-form-element .customer-select-outer .in {
+            border-radius: 8px !important;
+            border: 1px solid #e2e8f0 !important;
+            height: 38px !important;
+            font-size: 13px !important;
+            color: #0f172a !important;
+            background: #ffffff !important;
+            box-shadow: none !important;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+          }
+          #quote-form-element .customer-select-outer .in:focus {
+            border-color: #0284c7 !important;
+            box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.15) !important;
+            outline: none !important;
+          }
+          [data-theme="dark"] #quote-form-element .transaction-address-card {
+            background: #0f172a !important;
+            border-color: #334155 !important;
+            color: #cbd5e1 !important;
+          }
+          [data-theme="dark"] #quote-form-element .transaction-address-heading {
+            border-bottom-color: #334155 !important;
+          }
+          [data-theme="dark"] #quote-form-element .transaction-address-heading strong {
+            color: #f1f5f9 !important;
+          }
+          [data-theme="dark"] #quote-form-element .transaction-address-lines {
+            color: #94a3b8 !important;
+          }
+          [data-theme="dark"] #quote-form-element .customer-select-outer .in {
+            background: #0f172a !important;
+            border-color: #334155 !important;
+            color: #f8fafc !important;
+          }
+          [data-theme="dark"] #quote-form-element .customer-select-outer select.in option {
+            background: #0f172a !important;
+            color: #f8fafc !important;
+          }
+          [data-theme="dark"] #quote-form-element .customer-select-outer-label {
+            color: #f87171 !important;
           }
           .quote-card .quote-number-row {
             width: 100%;
@@ -15168,6 +15247,14 @@ ${renderStockQuantityCell(l, items, whList)}
             }
           }
           @media (max-width: 768px) {
+            #quote-form-element .transaction-party-row {
+              grid-template-columns: 1fr !important;
+              gap: 12px !important;
+            }
+            #quote-form-element .transaction-party-row .customer-select-outer {
+              width: 100% !important;
+              max-width: 100% !important;
+            }
             .quote-two-cards-grid {
               grid-template-columns: 1fr;
               gap: 16px;
@@ -15176,25 +15263,13 @@ ${renderStockQuantityCell(l, items, whList)}
               grid-template-columns: 1fr;
               gap: 16px;
             }
-            .quote-customer-row {
-              grid-template-columns: 1fr;
-              gap: 12px;
-            }
-            .quote-customer-row .customer-select-outer {
-              width: 100% !important;
-              min-width: 0;
-              max-width: 100% !important;
-            }
-            .quote-customer-addresses {
-              width: 100%;
-            }
             .quote-number-row {
               max-width: 100%;
             }
           }
           @media (max-width: 480px) {
-            .quote-customer-addresses {
-              grid-template-columns: 1fr;
+            #quote-form-element .transaction-party-addresses {
+              grid-template-columns: 1fr !important;
             }
             .quote-number-row {
               align-items: stretch;
@@ -15204,51 +15279,9 @@ ${renderStockQuantityCell(l, items, whList)}
               grid-template-columns: 1fr !important;
             }
           }
-          .customer-select-outer {
-            margin-bottom: 0;
-            width: 42%;
-            min-width: 320px;
-            max-width: 100%;
-            box-sizing: border-box;
-          }
-          .customer-select-outer-label {
-            font-size: 13px;
-            font-weight: 600;
-            color: #ef4444;
-            display: block;
-            margin-bottom: 8px;
-            line-height: 1.2;
-          }
-          .customer-select-outer .in {
-            border-radius: 8px !important;
-            border: 1px solid #e2e8f0 !important;
-            height: 38px !important;
-            font-size: 13px !important;
-            color: #0f172a !important;
-            background: #ffffff !important;
-            box-shadow: none !important;
-            transition: border-color 0.15s ease, box-shadow 0.15s ease;
-          }
-          .customer-select-outer .in:focus {
-            border-color: #0284c7 !important;
-            box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.15) !important;
-            outline: none !important;
-          }
-          [data-theme="dark"] .customer-select-outer .in {
-            background: #0f172a !important;
-            border-color: #334155 !important;
-            color: #f8fafc !important;
-          }
-          [data-theme="dark"] .customer-select-outer select.in option {
-            background: #0f172a !important;
-            color: #f8fafc !important;
-          }
-          [data-theme="dark"] .customer-select-outer-label {
-            color: #f87171 !important;
-          }
         </style>
 
-        <div class="quote-customer-row">
+        <div class="transaction-party-row">
           <div class="customer-select-outer">
             <label class="customer-select-outer-label" for="q-customer">Customer Name*</label>
             <div style="display:flex;align-items:center;gap:10px;">
@@ -15262,7 +15295,7 @@ ${renderStockQuantityCell(l, items, whList)}
               </button>
             </div>
           </div>
-          <div class="quote-customer-addresses" id="q-customer-addresses" aria-live="polite"></div>
+          <div class="transaction-party-addresses" id="q-customer-addresses" aria-live="polite"></div>
         </div>
 
         <div class="quote-three-cards-grid">
@@ -15524,35 +15557,10 @@ ${renderStockQuantityCell(l, items, whList)}
     setupProjectSelectorForCustomer($('#q-project', form), $('#q-customer', form)?.value, qProject);
   }
   updateProjectFilter();
-  const quoteAddressFields = ['attention', 'country', 'street1', 'street2', 'city', 'state', 'pincode', 'phone', 'fax'];
-  const quoteAddressLimits = {
-    attention: 150,
-    country: 100,
-    street1: 1000,
-    street2: 500,
-    city: 100,
-    state: 100,
-    pincode: 20,
-    phone: 30,
-    fax: 30
-  };
-  const normalizeQuoteAddress = address => Object.fromEntries(quoteAddressFields.map(field => [
-    field,
-    address && address[field] != null ? String(address[field]) : ''
-  ]));
-  const quoteAddressFromCustomer = (customer, side) => {
-    if (!customer) return normalizeQuoteAddress({});
-    const shipping = side === 'shipping';
-    return normalizeQuoteAddress({
-      attention: customer[shipping ? 'shipping_attention' : 'billing_attention'],
-      country: customer[shipping ? 'shipping_country' : 'billing_country'],
-      street1: customer[shipping ? 'shipping_address' : 'billing_address'],
-      city: customer[shipping ? 'shipping_city' : 'billing_city'],
-      state: customer[shipping ? 'shipping_state' : 'state'],
-      pincode: customer[shipping ? 'shipping_pincode' : 'billing_pincode'],
-      phone: customer[shipping ? 'shipping_phone' : 'billing_phone'] || customer.phone
-    });
-  };
+  const quoteAddressFields = TRANSACTION_ADDRESS_FIELDS;
+  const quoteAddressLimits = TRANSACTION_ADDRESS_LIMITS;
+  const normalizeQuoteAddress = normalizeTransactionAddress;
+  const quoteAddressFromCustomer = transactionAddressFromParty;
   let quoteAddressData = {
     billing: quoteAddressFromCustomer(parties.find(p => String(p.id) === String(qCustomer)), 'billing'),
     shipping: quoteAddressFromCustomer(parties.find(p => String(p.id) === String(qCustomer)), 'shipping')
@@ -15566,7 +15574,10 @@ ${renderStockQuantityCell(l, items, whList)}
     }
     const renderSide = (side, label) => {
       const address = quoteAddressData[side];
-      const hasAddress = [address.attention, address.street1, address.street2, address.city, address.state, address.pincode]
+      const hasAddress = [
+        address.attention, address.street1, address.street2, address.city,
+        address.state, address.pincode
+      ]
         .some(value => String(value || '').trim());
       const cityLine = [address.city, address.state, address.pincode].filter(Boolean).join(', ');
       const lines = [
@@ -15578,10 +15589,15 @@ ${renderStockQuantityCell(l, items, whList)}
         address.phone ? `Phone: ${address.phone}` : '',
         address.fax ? `Fax: ${address.fax}` : ''
       ].filter(Boolean);
-      const text = hasAddress ? lines.map(esc).join('<br>') : `No ${side} address on file.`;
-      return `<div class="quote-customer-address">
-        <div class="quote-customer-address-heading"><strong>${label}</strong><button type="button" class="quote-customer-address-edit" data-quote-address-edit="${side}">Edit</button></div>
-        <div class="quote-customer-address-lines">${text}</div>
+      const text = hasAddress
+        ? lines.map(esc).join('<br>')
+        : [`No ${side} address on file.`, address.country, address.phone && `Phone: ${address.phone}`, address.fax && `Fax: ${address.fax}`]
+          .filter(Boolean)
+          .map(esc)
+          .join('<br>');
+      return `<div class="transaction-address-card">
+        <div class="transaction-address-heading"><strong>${label}</strong><button type="button" class="transaction-address-edit" data-quote-address-edit="${side}">Edit</button></div>
+        <div class="transaction-address-lines">${text}</div>
       </div>`;
     };
     addresses.innerHTML = `${renderSide('billing', 'Billing Address')}${renderSide('shipping', 'Shipping Address')}`;
