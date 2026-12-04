@@ -21437,6 +21437,10 @@ def settings_transaction_series_view(request, series_id=None):
         preview_context = data.get('preview_context') or {}
         if not isinstance(preview_context, dict):
             raise ApiError(400, 'Number preview context must be an object.')
+        has_preview_context = any(
+            preview_context.get(key) not in (None, '')
+            for key in ('date', 'customer_type', 'branch', 'location', 'business_location_id')
+        )
         from django.utils.dateparse import parse_date
         raw_preview_date = str(preview_context.get('date') or '').strip()
         preview_date = parse_date(raw_preview_date) if raw_preview_date else timezone.localdate()
@@ -21608,6 +21612,10 @@ def settings_transaction_series_view(request, series_id=None):
                     counter = type(counter).objects.select_for_update().get(pk=counter.pk)
                     counter.next_number = requested_next
                     counter.save(update_fields=['next_number', 'updated_at'])
+                    if not has_preview_context:
+                        type(counter).objects.filter(series=s_item).update(
+                            next_number=requested_next
+                        )
                     s_item.next_number = requested_next
                     if 'padding' not in item_data and len(raw_next) > 1:
                         s_item.padding = len(raw_next)
