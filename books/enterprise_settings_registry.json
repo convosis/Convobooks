@@ -154,7 +154,7 @@
           "id": "general",
           "title": "General Module Toggles",
           "type": "prefs",
-          "description": "Enable or disable optional workspace modules (Quotes, Sales Orders, Projects, Retainers).",
+          "description": "Manage workspace module availability and transaction series selector visibility.",
           "prefGroup": "generalModules"
         },
         {
@@ -833,7 +833,7 @@
     },
     "generalModules": {
       "title": "Workspace Module Visibility & General Preferences",
-      "subtitle": "Choose which transactional modules are enabled in the left navigation bar for your organization.",
+      "subtitle": "Manage organization-level module availability and transaction series selector visibility.",
       "integrationStatus": "wired",
       "fields": [
         {
@@ -877,6 +877,48 @@
           "label": "Enable Contractual Payment Retention",
           "type": "toggle",
           "help": "Hold back retention percentages on enterprise project invoices."
+        },
+        {
+          "key": "showTransactionSeriesQuotes",
+          "label": "Quotes",
+          "section": "Show Transaction Series",
+          "type": "toggle",
+          "help": "Show the Transaction Series selector on Quote forms."
+        },
+        {
+          "key": "showTransactionSeriesSalesOrders",
+          "label": "Sales Orders",
+          "section": "Show Transaction Series",
+          "type": "toggle",
+          "help": "Show the Transaction Series selector on Sales Order forms."
+        },
+        {
+          "key": "showTransactionSeriesInvoices",
+          "label": "Invoices",
+          "section": "Show Transaction Series",
+          "type": "toggle",
+          "help": "Show the Transaction Series selector on Invoice forms."
+        },
+        {
+          "key": "showTransactionSeriesRetainerInvoices",
+          "label": "Retainer Invoices",
+          "section": "Show Transaction Series",
+          "type": "toggle",
+          "help": "Show the Transaction Series selector on Retainer Invoice forms."
+        },
+        {
+          "key": "showTransactionSeriesPurchaseOrders",
+          "label": "Purchase Orders",
+          "section": "Show Transaction Series",
+          "type": "toggle",
+          "help": "Show the Transaction Series selector on Purchase Order forms."
+        },
+        {
+          "key": "showTransactionSeriesPaymentsMade",
+          "label": "Payments Made",
+          "section": "Show Transaction Series",
+          "type": "toggle",
+          "help": "Show the Transaction Series selector on Payment Made forms."
         }
       ]
     },

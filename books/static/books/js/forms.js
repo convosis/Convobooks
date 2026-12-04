@@ -1,5 +1,9 @@
 'use strict';
 
+function isTransactionSeriesSelectorVisible(documentType) {
+  return window.APP?.org?.transaction_series_visibility?.[documentType] === true;
+}
+
 if (typeof window !== 'undefined') {
   try {
     if (typeof partyForm === 'function') {
@@ -8445,7 +8449,7 @@ async function paymentMadeForm(pre = {}) {
       <div class="transaction-three-cards-grid">
         <!-- Card 1: Transaction Details -->
         <div class="transaction-card">
-          <div class="transaction-card-field">
+          <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('payments_made') ? '' : 'style="display:none;"'}>
             <label class="transaction-card-label required" for="paym-series">Transaction Series*</label>
             <select class="in" id="paym-series" name="transaction_series" required style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Series">
               ${transactionSeriesOptionsHtml(paymAvailableSeries, paySeriesOption?.id)}
@@ -15307,7 +15311,7 @@ ${renderStockQuantityCell(l, items, whList)}
 
           <!-- Card 1: quote reference information -->
           <div class="quote-card">
-            <div class="quote-card-field">
+            <div class="quote-card-field" ${isTransactionSeriesSelectorVisible('quotes') ? '' : 'style="display:none;"'}>
               <label class="quote-card-label required" for="q-series">Transaction Series*</label>
               <select class="in" id="q-series" name="transaction_series" required style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${transactionSeriesOptionsHtml(qAvailableSeries, qSeriesOption?.id)}
@@ -16462,7 +16466,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
 
           <!-- Card 1: Transaction Details -->
           <div class="transaction-card">
-            <div class="transaction-card-field">
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('sales_orders') ? '' : 'style="display:none;"'}>
               <label class="transaction-card-label required" for="so-series">Transaction Series*</label>
               <select class="in" id="so-series" name="transaction_series" required style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${transactionSeriesOptionsHtml(soAvailableSeries, soSeriesOption?.id)}
@@ -18040,7 +18044,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
         <div class="transaction-three-cards-grid">
           <!-- Card 1: Transaction Details -->
           <div class="transaction-card">
-            <div class="transaction-card-field">
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('purchase_orders') ? '' : 'style="display:none;"'}>
               <label class="transaction-card-label required" for="po-series">Transaction Series*</label>
               <select class="in" id="po-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Series">
                 ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(poSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
@@ -18846,7 +18850,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         <div class="transaction-three-cards-grid">
           <!-- Card 1: Transaction Information -->
           <div class="transaction-card">
-            <div class="transaction-card-field">
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('invoices') ? '' : 'style="display:none;"'}>
               <label class="transaction-card-label" for="inv-series">Invoice Series</label>
               <select class="in" id="inv-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(invSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
@@ -19952,7 +19956,7 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
         <div class="transaction-three-cards-grid">
           <!-- Card 1: Transaction Information -->
           <div class="transaction-card">
-            <div class="transaction-card-field">
+            <div class="transaction-card-field" ${isTransactionSeriesSelectorVisible('retainer_invoices') ? '' : 'style="display:none;"'}>
               <label class="transaction-card-label" for="ret-series">Retainer Series</label>
               <select class="in" id="ret-series" name="transaction_series" style="width:100%;box-sizing:border-box;padding:0 8px;" title="Transaction Number Series">
                 ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(retSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}

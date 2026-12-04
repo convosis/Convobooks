@@ -13454,6 +13454,32 @@ def action(request, name, pk, act):
         raise ApiError(404, 'Unknown resource.')
     return res.handle_action(request, pk, act)
 
+_TRANSACTION_SERIES_VISIBILITY_FIELDS = {
+    'quotes': 'showTransactionSeriesQuotes',
+    'sales_orders': 'showTransactionSeriesSalesOrders',
+    'invoices': 'showTransactionSeriesInvoices',
+    'retainer_invoices': 'showTransactionSeriesRetainerInvoices',
+    'purchase_orders': 'showTransactionSeriesPurchaseOrders',
+    'payments_made': 'showTransactionSeriesPaymentsMade',
+}
+
+
+def get_organization_transaction_series_visibility(org):
+    general_settings = getattr(org, 'general_settings', {}) or {}
+    if not isinstance(general_settings, dict):
+        general_settings = {}
+    enterprise_preferences = general_settings.get('enterprise_preferences') or {}
+    if not isinstance(enterprise_preferences, dict):
+        enterprise_preferences = {}
+    general_modules = enterprise_preferences.get('generalModules') or {}
+    if not isinstance(general_modules, dict):
+        general_modules = {}
+    return {
+        document_type: general_modules.get(field_key) is True
+        for document_type, field_key in _TRANSACTION_SERIES_VISIBILITY_FIELDS.items()
+    }
+
+
 def org_json(o):
     general_settings = getattr(o, 'general_settings', {}) or {}
     if isinstance(general_settings, dict):
@@ -13493,6 +13519,7 @@ def org_json(o):
         'login_branding': getattr(o, 'login_branding', '') or '',
         'ai_settings': getattr(o, 'ai_settings', {}) or {},
         'general_settings': general_settings,
+        'transaction_series_visibility': get_organization_transaction_series_visibility(o),
         'portal_settings': getattr(o, 'portal_settings', {}) or {},
         'reminder_settings': getattr(o, 'reminder_settings', {}) or {},
         'email_settings': getattr(o, 'email_settings', {}) or {},
@@ -18703,6 +18730,11 @@ def settings_enterprise_preferences_view(request, group_key):
         fields = {field['key']: field for field in group_schema.get('fields', [])}
         if group_key == 'generalModules':
             current = get_organization_module_preferences(org)
+            visibility = get_organization_transaction_series_visibility(org)
+            current.update({
+                field_key: visibility[document_type]
+                for document_type, field_key in _TRANSACTION_SERIES_VISIBILITY_FIELDS.items()
+            })
         else:
             current = {
                 key: value for key, value in current.items()
@@ -18762,6 +18794,7 @@ def settings_enterprise_preferences_view(request, group_key):
     }
     if group_key == 'generalModules':
         resp_data['enabled_modules'] = get_organization_enabled_modules(locked_org)
+        resp_data['transaction_series_visibility'] = get_organization_transaction_series_visibility(locked_org)
     return j(resp_data)
 
 

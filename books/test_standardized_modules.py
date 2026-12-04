@@ -281,6 +281,29 @@ class StandardizedModulesTestCase(TestCase):
         self.assertNotIn('quote-customer-row', quote_form)
         self.assertNotIn('quote-customer-address', quote_form)
 
+    def test_transaction_series_selector_visibility_is_scoped_to_six_forms(self):
+        """Only the requested transaction forms read the organization visibility flags."""
+        from pathlib import Path
+        js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
+        content = js_path.read_text(encoding='utf-8')
+        document_types = (
+            'quotes',
+            'sales_orders',
+            'invoices',
+            'retainer_invoices',
+            'purchase_orders',
+            'payments_made',
+        )
+        self.assertIn(
+            'return window.APP?.org?.transaction_series_visibility?.[documentType] === true;',
+            content,
+        )
+        for document_type in document_types:
+            self.assertIn(
+                f"isTransactionSeriesSelectorVisible('{document_type}') ? '' : 'style=\"display:none;\"'",
+                content,
+            )
+
     def test_bill_and_purchase_order_card_field_order(self):
         """Verify Bills and Purchase Orders keep the required fields in exactly three cards."""
         from pathlib import Path

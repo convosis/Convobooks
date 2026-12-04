@@ -5624,10 +5624,19 @@ async function renderEnterpriseSettingsPage(container) {
     const editableFields = fields.filter(field => !field.readOnly);
     const statusMessage = schema.integrationStatus === 'read_only'
       ? 'This section is read-only until authoritative subscription data is available.'
-      : 'Changes are stored for this organization, but runtime behavior is not wired for this setting yet.';
+      : schema.integrationStatus === 'wired'
+        ? 'Changes are saved for this organization and applied to the workspace.'
+        : 'Changes are stored for this organization, but runtime behavior is not wired for this setting yet.';
+    let previousSection = null;
     const fieldHtml = fields.map(field => {
       const currentValue = values[field.key];
       const disabled = field.readOnly ? 'disabled' : '';
+      const sectionHeading = field.section && field.section !== previousSection
+        ? `<div style="grid-column:1/-1;margin:8px 0 0;padding-top:12px;border-top:1px solid var(--bd,#e2e8f0);">
+            <h3 style="margin:0 0 6px;font-size:15px;font-weight:700;color:var(--tx,#0f172a);">${esc(field.section)}</h3>
+          </div>`
+        : '';
+      previousSection = field.section || null;
       let control;
       if (field.type === 'toggle') {
         control = `<label style="display:flex;align-items:center;gap:8px;">
@@ -5652,7 +5661,7 @@ async function renderEnterpriseSettingsPage(container) {
             value="${currentValue === undefined || currentValue === null ? '' : esc(String(currentValue))}" ${disabled}>
         </label>`;
       }
-      return `<div class="form-group" style="margin-bottom:16px;">
+      return `${sectionHeading}<div class="form-group" style="margin-bottom:16px;">
         ${control}
         ${field.help ? `<small style="display:block;color:#6b7280;margin-top:5px;">${esc(field.help)}</small>` : ''}
       </div>`;
@@ -5699,6 +5708,9 @@ async function renderEnterpriseSettingsPage(container) {
           if (typeof window.renderSidebar === 'function') {
             window.renderSidebar();
           }
+        }
+        if (saved && saved.transaction_series_visibility && window.APP && window.APP.org) {
+          window.APP.org.transaction_series_visibility = saved.transaction_series_visibility;
         }
         await renderSubmodule(activeCategoryId, activeSubmoduleId);
       } catch (error) {

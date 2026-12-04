@@ -98,7 +98,22 @@ class ModuleGatingTestCase(TestCase):
         response = self.client.get('/api/settings/enterprise/preferences/generalModules/')
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['values'], DEFAULT_MODULE_SETTINGS)
+        values = response.json()['values']
+        self.assertEqual(
+            {key: values[key] for key in DEFAULT_MODULE_SETTINGS},
+            DEFAULT_MODULE_SETTINGS,
+        )
+        self.assertEqual(
+            {key: value for key, value in values.items() if key.startswith('showTransactionSeries')},
+            {
+                'showTransactionSeriesQuotes': False,
+                'showTransactionSeriesSalesOrders': False,
+                'showTransactionSeriesInvoices': False,
+                'showTransactionSeriesRetainerInvoices': False,
+                'showTransactionSeriesPurchaseOrders': False,
+                'showTransactionSeriesPaymentsMade': False,
+            },
+        )
 
     def test_validate_module_dependencies(self):
         # Delivery Challans enabled without Sales Orders should fail

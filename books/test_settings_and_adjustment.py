@@ -201,4 +201,88 @@ class SettingsAndAdjustmentTests(TestCase):
         self.assertEqual(ent_prefs.get('generalModules', {}).get('enableQuotes'), True)
         self.assertEqual(ent_prefs.get('generalModules', {}).get('enableSalesOrders'), True)
 
+    def test_transaction_series_visibility_preferences_default_off_and_persist_per_org(self):
+        document_types = (
+            'quotes',
+            'sales_orders',
+            'invoices',
+            'retainer_invoices',
+            'purchase_orders',
+            'payments_made',
+        )
+        field_keys = (
+            'showTransactionSeriesQuotes',
+            'showTransactionSeriesSalesOrders',
+            'showTransactionSeriesInvoices',
+            'showTransactionSeriesRetainerInvoices',
+            'showTransactionSeriesPurchaseOrders',
+            'showTransactionSeriesPaymentsMade',
+        )
+
+        pref_get = self.client.get('/api/settings/enterprise/preferences/generalModules/')
+        self.assertEqual(pref_get.status_code, 200)
+        for field_key in field_keys:
+            self.assertFalse(pref_get.json()['values'][field_key])
+        me_response = self.client.get('/api/me/')
+        self.assertEqual(me_response.status_code, 200)
+        self.assertEqual(
+            me_response.json()['organization']['transaction_series_visibility'],
+            {document_type: False for document_type in document_types},
+        )
+
+        values = {
+            'enableQuotes': True,
+            'enableSalesOrders': True,
+            'enableDeliveryChallans': True,
+            'enableRetainerInvoices': True,
+            'enableProjectsTimesheets': True,
+            'enableBillsOfEntry': False,
+            'enablePaymentRetention': False,
+            **{field_key: index % 2 == 0 for index, field_key in enumerate(field_keys)},
+        }
+        pref_put = self.client.put(
+            '/api/settings/enterprise/preferences/generalModules/',
+            data=json.dumps({'values': values}),
+            content_type='application/json',
+        )
+        self.assertEqual(pref_put.status_code, 200, msg=pref_put.content.decode('utf-8'))
+        self.assertEqual(
+            pref_put.json()['transaction_series_visibility'],
+            {
+                document_type: values[field_key]
+                for document_type, field_key in zip(document_types, field_keys)
+            },
+        )
+        self.org.refresh_from_db()
+        stored_preferences = self.org.general_settings['enterprise_preferences']['generalModules']
+        self.assertTrue(stored_preferences['showTransactionSeriesQuotes'])
+        self.client.force_login(self.user)
+        refreshed_me = self.client.get('/api/me/')
+        self.assertEqual(refreshed_me.status_code, 200)
+        expected_visibility = {
+            document_type: values[field_key]
+            for document_type, field_key in zip(document_types, field_keys)
+        }
+        self.assertEqual(
+            refreshed_me.json()['organization']['transaction_series_visibility'],
+            expected_visibility,
+        )
+        refreshed_preferences = self.client.get('/api/settings/enterprise/preferences/generalModules/')
+        self.assertEqual(refreshed_preferences.status_code, 200)
+        self.assertEqual(
+            {key: refreshed_preferences.json()['values'][key] for key in field_keys},
+            {key: values[key] for key in field_keys},
+        )
+
+        second_org = Organization.objects.create(name='Second Org')
+        second_user = User.objects.create_user(username='second_admin', password='password123')
+        UserProfile.objects.create(user=second_user, organization=second_org, role=UserProfile.ADMIN)
+        self.client.force_login(second_user)
+        second_me = self.client.get('/api/me/')
+        self.assertEqual(second_me.status_code, 200)
+        self.assertEqual(
+            second_me.json()['organization']['transaction_series_visibility'],
+            {document_type: False for document_type in document_types},
+        )
+
 
