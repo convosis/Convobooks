@@ -192,6 +192,51 @@ class PDFTemplateTests(TestCase):
         )
         self.assertTrue(document.startswith(b'%PDF-'))
 
+    def test_flow_and_canvas_layouts_render_section_header_rows(self):
+        QuoteLine.objects.all().delete()
+        QuoteLine.objects.create(
+            quote=self.quote,
+            row_type='header',
+            description='Consulting Services',
+            quantity=Decimal('0.000'),
+            rate=Decimal('0.00'),
+            discount_percent=Decimal('0.00'),
+            discount_amount=Decimal('0.00'),
+            gst_rate=Decimal('0.00'),
+            taxable=Decimal('0.00'),
+            tax_amount=Decimal('0.00'),
+            line_total=Decimal('0.00'),
+        )
+        QuoteLine.objects.create(
+            quote=self.quote,
+            row_type='item',
+            description='Implementation',
+            quantity=Decimal('1.000'),
+            rate=Decimal('1000.00'),
+            discount_percent=Decimal('0.00'),
+            discount_amount=Decimal('0.00'),
+            gst_rate=Decimal('18.00'),
+            taxable=Decimal('1000.00'),
+            tax_amount=Decimal('180.00'),
+            line_total=Decimal('1180.00'),
+        )
+
+        flow_template = SimpleNamespace(configuration=pdf_templates.default_configuration())
+        flow_pdf = pdf_templates.render_document_pdf(
+            self.quote, 'quotes', self.organization, flow_template,
+        )
+        self.assertTrue(flow_pdf.startswith(b'%PDF-'))
+
+        canvas_configuration = pdf_templates.default_configuration()
+        canvas_configuration['layout_mode'] = 'canvas'
+        canvas_pdf = pdf_templates.render_document_pdf(
+            self.quote,
+            'quotes',
+            self.organization,
+            SimpleNamespace(configuration=canvas_configuration),
+        )
+        self.assertTrue(canvas_pdf.startswith(b'%PDF-'))
+
     def test_received_payment_receipt_uses_real_invoice_allocations_and_summary(self):
         invoice = Invoice.objects.create(
             organization=self.organization,

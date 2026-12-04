@@ -62,9 +62,10 @@ from .models import (
     SalesOrderLine, SecurityBackupRecord, Sequence, StockMovement, SubscriptionInvoice, TenantSubscription, TimeLog, UserInvitation, UserProfile, OTPVerification, Vendor, VendorCredit,
     VendorCreditLine, VendorPortalAccess, Warehouse, WebhookConfig, WorkflowRule,
     FixedAsset, DepreciationEntry, Budget, RecurringBill, RecurringExpense, ExchangeRate,
-    MileageExpenseClaim, BalanceNetting, BillOfEntry
+    MileageExpenseClaim, BalanceNetting, BillOfEntry, DirectTaxRuleSet
 )
 from .services import bill_qs, invoice_qs, next_number, paid_expr, retainer_qs
+from .direct_tax_registry import ensure_pending_rule_set, serialize_rule_set, serialize_rule
 from .job_queue import enqueue_job
 from . import pdf_templates as pdf_template_engine
 from . import pdf_themes as pdf_theme_catalog
@@ -1978,7 +1979,22 @@ def _document_tcs_settings(data, current=None):
         raise ApiError(400, 'TCS section must be 50 characters or fewer.', {'tcs_section': 'TCS section must be 50 characters or fewer.'})
     return mode, rate, section
 
-def parse_lines(raw, org=None, tax_event_date=None):
+
+def _validate_exclusive_direct_tax_selection(data, tds_mode, tcs_mode):
+    if 'direct_tax_type' not in data:
+        return
+    tax_type = str(data.get('direct_tax_type') or '').strip().lower()
+    if tax_type not in ('none', 'tds', 'tcs'):
+        raise ApiError(400, 'Select None, TDS, or TCS.', {'direct_tax_type': 'Select None, TDS, or TCS.'})
+    if tax_type == 'none' and (tds_mode != 'none' or tcs_mode != 'none'):
+        raise ApiError(400, 'Direct tax modes must be None when no direct tax type is selected.')
+    if tax_type == 'tds' and tcs_mode != 'none':
+        raise ApiError(400, 'TDS and TCS cannot be enabled together in this form.')
+    if tax_type == 'tcs' and tds_mode != 'none':
+        raise ApiError(400, 'TDS and TCS cannot be enabled together in this form.')
+
+
+def parse_lines(raw, org=None, tax_event_date=None, account_types=None, allow_item_details=False):
     msg = 'Add at least one line item.'
     if not isinstance(raw, list) or not raw:
         raise ApiError(400, msg, {'lines': msg})
@@ -1987,6 +2003,31 @@ def parse_lines(raw, org=None, tax_event_date=None):
     out, errors = [], []
     for i, r in enumerate(raw, 1):
         c = Cleaner(r)
+        row_type = str(r.get('row_type') or 'item').strip().lower()
+        if row_type not in ('item', 'header'):
+            c.err('row_type', 'Select a valid row type.')
+        if row_type == 'header':
+            if not allow_item_details:
+                c.err('row_type', 'Section headers are not supported for this document.')
+            desc = c.text('description', max_len=500)
+            if not desc:
+                c.err('description', 'Section header text is required.')
+            if c.errors:
+                errors.append(f'Line {i}: ' + '; '.join(f'{k} - {m}' for k, m in c.errors.items()))
+                continue
+            out.append({
+                'row_type': 'header', 'item': None, 'warehouse': None, 'warehouse_code': '',
+                'description': desc, 'hsn_sac': '', 'quantity': Decimal('0'),
+                'rate': Decimal('0'), 'discount_percent': Decimal('0'),
+                'discount_amount': Decimal('0'), 'discount_type': 'percentage',
+                'gst_rate': Decimal('0'), 'position': i,
+                'tds_applicable': False, 'tds_rate': Decimal('0'), 'tds_section': '',
+                'tds_amount': Decimal('0'), 'tcs_applicable': False, 'tcs_rate': Decimal('0'),
+                'tcs_section': '', 'tcs_amount': Decimal('0'), 'account': None,
+                'reporting_tags': {},
+            })
+            continue
+
         iid = c.integer('item', lo=1, default=None)
         if not iid:
             iid = c.integer('item_id', lo=1, default=None)
@@ -2002,6 +2043,60 @@ def parse_lines(raw, org=None, tax_event_date=None):
         if not desc:
             c.err('description', 'Description is required.')
         hsn = c.text('hsn_sac', max_len=10) or (item.hsn_sac if item else '')
+        if not allow_item_details and (
+            r.get('account_id') or r.get('account') or r.get('reporting_tags')
+        ):
+            c.err('reporting_tags', 'Row details are not supported for this document.')
+        account_id = c.integer('account_id', lo=1, default=None)
+        if not account_id:
+            account_id = c.integer('account', lo=1, default=None)
+        account = None
+        if account_id:
+            account_qs = Account.objects.filter(
+                pk=account_id, active=True, children__isnull=True
+            )
+            account_qs = account_qs.filter(organization=org) if org else account_qs.none()
+            account = account_qs.first()
+            if account is None:
+                c.err('account_id', 'Select an active posting account in your organization.')
+            elif account_types and account.account_type not in account_types:
+                c.err('account_id', 'Select an account of a valid type for this document.')
+
+        raw_reporting_tags = r.get('reporting_tags') or {}
+        if isinstance(raw_reporting_tags, str):
+            try:
+                raw_reporting_tags = json.loads(raw_reporting_tags)
+            except (TypeError, ValueError):
+                raw_reporting_tags = None
+        reporting_tags = {}
+        if not isinstance(raw_reporting_tags, dict):
+            c.err('reporting_tags', 'Reporting tags must be an object.')
+        else:
+            for raw_category, raw_value in raw_reporting_tags.items():
+                category = str(raw_category or '').strip().lower()
+                if raw_value in (None, ''):
+                    continue
+                try:
+                    tag_id = int(raw_value)
+                except (TypeError, ValueError):
+                    c.err('reporting_tags', 'Select a configured reporting tag value.')
+                    continue
+                if category == 'location':
+                    tag = Branch.objects.filter(
+                        pk=tag_id, organization=org, active=True, location_type='business'
+                    ).first() if org else None
+                elif category == 'project':
+                    tag = Project.objects.filter(
+                        pk=tag_id, organization=org, status='active'
+                    ).first() if org else None
+                else:
+                    c.err('reporting_tags', 'Select a configured reporting tag category.')
+                    continue
+                if tag is None:
+                    c.err('reporting_tags', 'Select an active reporting tag value in your organization.')
+                    continue
+                reporting_tags[category.title()] = tag.pk
+
         qty = c.number('quantity', True, lo=Decimal('0.001'), hi=Decimal('99999999'), places=3)
         rate = c.number('rate', True, lo=Decimal('0'), hi=Decimal('999999999'))
         disc_type = r.get('discount_type')
@@ -2079,11 +2174,12 @@ def parse_lines(raw, org=None, tax_event_date=None):
         if c.errors:
             errors.append(f'Line {i}: ' + '; '.join(f'{k} - {m}' for k, m in c.errors.items()))
         else:
-            out.append({'item': item, 'warehouse': warehouse, 'warehouse_code': wh_code,
+            out.append({'row_type': 'item', 'item': item, 'warehouse': warehouse, 'warehouse_code': wh_code,
                         'description': desc, 'hsn_sac': hsn, 'quantity': qty, 'rate': rate,
                         'discount_percent': disc, 'discount_amount': discount_amount,
                         'discount_type': disc_type or ('amount' if discount_amount > 0 else 'percentage'),
                         'gst_rate': gst, 'position': i,
+                        'account': account, 'reporting_tags': reporting_tags,
                         'tds_applicable': tds_applicable, 'tds_rate': tds_rate,
                         'tds_section': tds_section, 'tds_amount': tds_amount,
                         'tcs_applicable': tcs_applicable, 'tcs_rate': tcs_rate,
@@ -2091,6 +2187,67 @@ def parse_lines(raw, org=None, tax_event_date=None):
     if errors:
         raise ApiError(400, 'Please correct the line items.', {'lines': ' | '.join(errors)})
     return out
+
+
+def clean_recurring_invoice_lines(raw_lines, org, tax_event_date=None):
+    parsed_lines = parse_lines(
+        raw_lines, org=org, tax_event_date=tax_event_date,
+        account_types=('income',), allow_item_details=True,
+    )
+    cleaned = []
+    for raw, line in zip(raw_lines, parsed_lines):
+        if line['row_type'] == 'header':
+            cleaned.append({
+                'row_type': 'header',
+                'description': line['description'],
+                'quantity': 0,
+                'rate': 0,
+                'hsn_sac': '',
+                'discount_type': 'percentage',
+                'discount_percent': 0,
+                'discount_amount': 0,
+                'gst_rate': 0,
+                'line_total': 0,
+                'tds_applicable': False,
+                'tcs_applicable': False,
+                'account_id': None,
+                'reporting_tags': {},
+            })
+            continue
+        discount_type = line['discount_type']
+        cleaned.append({
+            'row_type': 'item',
+            'item': line['item'].pk if line['item'] else None,
+            'description': line['description'],
+            'hsn_sac': line['hsn_sac'],
+            'quantity': float(line['quantity']),
+            'rate': float(line['rate']),
+            'discount_type': discount_type,
+            'discount_percent': float(line['discount_percent']),
+            'discount_amount': float(line['discount_amount']),
+            'discount': float(
+                line['discount_amount'] if discount_type == 'amount'
+                else line['discount_percent']
+            ),
+            'gst_rate': float(line['gst_rate']),
+            'tds_applicable': (
+                line['tds_applicable'] if line['tds_applicable'] is not None
+                else bool(raw.get('tds_applicable', True))
+            ),
+            'tds_rate': float(line['tds_rate']),
+            'tds_section': line['tds_section'],
+            'tcs_applicable': (
+                line['tcs_applicable'] if line['tcs_applicable'] is not None
+                else bool(raw.get('tcs_applicable', True))
+            ),
+            'tcs_rate': float(line['tcs_rate']),
+            'tcs_section': line['tcs_section'],
+            'line_total': float(raw.get('line_total') or 0),
+            'account_id': line['account'].pk if line['account'] else None,
+            'reporting_tags': line['reporting_tags'],
+        })
+    return cleaned
+
 
 def display_status(doc, posted, today):
     if doc.status == 'draft':
@@ -2738,6 +2895,10 @@ class DocResource(Resource):
                   'intra_state': is_intra_state(o.place_of_supply, Organization.get().state),
                   'attachments': attachments, 'party_details': party_info,
                   'lines': [{'id': l.pk, 'item': l.item_id, 'description': l.description, 'hsn_sac': l.hsn_sac,
+                             'row_type': getattr(l, 'row_type', 'item'),
+                             'account_id': getattr(l, 'account_id', None),
+                             'account_name': getattr(getattr(l, 'account', None), 'name', ''),
+                             'reporting_tags': getattr(l, 'reporting_tags', {}) or {},
                              'quantity': l.quantity, 'rate': l.rate, 'discount_percent': l.discount_percent,
                              'discount_amount': l.discount_amount,
                              'discount_type': getattr(l, 'discount_type', 'amount' if (l.discount_amount and l.discount_amount > 0) else 'percentage'),
@@ -2873,6 +3034,7 @@ class DocResource(Resource):
             tcs_mode = 'transaction'
         else:
             tcs_mode = 'none'
+        _validate_exclusive_direct_tax_selection(data, tds_mode, tcs_mode)
         if not tcs_section_is_applicable(tcs_section, date_):
             c.err('tcs_section', 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         head['tds_mode'] = tds_mode
@@ -2889,7 +3051,12 @@ class DocResource(Resource):
             head['signature_title'] = str(data.get('signature_title') or '')
         head.update(self.extra_clean(c, user_org=user_org, user=user))
         c.done()
-        return head, parse_lines(data.get('lines'), org=user_org, tax_event_date=date_)
+        line_account_types = ('income',) if self.Line in (InvoiceLine, QuoteLine) else None
+        return head, parse_lines(
+            data.get('lines'), org=user_org, tax_event_date=date_,
+            account_types=line_account_types,
+            allow_item_details=self.Line in (InvoiceLine, QuoteLine),
+        )
 
     def write(self, obj, head, lines, user=None, user_org=None):
         user_org = user_org or (get_user_org(user) if user else getattr(obj, 'organization', None))
@@ -2929,26 +3096,39 @@ class DocResource(Resource):
                 obj.tds_tcs_tax = obj.tds_tax_rate
         obj.save()
         obj.lines.all().delete()
-        self.Line.objects.bulk_create([self.Line(**{self.line_fk: obj}, item=l['item'],
-                                                 warehouse=l.get('warehouse'),
-                                                 warehouse_code=l.get('warehouse_code', ''),
-                                                 description=l['description'],
-                                                 hsn_sac=l['hsn_sac'], quantity=l['quantity'], rate=l['rate'],
-                                                 discount_percent=l['discount_percent'],
-                                                 discount_amount=l.get('discount_amount', Z),
-                                                 gst_rate=l['gst_rate'],
-                                                 taxable=l['taxable'], tax_amount=l['tax_amount'],
-                                                 tds_applicable=l.get('tds_applicable', False),
-                                                 tds_rate=l.get('tds_rate', Decimal('0.00')),
-                                                 tds_section=l.get('tds_section', ''),
-                                                 tds_amount=l.get('tds_amount', Decimal('0.00')),
-                                                 tds_taxable_base=l.get('tds_taxable_base', Z),
-                                                 tcs_applicable=l.get('tcs_applicable', False),
-                                                 tcs_rate=l.get('tcs_rate', Z),
-                                                 tcs_section=l.get('tcs_section', ''),
-                                                 tcs_amount=l.get('tcs_amount', Z),
-                                                 tcs_taxable_base=l.get('tcs_taxable_base', Z),
-                                                 line_total=l['line_total'], position=l['position']) for l in comp])
+        supports_item_details = self.Line in (InvoiceLine, QuoteLine)
+        line_rows = []
+        for line in comp:
+            line_kwargs = {
+                self.line_fk: obj, 'item': line['item'],
+                'warehouse': line.get('warehouse'),
+                'warehouse_code': line.get('warehouse_code', ''),
+                'description': line['description'], 'hsn_sac': line['hsn_sac'],
+                'quantity': line['quantity'], 'rate': line['rate'],
+                'discount_percent': line['discount_percent'],
+                'discount_amount': line.get('discount_amount', Z),
+                'gst_rate': line['gst_rate'], 'taxable': line['taxable'],
+                'tax_amount': line['tax_amount'],
+                'tds_applicable': line.get('tds_applicable', False),
+                'tds_rate': line.get('tds_rate', Decimal('0.00')),
+                'tds_section': line.get('tds_section', ''),
+                'tds_amount': line.get('tds_amount', Decimal('0.00')),
+                'tds_taxable_base': line.get('tds_taxable_base', Z),
+                'tcs_applicable': line.get('tcs_applicable', False),
+                'tcs_rate': line.get('tcs_rate', Z),
+                'tcs_section': line.get('tcs_section', ''),
+                'tcs_amount': line.get('tcs_amount', Z),
+                'tcs_taxable_base': line.get('tcs_taxable_base', Z),
+                'line_total': line['line_total'], 'position': line['position'],
+            }
+            if supports_item_details:
+                line_kwargs.update({
+                    'row_type': line.get('row_type', 'item'),
+                    'account': line.get('account'),
+                    'reporting_tags': line.get('reporting_tags', {}),
+                })
+            line_rows.append(self.Line(**line_kwargs))
+        self.Line.objects.bulk_create(line_rows)
 
     def save_parsed_document(self, obj, head, lines, user=None, user_org=None):
         if self.Model is not Bill:
@@ -3914,6 +4094,9 @@ class QuoteResource(DocResource):
                     invoice=inv,
                     item=l.item,
                     description=l.description,
+                    row_type=l.row_type,
+                    account=l.account,
+                    reporting_tags=l.reporting_tags,
                     hsn_sac=l.hsn_sac,
                     quantity=l.quantity,
                     rate=l.rate,
@@ -4016,6 +4199,9 @@ class QuoteResource(DocResource):
                     order=so,
                     item=l.item,
                     description=l.description,
+                    row_type=l.row_type,
+                    account=l.account,
+                    reporting_tags=l.reporting_tags,
                     hsn_sac=l.hsn_sac,
                     quantity=l.quantity,
                     rate=l.rate,
@@ -7957,6 +8143,10 @@ class SalesOrderResource(Resource):
                     'id': l.pk,
                     'item': l.item_id,
                     'item_id': l.item_id,
+                    'row_type': getattr(l, 'row_type', 'item'),
+                    'account_id': getattr(l, 'account_id', None),
+                    'account_name': getattr(getattr(l, 'account', None), 'name', ''),
+                    'reporting_tags': getattr(l, 'reporting_tags', {}) or {},
                     'description': l.description,
                     'hsn_sac': l.hsn_sac,
                     'quantity': l.quantity,
@@ -8073,6 +8263,7 @@ class SalesOrderResource(Resource):
             tds_tax_rate = Z
         tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
+        _validate_exclusive_direct_tax_selection(data, tds_mode, tcs_mode)
         if not tcs_section_is_applicable(tcs_section, dt):
             raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
 
@@ -8091,7 +8282,10 @@ class SalesOrderResource(Resource):
             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
         )
-        lines = parse_lines(data.get('lines', []), org=user_org, tax_event_date=dt)
+        lines = parse_lines(
+            data.get('lines', []), org=user_org, tax_event_date=dt,
+            account_types=('income',), allow_item_details=True,
+        )
         intra = is_intra_state(so.place_of_supply, user_org.state if user_org else Organization.get().state)
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(so.tax_pricing_type == 'tax_inclusive'),
@@ -8103,6 +8297,8 @@ class SalesOrderResource(Resource):
         for l in comp:
             SalesOrderLine.objects.create(
                 order=so, item=l['item'], description=l['description'],
+                row_type=l.get('row_type', 'item'), account=l.get('account'),
+                reporting_tags=l.get('reporting_tags', {}),
                 hsn_sac=l['hsn_sac'], quantity=l['quantity'], rate=l['rate'],
                 discount_percent=l['discount_percent'], discount_amount=l.get('discount_amount', Z), gst_rate=l['gst_rate'],
                 taxable=l['taxable'], tax_amount=l['tax_amount'], line_total=l['line_total'], position=l['position'],
@@ -8227,11 +8423,15 @@ class SalesOrderResource(Resource):
             obj.tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
         obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
+        _validate_exclusive_direct_tax_selection(data, obj.tds_mode, tcs_mode)
         if not tcs_section_is_applicable(tcs_section, obj.date):
             raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
 
         if 'lines' in data:
-            lines = parse_lines(data.get('lines', []), tax_event_date=obj.date)
+            lines = parse_lines(
+                data.get('lines', []), org=obj.organization, tax_event_date=obj.date,
+                account_types=('income',), allow_item_details=True,
+            )
             intra = is_intra_state(obj.place_of_supply, Organization.get().state)
             comp, tot = compute(
                 lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
@@ -8245,6 +8445,8 @@ class SalesOrderResource(Resource):
             for l in comp:
                 SalesOrderLine.objects.create(
                     order=obj, item=l['item'], description=l['description'],
+                    row_type=l.get('row_type', 'item'), account=l.get('account'),
+                    reporting_tags=l.get('reporting_tags', {}),
                     hsn_sac=l['hsn_sac'], quantity=l['quantity'], rate=l['rate'],
                     discount_percent=l['discount_percent'], discount_amount=l.get('discount_amount', Z), gst_rate=l['gst_rate'],
                     taxable=l['taxable'], tax_amount=l['tax_amount'], line_total=l['line_total'], position=l['position'],
@@ -8350,6 +8552,9 @@ class SalesOrderResource(Resource):
                     invoice=inv,
                     item=l.item,
                     description=l.description,
+                    row_type=l.row_type,
+                    account=l.account,
+                    reporting_tags=l.reporting_tags,
                     hsn_sac=l.hsn_sac,
                     quantity=l.quantity,
                     rate=l.rate,
@@ -8696,6 +8901,10 @@ class PurchaseOrderResource(Resource):
         r['related_documents'] = related_documents
         r['lines'] = [
             {'id': l.pk, 'item': l.item_id, 'description': l.description, 'hsn_sac': l.hsn_sac,
+             'row_type': getattr(l, 'row_type', 'item'),
+             'account_id': getattr(l, 'account_id', None),
+             'account_name': getattr(getattr(l, 'account', None), 'name', ''),
+             'reporting_tags': getattr(l, 'reporting_tags', {}) or {},
              'quantity': l.quantity, 'rate': l.rate, 'discount_percent': l.discount_percent,
              'discount_amount': l.discount_amount,
              'discount_type': getattr(l, 'discount_type', 'amount' if (l.discount_amount and l.discount_amount > 0) else 'percentage'),
@@ -8790,6 +8999,7 @@ class PurchaseOrderResource(Resource):
             tds_tax_rate = Z
         tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
+        _validate_exclusive_direct_tax_selection(data, tds_mode, tcs_mode)
         if not tcs_section_is_applicable(tcs_section, dt):
             raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
 
@@ -8806,7 +9016,10 @@ class PurchaseOrderResource(Resource):
             custom_fields_data=cf_data,
             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section
         )
-        lines = parse_lines(data.get('lines', []), tax_event_date=dt)
+        lines = parse_lines(
+            data.get('lines', []), org=user_org, tax_event_date=dt,
+            account_types=('expense', 'asset'), allow_item_details=True,
+        )
         intra = is_intra_state(po.place_of_supply, Organization.get().state)
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(po.tax_pricing_type == 'tax_inclusive'),
@@ -8820,6 +9033,8 @@ class PurchaseOrderResource(Resource):
         for l in comp:
             PurchaseOrderLine.objects.create(
                 order=po, item=l['item'], description=l['description'],
+                row_type=l.get('row_type', 'item'), account=l.get('account'),
+                reporting_tags=l.get('reporting_tags', {}),
                 hsn_sac=l['hsn_sac'], quantity=l['quantity'], rate=l['rate'],
                 discount_percent=l['discount_percent'], discount_amount=l.get('discount_amount', Z),
                 gst_rate=l['gst_rate'], taxable=l['taxable'], tax_amount=l['tax_amount'],
@@ -8925,10 +9140,14 @@ class PurchaseOrderResource(Resource):
             obj.tds_section = str(data.get('tds_section') or '').strip()
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data, obj)
         obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
+        _validate_exclusive_direct_tax_selection(data, obj.tds_mode, tcs_mode)
         if not tcs_section_is_applicable(tcs_section, obj.date):
             raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         head = {'adjustment': data.get('adjustment')}
-        lines = parse_lines(data.get('lines', []), tax_event_date=obj.date)
+        lines = parse_lines(
+            data.get('lines', []), org=obj.organization, tax_event_date=obj.date,
+            account_types=('expense', 'asset'), allow_item_details=True,
+        )
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
@@ -8947,6 +9166,8 @@ class PurchaseOrderResource(Resource):
         for l in comp:
             PurchaseOrderLine.objects.create(
                 order=obj, item=l['item'], description=l['description'],
+                row_type=l.get('row_type', 'item'), account=l.get('account'),
+                reporting_tags=l.get('reporting_tags', {}),
                 hsn_sac=l['hsn_sac'], quantity=l['quantity'], rate=l['rate'],
                 discount_percent=l['discount_percent'], discount_amount=l.get('discount_amount', Z), gst_rate=l['gst_rate'],
                 taxable=l['taxable'], tax_amount=l['tax_amount'],
@@ -11291,47 +11512,14 @@ class RecurringInvoiceResource(Resource):
         raw_lines = data.get('lines', [])
         lines_data_clean = []
         if raw_lines and isinstance(raw_lines, list):
-            for rl in raw_lines:
-                if isinstance(rl, dict) and (rl.get('description') or rl.get('item') or rl.get('rate')):
-                    d_type = rl.get('discount_type')
-                    d_amt = float(rl.get('discount_amount') or 0)
-                    d_pct = float(rl.get('discount_percent') or 0)
-                    raw_d = float(rl.get('discount') or 0)
-                    if d_type in ('amount', 'rupee', '₹') or (d_amt > 0 and d_pct == 0):
-                        d_type = 'amount'
-                        if d_amt == 0 and raw_d > 0:
-                            d_amt = raw_d
-                        d_pct = 0.0
-                    else:
-                        d_type = 'percentage'
-                        if d_pct == 0 and raw_d > 0 and d_amt == 0:
-                            d_pct = raw_d
-                        d_amt = 0.0
-                    lines_data_clean.append({
-                        'item': rl.get('item') or rl.get('item_id') or None,
-                        'description': str(rl.get('description') or '').strip() or 'Line item',
-                        'hsn_sac': str(rl.get('hsn_sac') or '').strip(),
-                        'quantity': float(rl.get('quantity') or 1),
-                        'rate': float(rl.get('rate') or 0),
-                        'discount_type': d_type,
-                        'discount_percent': d_pct,
-                        'discount_amount': d_amt,
-                        'discount': d_amt if d_type == 'amount' else d_pct,
-                        'gst_rate': float(rl.get('gst_rate') or 0),
-                        'tds_applicable': bool(rl.get('tds_applicable', True)),
-                        'tds_rate': float(rl.get('tds_rate') or 0),
-                        'tds_section': str(rl.get('tds_section') or '')[:50],
-                        'tcs_applicable': bool(rl.get('tcs_applicable', True)),
-                        'tcs_rate': float(rl.get('tcs_rate') or 0),
-                        'tcs_section': str(rl.get('tcs_section') or '')[:50],
-                        'line_total': float(rl.get('line_total') or 0)
-                    })
+            lines_data_clean = clean_recurring_invoice_lines(raw_lines, user_org, sdate)
             if lines_data_clean:
                 computed_tot = sum((
                     max(Decimal('0.00'), (Decimal(str(l['quantity'])) * Decimal(str(l['rate']))) - Decimal(str(l['discount_amount'])))
                     if l['discount_type'] == 'amount' else
                     (Decimal(str(l['quantity'])) * Decimal(str(l['rate'])) * (100 - Decimal(str(l['discount_percent']))) / 100)
                     for l in lines_data_clean
+                    if l.get('row_type') != 'header'
                 ), Decimal('0.00'))
                 if tot <= Decimal('0.00'):
                     tot = computed_tot
@@ -11345,6 +11533,7 @@ class RecurringInvoiceResource(Resource):
         tds_tax_rate = _parse_tds_tax_rate(data.get('tds_tax_rate') or 0)
         tds_section = str(data.get('tds_section') or '').strip()[:50]
         tcs_mode, tcs_rate, tcs_section = _document_tcs_settings(data)
+        _validate_exclusive_direct_tax_selection(data, tds_mode, tcs_mode)
         meta_dict = {
             'lines': lines_data_clean,
             'tds_mode': tds_mode,
@@ -11531,36 +11720,9 @@ class RecurringInvoiceResource(Resource):
         if 'max_occurrences' in data:
             meta['max_occurrences'] = int(data.get('max_occurrences')) if data.get('max_occurrences') else None
         if 'lines' in data and isinstance(data['lines'], list):
-            clean_lines = []
-            for rl in data['lines']:
-                if isinstance(rl, dict):
-                    d_type = rl.get('discount_type')
-                    d_amt = float(rl.get('discount_amount') or 0)
-                    d_pct = float(rl.get('discount_percent') or 0)
-                    raw_d = float(rl.get('discount') or 0)
-                    if d_type in ('amount', 'rupee', '₹') or (d_amt > 0 and d_pct == 0):
-                        d_type = 'amount'
-                        if d_amt == 0 and raw_d > 0:
-                            d_amt = raw_d
-                        d_pct = 0.0
-                    else:
-                        d_type = 'percentage'
-                        if d_pct == 0 and raw_d > 0 and d_amt == 0:
-                            d_pct = raw_d
-                        d_amt = 0.0
-                    rl_copy = dict(rl)
-                    rl_copy['discount_type'] = d_type
-                    rl_copy['discount_percent'] = d_pct
-                    rl_copy['discount_amount'] = d_amt
-                    rl_copy['discount'] = d_amt if d_type == 'amount' else d_pct
-                    rl_copy['tds_applicable'] = bool(rl.get('tds_applicable', True))
-                    rl_copy['tds_rate'] = float(rl.get('tds_rate') or 0)
-                    rl_copy['tds_section'] = str(rl.get('tds_section') or '')[:50]
-                    rl_copy['tcs_applicable'] = bool(rl.get('tcs_applicable', True))
-                    rl_copy['tcs_rate'] = float(rl.get('tcs_rate') or 0)
-                    rl_copy['tcs_section'] = str(rl.get('tcs_section') or '')[:50]
-                    clean_lines.append(rl_copy)
-            meta['lines'] = clean_lines
+            meta['lines'] = clean_recurring_invoice_lines(
+                data['lines'], user_org, obj.start_date
+            ) if data['lines'] else []
         if series_was_provided:
             if selected_series:
                 meta['transaction_series'] = selected_series.name
@@ -11584,6 +11746,10 @@ class RecurringInvoiceResource(Resource):
             meta['tcs_mode'] = tcs_mode
             meta['tcs_rate'] = str(tcs_rate if tcs_mode == 'transaction' else Decimal('0.00'))
             meta['tcs_section'] = tcs_section if tcs_mode == 'transaction' else ''
+        if 'direct_tax_type' in data:
+            _validate_exclusive_direct_tax_selection(
+                data, meta.get('tds_mode', 'none'), meta.get('tcs_mode', 'none')
+            )
 
         obj.lines_data = meta
         obj.save()
@@ -21268,6 +21434,33 @@ def settings_transaction_series_view(request, series_id=None):
             raise ApiError(404, 'Transaction series not found.')
 
         data = normalize_branch_payload(body(request))
+        preview_context = data.get('preview_context') or {}
+        if not isinstance(preview_context, dict):
+            raise ApiError(400, 'Number preview context must be an object.')
+        from django.utils.dateparse import parse_date
+        raw_preview_date = str(preview_context.get('date') or '').strip()
+        preview_date = parse_date(raw_preview_date) if raw_preview_date else timezone.localdate()
+        if raw_preview_date and not preview_date:
+            raise ApiError(400, 'Number preview date must use YYYY-MM-DD format.')
+        preview_branch = str(preview_context.get('branch') or grp.branch).strip()
+        preview_location = str(preview_context.get('location') or grp.location).strip()
+        raw_preview_branch_id = preview_context.get('business_location_id')
+        try:
+            preview_business_location_id = int(raw_preview_branch_id) if raw_preview_branch_id else grp.business_location_id
+        except (TypeError, ValueError):
+            raise ApiError(400, 'Branch ID must be a whole number.')
+        if preview_business_location_id and raw_preview_branch_id:
+            preview_business_location = Branch.objects.filter(
+                organization=org,
+                pk=preview_business_location_id,
+                active=True,
+                location_type=Branch.LOCATION_TYPE_BUSINESS,
+            ).first()
+            if not preview_business_location:
+                raise ApiError(400, 'Choose an active branch belonging to this organization.')
+            preview_branch = preview_business_location.name
+            preview_location = preview_business_location.name
+            preview_business_location_id = preview_business_location.pk
         with transaction.atomic():
             Organization.objects.select_for_update().get(pk=org.pk)
             grp = TransactionSeries.objects.select_for_update().get(pk=grp.pk, organization=org)
@@ -21336,6 +21529,7 @@ def settings_transaction_series_view(request, series_id=None):
             if not isinstance(items_input, list):
                 raise ApiError(400, 'Transaction series items must be a list.')
             updated_types = set()
+            saved_items = []
             for item_data in items_input:
                 if not isinstance(item_data, dict):
                     raise ApiError(400, 'Each transaction series item must be an object.')
@@ -21393,23 +21587,27 @@ def settings_transaction_series_view(request, series_id=None):
                     s_item.b2c_prefix = _transaction_series_customer_prefix(
                         item_data, 'b2c_prefix', s_item.b2c_prefix
                     )
+                counter_customer_type = str(
+                    item_data.get('customer_type')
+                    or preview_context.get('customer_type')
+                    or ''
+                ).strip().lower()
+                if counter_customer_type not in ('', 'b2b', 'b2c'):
+                    raise ApiError(400, 'Preview customer type must be B2B, B2C, or blank.')
                 if 'next_number' in item_data:
                     raw_next = str(item_data['next_number']).strip()
                     if not raw_next.isdigit() or int(raw_next) < 1:
                         raise ApiError(400, 'Next number must be a positive whole number.')
                     requested_next = int(raw_next)
-                    counter_customer_type = str(item_data.get('customer_type') or '').strip().lower()
-                    if counter_customer_type not in ('', 'b2b', 'b2c'):
-                        raise ApiError(400, 'Preview customer type must be B2B, B2C, or blank.')
                     counter = services._series_counter_for_date(
-                        s_item, org, module_or_pfx=doc_type, branch=grp.branch,
+                        s_item, org, date=preview_date, module_or_pfx=doc_type,
+                        branch=preview_branch,
                         customer_type=counter_customer_type,
-                        business_location_id=grp.business_location_id,
+                        business_location_id=preview_business_location_id,
                     )
                     counter = type(counter).objects.select_for_update().get(pk=counter.pk)
                     counter.next_number = requested_next
                     counter.save(update_fields=['next_number', 'updated_at'])
-                    type(counter).objects.filter(series=s_item).update(next_number=requested_next)
                     s_item.next_number = requested_next
                     if 'padding' not in item_data and len(raw_next) > 1:
                         s_item.padding = len(raw_next)
@@ -21427,9 +21625,56 @@ def settings_transaction_series_view(request, series_id=None):
                 s_item.active = grp.is_active
                 s_item.is_default = grp.is_default
                 s_item.save()
+                preview = services.preview_document_number(
+                    doc_type,
+                    org=org,
+                    date=preview_date,
+                    customer_type=counter_customer_type,
+                    branch=preview_branch,
+                    location=preview_location,
+                    business_location_id=preview_business_location_id,
+                    series_obj=s_item,
+                    allow_inactive=True,
+                    ensure_defaults=False,
+                )
+                saved_items.append({
+                    'document_type': doc_type,
+                    'module': next(
+                        item['pfx'] for item in services.SUPPORTED_TRANSACTION_TYPES
+                        if item['key'] == doc_type
+                    ),
+                    'label': next(
+                        item['label'] for item in services.SUPPORTED_TRANSACTION_TYPES
+                        if item['key'] == doc_type
+                    ),
+                    'prefix': s_item.prefix,
+                    'b2b_prefix': s_item.b2b_prefix,
+                    'b2c_prefix': s_item.b2c_prefix,
+                    'format_pattern': s_item.format_pattern or '',
+                    'separator': s_item.separator or '/',
+                    'next_number': preview.get('next_sequence', s_item.next_number),
+                    'padding': s_item.padding,
+                    'formatted': preview.get('formatted', ''),
+                    'sample_preview': preview.get('formatted', ''),
+                    'preview_formatted': preview.get('formatted', ''),
+                    'auto_generate': preview.get('auto_generate', True),
+                    'financial_year': preview.get('financial_year', ''),
+                    'branch': preview_branch,
+                    'location': preview_location,
+                    'org_code': org.get_code(),
+                })
 
             services.log_audit(request.user, 'update', 'TransactionSeries', grp.pk, f"Updated transaction series {grp.name}", org=org)
-            return j({'status': 'ok', 'id': grp.pk, 'message': f'Series "{grp.name}" updated successfully.'})
+            return j({
+                'status': 'ok',
+                'id': grp.pk,
+                'message': f'Series "{grp.name}" updated successfully.',
+                'items': saved_items,
+                'series_item': saved_items[0] if len(saved_items) == 1 else None,
+                'preview_formatted': (
+                    saved_items[0]['preview_formatted'] if len(saved_items) == 1 else ''
+                ),
+            })
 
     if request.method == 'DELETE':
         if not series_id:
@@ -21958,6 +22203,10 @@ def settings_taxes_view(request):
     """View and update tax settings, tax groups, and direct tax (TDS/TCS) configurations."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
     org = get_user_org(request.user) or Organization.get()
+    if not org:
+        raise ApiError(400, 'An organization must be selected for tax settings.')
+    rule_set = ensure_pending_rule_set(org)
+    rules = [serialize_rule(rule) for rule in rule_set.rules.all()]
 
     standard_taxes = [
         {'name': 'GST0', 'type': 'Tax Group', 'rate': 0, 'active': True},
@@ -21975,40 +22224,46 @@ def settings_taxes_view(request):
     ]
 
     tds_sections = [
-        {'section': '194C', 'name': 'Payment to Contractors', 'rate': '1% / 2%', 'rates': [1, 2], 'threshold': '₹30,000 / ₹1,00,000'},
-        {'section': '194J', 'name': 'Fees for Professional / Technical Services', 'rate': '2% / 10%', 'rates': [2, 10], 'threshold': '₹30,000'},
-        {'section': '194I', 'name': 'Rent on Land, Building, or Furniture', 'rate': '10%', 'rates': [10], 'threshold': '₹2,40,000'},
-        {'section': '194H', 'name': 'Commission or Brokerage', 'rate': '5%', 'rates': [5], 'threshold': '₹15,000'},
-        {'section': '194Q', 'name': 'Purchase of Goods', 'rate': '0.1%', 'rates': [0.1], 'threshold': '₹50,00,000'},
-        {'section': '194A', 'name': 'Interest other than Interest on Securities', 'rate': '10%', 'rates': [10], 'threshold': '₹40,000'},
+        {**rule, 'verification_status': rule['verification_status']}
+        for rule in rules
+        if rule['tax_type'] == 'tds' and rule['verification_status'] == 'pending'
     ]
-    for section in tds_sections:
-        section['verification_status'] = 'pending'
-
     tcs_sections = [
-        {'section': '206C(1)', 'name': 'TCS on Alcoholic Liquor / Timber / Minerals', 'rate': '1% - 5%', 'threshold': 'Nil'},
-        {'section': '206C(1G)', 'name': 'TCS on Foreign Remittance under LRS / Overseas Tour', 'rate': '5% / 20%', 'threshold': '₹7,00,000'},
+        {**rule, 'verification_status': rule['verification_status']}
+        for rule in rules
+        if (
+            rule['tax_type'] == 'tcs'
+            and rule['verification_status'] == 'pending'
+            and rule['conditions'].get('review_category') != 'historical_candidate'
+        )
     ]
-    for section in tcs_sections:
-        section['verification_status'] = 'pending'
-    legacy_tcs_sections = [{
-        'section': '206C(1H)',
-        'name': 'TCS on sale of goods (legacy; not applicable from 1 April 2025)',
-        'effective_to': '2025-03-31',
-        'verification_status': 'verified_obsolete',
-        'source_reference': 'https://wm.incometaxindia.gov.in/w/tcs-rates',
-    }]
+    legacy_tcs_sections = [
+        {
+            **rule,
+            'verification_status': 'pending',
+            'review_only': True,
+            'source_reference': (
+                rule['source_references'][0].get('title', '')
+                if rule['source_references'] and isinstance(rule['source_references'][0], dict)
+                else ''
+            ),
+        }
+        for rule in rules
+        if (
+            rule['tax_type'] == 'tcs'
+            and rule['conditions'].get('review_category') == 'historical_candidate'
+        )
+    ]
     direct_tax_rule_status = {
         'automatic_posting_enabled': False,
         'verification_status': 'pending',
+        'rule_set_version': rule_set.version,
+        'rule_set_status': rule_set.status,
         'message': (
-            'TDS/TCS amounts are estimates. Automatic statutory posting is disabled until '
-            'effective-date, threshold, PAN, eligibility, and taxable-base rules are verified.'
+            'TDS/TCS values are estimates imported from legacy application data, not verified '
+            'statutory rules. Automatic posting remains disabled pending primary-source research '
+            'and CA approval.'
         ),
-        'income_tax_act_versions': [
-            {'act': 'Income-tax Act, 1961', 'event_date_before': '2026-04-01'},
-            {'act': 'Income-tax Act, 2025', 'event_date_from': '2026-04-01'},
-        ],
     }
 
     tax_exemptions = (org.tax_settings or {}).get('tax_exemptions', [
@@ -22088,10 +22343,32 @@ def settings_taxes_view(request):
         'status': 'ok',
         'taxes': list(standard_taxes) + list(ts.get('custom_taxes', [])),
         'tax_exemptions': ts.get('tax_exemptions', tax_exemptions),
+        'tds_sections': tds_sections,
+        'tcs_sections': tcs_sections,
         'legacy_tcs_sections': legacy_tcs_sections,
         'direct_tax_rule_status': direct_tax_rule_status,
         'tax_settings': org.tax_settings,
         'direct_tax_settings': org.direct_tax_settings
+    })
+
+
+@api_view
+def settings_direct_tax_rules_view(request):
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    if request.method != 'GET':
+        raise ApiError(405, 'Direct-tax rule versions are read-only until CA review is available.')
+    org = get_user_org(request.user) or Organization.get()
+    if not org:
+        raise ApiError(400, 'An organization must be selected for tax settings.')
+    ensure_pending_rule_set(org)
+    rule_sets = (
+        DirectTaxRuleSet.objects.filter(organization=org)
+        .prefetch_related('rules')
+        .order_by('-version')
+    )
+    return j({
+        'rule_sets': [serialize_rule_set(rule_set) for rule_set in rule_sets],
+        'automatic_posting_enabled': False,
     })
 
 

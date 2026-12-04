@@ -1162,6 +1162,7 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
             for key in selected_columns
         ]
         rows = [headings]
+        section_rows = []
         currency = (getattr(organization, 'base_currency', '') or 'INR').upper()
         for line in line_data:
             def line_value(key):
@@ -1170,6 +1171,21 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                 if key == 'unit':
                     return getattr(getattr(line, 'item', None), 'unit', '')
                 return getattr(line, key, '')
+
+            if line_value('row_type') == 'header':
+                section_style = ParagraphStyle(
+                    'PdfTemplateSectionHeading',
+                    parent=body_styles[selected_columns[0]],
+                    alignment=TA_LEFT,
+                    fontName=bold_font,
+                    textColor=colors.HexColor(config['table_header_text_color']),
+                )
+                rows.append([
+                    Paragraph(_plain(line_value('description')), section_style),
+                    *([''] * (len(selected_columns) - 1)),
+                ])
+                section_rows.append(len(rows) - 1)
+                continue
 
             values = {
                 'description': line_value('description'),
@@ -1201,6 +1217,12 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
             ('TOPPADDING', (0, 0), (-1, -1), config['table_padding']),
             ('BOTTOMPADDING', (0, 0), (-1, -1), config['table_padding']),
         ]))
+        for row_index in section_rows:
+            table.setStyle(TableStyle([
+                ('SPAN', (0, row_index), (-1, row_index)),
+                ('BACKGROUND', (0, row_index), (-1, row_index), colors.HexColor(config['table_header_background'])),
+                ('TEXTCOLOR', (0, row_index), (-1, row_index), colors.HexColor(config['table_header_text_color'])),
+            ]))
         top = element['y'] * page_height
         available = max(30 * mm, page_height - top - config['margins']['bottom'] * mm)
         parts = table.split(width, available)
@@ -1869,6 +1891,7 @@ def render_document_pdf(doc, kind, organization, template):
             for key in selected_columns
         ]
         table_rows = [headings]
+        section_rows = []
         for line in line_data:
             def line_value(key):
                 if isinstance(line, dict):
@@ -1876,6 +1899,21 @@ def render_document_pdf(doc, kind, organization, template):
                 if key == 'unit':
                     return getattr(getattr(line, 'item', None), 'unit', '')
                 return getattr(line, key, '')
+
+            if line_value('row_type') == 'header':
+                section_style = ParagraphStyle(
+                    'PdfDocumentSectionHeading',
+                    parent=body_style,
+                    alignment=TA_LEFT,
+                    fontName=bold_font,
+                    textColor=table_header_text_color,
+                )
+                table_rows.append([
+                    paragraph(line_value('description'), section_style),
+                    *([''] * (len(selected_columns) - 1)),
+                ])
+                section_rows.append(len(table_rows) - 1)
+                continue
 
             values = {
                 'item_number': str(len(table_rows)),
@@ -1908,6 +1946,12 @@ def render_document_pdf(doc, kind, organization, template):
             ('TOPPADDING', (0, 0), (-1, -1), config['table_padding']),
             ('BOTTOMPADDING', (0, 0), (-1, -1), config['table_padding']),
         ]))
+        for row_index in section_rows:
+            item_table.setStyle(TableStyle([
+                ('SPAN', (0, row_index), (-1, row_index)),
+                ('BACKGROUND', (0, row_index), (-1, row_index), table_header_background),
+                ('TEXTCOLOR', (0, row_index), (-1, row_index), table_header_text_color),
+            ]))
         sections['items'].extend([section_heading('Items'), item_table, Spacer(1, section_spacing)])
 
     if config['visibility']['totals'] and kind == 'payments-received':

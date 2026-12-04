@@ -457,7 +457,23 @@ class Line(models.Model):
         abstract = True
         ordering = ['position', 'id']
 
-class InvoiceLine(Line):
+class DocumentItemLine(Line):
+    row_type = models.CharField(
+        max_length=12,
+        choices=[('item', 'Item'), ('header', 'Section header')],
+        default='item',
+    )
+    account = models.ForeignKey(
+        'Account', null=True, blank=True, on_delete=models.PROTECT, related_name='+'
+    )
+    reporting_tags = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        abstract = True
+        ordering = ['position', 'id']
+
+
+class InvoiceLine(DocumentItemLine):
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='lines')
     source_delivery_challan_line = models.ForeignKey('DeliveryChallanLine', null=True, blank=True, on_delete=models.SET_NULL, related_name='invoice_lines')
 
@@ -1071,7 +1087,7 @@ class SalesOrder(Document):
     billing_address_data = models.JSONField(default=dict, blank=True)
     shipping_address_data = models.JSONField(default=dict, blank=True)
 
-class SalesOrderLine(Line):
+class SalesOrderLine(DocumentItemLine):
     order = models.ForeignKey(SalesOrder, on_delete=models.CASCADE, related_name='lines')
 
 class Quote(Document):
@@ -1093,7 +1109,7 @@ class Quote(Document):
     def __str__(self):
         return self.number
 
-class QuoteLine(Line):
+class QuoteLine(DocumentItemLine):
     quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name='lines')
 
 class RecurringInvoice(models.Model):
@@ -1271,7 +1287,7 @@ class PurchaseOrder(Document):
     billing_address_data = models.JSONField(default=dict, blank=True)
     shipping_address_data = models.JSONField(default=dict, blank=True)
 
-class PurchaseOrderLine(Line):
+class PurchaseOrderLine(DocumentItemLine):
     order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, related_name='lines')
 
 class Expense(models.Model):
@@ -2665,6 +2681,95 @@ class DocumentNumberAllocation(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['organization', 'document_type', 'number'], name='uniq_doc_num_allocation'),
         ]
+
+
+class DirectTaxRuleSet(models.Model):
+    STATUS_PENDING = 'pending_ca_review'
+    STATUS_APPROVED = 'approved'
+    STATUS_REJECTED = 'rejected'
+    STATUS_SUPERSEDED = 'superseded'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, 'Pending CA review'),
+        (STATUS_APPROVED, 'Approved'),
+        (STATUS_REJECTED, 'Rejected'),
+        (STATUS_SUPERSEDED, 'Superseded'),
+    ]
+
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name='direct_tax_rule_sets'
+    )
+    version = models.PositiveIntegerField()
+    title = models.CharField(max_length=160)
+    legal_framework = models.CharField(max_length=160, blank=True, default='')
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    source_references = models.JSONField(default=list, blank=True)
+    review_notes = models.TextField(blank=True, default='')
+    automatic_posting_enabled = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='created_direct_tax_rule_sets',
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='approved_direct_tax_rule_sets',
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-version']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'version'],
+                name='uniq_org_direct_tax_rule_set_version',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.organization} — direct tax rules v{self.version} ({self.status})'
+
+
+class DirectTaxRule(models.Model):
+    TAX_TYPES = [('tds', 'TDS'), ('tcs', 'TCS')]
+    VERIFICATION_STATUSES = [
+        ('pending', 'Pending verification'),
+        ('verified', 'Verified'),
+        ('obsolete', 'Obsolete'),
+    ]
+
+    rule_set = models.ForeignKey(
+        DirectTaxRuleSet, on_delete=models.CASCADE, related_name='rules'
+    )
+    tax_type = models.CharField(max_length=3, choices=TAX_TYPES)
+    section = models.CharField(max_length=50)
+    name = models.CharField(max_length=180)
+    rate_label = models.CharField(max_length=100, blank=True, default='')
+    rates = models.JSONField(default=list, blank=True)
+    thresholds = models.JSONField(default=list, blank=True)
+    conditions = models.JSONField(default=dict, blank=True)
+    taxable_base = models.JSONField(default=dict, blank=True)
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
+    verification_status = models.CharField(
+        max_length=16, choices=VERIFICATION_STATUSES, default='pending'
+    )
+    source_references = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['tax_type', 'section']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['rule_set', 'tax_type', 'section'],
+                name='uniq_direct_tax_rule_section_per_version',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.tax_type.upper()} {self.section} ({self.rule_set})'
 
 
 class IdempotencyRecord(models.Model):

@@ -3040,6 +3040,7 @@ async function renderDirectTaxesPage(container) {
     const tdsSections = data.tds_sections || [];
     const tcsSections = data.tcs_sections || [];
     const directTaxes = data.direct_tax_settings || {};
+    const directTaxRuleStatus = data.direct_tax_rule_status || {};
 
     const groups = [
       { group: 'TDS', items: [
@@ -3069,8 +3070,8 @@ async function renderDirectTaxesPage(container) {
           Attention Required
         </div>
         <div style="font-size:12px; line-height:1.5; color:#9a3412;">
-          The Income Tax Act, 2025 is now in effect from April 1, 2026, with changes to TDS and TCS sections and rates. Update them to stay compliant.
-          <br><a href="javascript:void(0)" style="color:#2563eb; font-weight:600;">View Details →</a>
+          ${esc(directTaxRuleStatus.message || 'Direct-tax rules require primary-source verification and CA approval. Automatic statutory posting is disabled.')}
+          <br><strong>Rule set v${esc(directTaxRuleStatus.rule_set_version || '1')} · Pending CA review</strong>
         </div>
       </div>
     `;
@@ -3125,7 +3126,7 @@ async function renderDirectTaxesPage(container) {
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:20px;">
           <div>
             <h2 style="font-size:18px; font-weight:700; margin:0;">Income TDS Rates</h2>
-            <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Standard TDS rate chart and threshold limits under Income Tax Act, 2025.</p>
+            <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Legacy estimate candidates only; source rates and thresholds require CA verification before use as statutory rules.</p>
           </div>
         </div>
 
@@ -3135,8 +3136,8 @@ async function renderDirectTaxesPage(container) {
               <tr>
                 <th style="width:110px;">SECTION</th>
                 <th>NATURE OF PAYMENT</th>
-                <th>RATE (%)</th>
-                <th>THRESHOLD LIMIT</th>
+                <th>ESTIMATE RATE (%)</th>
+                <th>ESTIMATE THRESHOLD</th>
               </tr>
             </thead>
             <tbody>
@@ -3157,7 +3158,7 @@ async function renderDirectTaxesPage(container) {
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:20px;">
           <div>
             <h2 style="font-size:18px; font-weight:700; margin:0;">Income TCS Rates</h2>
-            <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Tax Collected at Source rate chart for sellers under Section 206C.</p>
+            <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Legacy estimate candidates only; source rates and thresholds require CA verification before use as statutory rules.</p>
           </div>
         </div>
 
@@ -3167,8 +3168,8 @@ async function renderDirectTaxesPage(container) {
               <tr>
                 <th style="width:110px;">SECTION</th>
                 <th>NATURE OF GOODS / COLLECTION</th>
-                <th>RATE (%)</th>
-                <th>THRESHOLD LIMIT</th>
+                <th>ESTIMATE RATE (%)</th>
+                <th>ESTIMATE THRESHOLD</th>
               </tr>
             </thead>
             <tbody>
@@ -3477,6 +3478,7 @@ function openEditSeriesItemModal(container, currentSeries, item, options = {}) {
   const currentB2bPrefix = item.b2b_prefix ?? 'D';
   const currentB2cPrefix = item.b2c_prefix ?? 'C';
   const currentSeparator = item.separator || '/';
+  const initialCustomerType = String(options.previewContext?.customer_type || 'b2b').toLowerCase();
   const isCustomSep = !['/', '-', '_'].includes(currentSeparator) && currentSeparator !== '';
 
   modal.innerHTML = `
@@ -3566,8 +3568,8 @@ function openEditSeriesItemModal(container, currentSeries, item, options = {}) {
             <label style="display:flex;align-items:center;gap:8px;font-size:11px;color:#166534;margin-bottom:6px;">
               Preview customer type
               <select id="seriesPreviewCustomerType" class="form-control" style="width:auto;padding:3px 8px;font-size:11px;">
-                <option value="b2b">B2B</option>
-                <option value="b2c">B2C</option>
+                <option value="b2b" ${initialCustomerType === 'b2b' ? 'selected' : ''}>B2B</option>
+                <option value="b2c" ${initialCustomerType === 'b2c' ? 'selected' : ''}>B2C</option>
               </select>
             </label>
           ` : ''}
@@ -3868,9 +3870,10 @@ function openEditSeriesItemModal(container, currentSeries, item, options = {}) {
     saveItemBtn.disabled = true;
     saveItemBtn.textContent = 'Saving...';
     try {
-      await api(`/settings/transaction-series/${currentSeries.id}/`, {
+      const saveResponse = await api(`/settings/transaction-series/${currentSeries.id}/`, {
         method: 'PUT',
         body: JSON.stringify({
+          preview_context: options.previewContext || {},
           items: [{
             document_type: item.document_type,
             prefix: prefix,
@@ -3884,8 +3887,8 @@ function openEditSeriesItemModal(container, currentSeries, item, options = {}) {
           }]
         })
       });
-      const saved = await api(`/settings/transaction-series/${currentSeries.id}/`);
-      const savedItem = saved.items?.find(savedConfig => savedConfig.document_type === item.document_type);
+      const savedItem = saveResponse.series_item
+        || saveResponse.items?.find(savedConfig => savedConfig.document_type === item.document_type);
       if (!savedItem ||
           savedItem.prefix !== prefix ||
           savedItem.b2b_prefix !== b2bPrefix ||
@@ -3913,7 +3916,7 @@ function openEditSeriesItemModal(container, currentSeries, item, options = {}) {
 }
 window.openEditSeriesItemModal = openEditSeriesItemModal;
 
-async function openTransactionSeriesModalForDoc({ docType, seriesId, seriesName, branchId, onSave } = {}) {
+async function openTransactionSeriesModalForDoc({ docType, seriesId, seriesName, branchId, previewContext, onSave } = {}) {
   try {
     const listRes = await api('/settings/transaction-series/');
     const allSeries = listRes.series || [];
@@ -3941,6 +3944,7 @@ async function openTransactionSeriesModalForDoc({ docType, seriesId, seriesName,
     openEditSeriesItemModal(null, currentSeries, item, {
       seriesName: currentSeries.name,
       branchId: branchId,
+      previewContext: previewContext || {},
       onSave: (savedItem) => {
         if (typeof onSave === 'function') onSave(savedItem);
       }

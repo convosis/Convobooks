@@ -4,9 +4,9 @@ from django.test import TestCase, Client
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from books.models import (
-    Organization, Customer, Vendor, Item, Invoice, Bill,
+    Account, Branch, Organization, Customer, Vendor, Item, Invoice, Bill,
     Quote, SalesOrder, PurchaseOrder, CreditNote, VendorCredit,
-    RecurringInvoice, DeliveryChallan, UserProfile
+    RecurringInvoice, DeliveryChallan, Project, UserProfile
 )
 from books import calc, services
 from books.api import parse_lines
@@ -42,6 +42,135 @@ class ItemTableDiscountTestCase(TestCase):
             name='Mouse', sku='SKU-MOUSE-02', selling_price=Decimal('1000.00'), purchase_price=Decimal('700.00'),
             gst_rate=Decimal('18.00'), organization=self.org
         )
+
+    def create_document_line_rows(self, account, location, project):
+        return [
+            {'row_type': 'header', 'description': 'Services'},
+            {
+                'item': self.item1.pk,
+                'description': 'Consulting',
+                'hsn_sac': '998314',
+                'quantity': 1,
+                'rate': 100,
+                'gst_rate': 18,
+                'account_id': account.pk,
+                'reporting_tags': {'Location': location.pk, 'Project': project.pk},
+            },
+        ]
+
+    def create_item_detail_masters(self):
+        location = Branch.objects.create(
+            organization=self.org, name='HQ', location_type=Branch.LOCATION_TYPE_BUSINESS
+        )
+        project = Project.objects.create(
+            organization=self.org, customer=self.customer, name='Implementation'
+        )
+        return location, project
+
+    def test_invoice_quote_sales_order_and_purchase_order_preserve_item_details(self):
+        income_account = Account.objects.create(
+            organization=self.org, code='4011', name='Consulting Income', account_type='income'
+        )
+        expense_account = Account.objects.create(
+            organization=self.org, code='5011', name='Consulting Expense', account_type='expense'
+        )
+        location, project = self.create_item_detail_masters()
+        line_rows = self.create_document_line_rows(income_account, location, project)
+
+        invoice_response = self.client.post('/api/invoices/', data=json.dumps({
+            'customer': self.customer.pk,
+            'date': timezone.localdate().isoformat(),
+            'due_date': timezone.localdate().isoformat(),
+            'place_of_supply': 'Kerala',
+            'lines': line_rows,
+        }), content_type='application/json')
+        self.assertIn(invoice_response.status_code, (200, 201), invoice_response.content)
+        invoice = Invoice.objects.get(pk=invoice_response.json()['id'])
+        self.assertEqual(invoice.total, Decimal('118.00'))
+        self.assertEqual(list(invoice.lines.values_list('row_type', flat=True)), ['header', 'item'])
+        invoice_line = invoice.lines.get(row_type='item')
+        self.assertEqual(invoice_line.account, income_account)
+        self.assertEqual(invoice_line.reporting_tags, {'Location': location.pk, 'Project': project.pk})
+        self.assertEqual(invoice_line.hsn_sac, '998314')
+
+        quote_response = self.client.post('/api/quotes/', data=json.dumps({
+            'customer': self.customer.pk,
+            'date': timezone.localdate().isoformat(),
+            'expiry_date': timezone.localdate().isoformat(),
+            'place_of_supply': 'Kerala',
+            'lines': line_rows,
+        }), content_type='application/json')
+        self.assertIn(quote_response.status_code, (200, 201), quote_response.content)
+        quote_id = quote_response.json()['id']
+        so_response = self.client.post(
+            f'/api/quotes/{quote_id}/convert-to-sales-order/',
+            data=json.dumps({}),
+            content_type='application/json',
+        )
+        self.assertEqual(so_response.status_code, 200, so_response.content)
+        sales_order = SalesOrder.objects.get(pk=so_response.json()['sales_order_id'])
+        self.assertEqual(list(sales_order.lines.values_list('row_type', flat=True)), ['header', 'item'])
+        self.assertEqual(sales_order.lines.get(row_type='item').account, income_account)
+        invoice_response = self.client.post(
+            f'/api/sales-orders/{sales_order.pk}/convert-to-invoice/',
+            data=json.dumps({}),
+            content_type='application/json',
+        )
+        self.assertEqual(invoice_response.status_code, 200, invoice_response.content)
+        converted_invoice = Invoice.objects.get(pk=invoice_response.json()['invoice_id'])
+        self.assertEqual(converted_invoice.lines.get(row_type='item').reporting_tags, {
+            'Location': location.pk, 'Project': project.pk
+        })
+
+        po_line_rows = self.create_document_line_rows(expense_account, location, project)
+        po_response = self.client.post('/api/purchase-orders/', data=json.dumps({
+            'vendor': self.vendor.pk,
+            'date': timezone.localdate().isoformat(),
+            'delivery_date': timezone.localdate().isoformat(),
+            'place_of_supply': 'Kerala',
+            'lines': po_line_rows,
+        }), content_type='application/json')
+        self.assertIn(po_response.status_code, (200, 201), po_response.content)
+        purchase_order = PurchaseOrder.objects.get(pk=po_response.json()['id'])
+        self.assertEqual(purchase_order.total, Decimal('118.00'))
+        self.assertEqual(list(purchase_order.lines.values_list('row_type', flat=True)), ['header', 'item'])
+        po_line = purchase_order.lines.get(row_type='item')
+        self.assertEqual(po_line.account, expense_account)
+        self.assertEqual(po_line.reporting_tags, {'Location': location.pk, 'Project': project.pk})
+        self.assertEqual(po_line.hsn_sac, '998314')
+
+    def test_recurring_invoice_preserves_item_details_when_generating_invoice(self):
+        income_account = Account.objects.create(
+            organization=self.org, code='4012', name='Recurring Income', account_type='income'
+        )
+        location, project = self.create_item_detail_masters()
+        response = self.client.post('/api/recurring-invoices/', data=json.dumps({
+            'customer': self.customer.pk,
+            'profile_name': 'Monthly consulting',
+            'frequency': 'monthly',
+            'start_date': timezone.localdate().isoformat(),
+            'next_date': timezone.localdate().isoformat(),
+            'never_ends': True,
+            'lines': self.create_document_line_rows(income_account, location, project),
+        }), content_type='application/json')
+        self.assertEqual(response.status_code, 201, response.content)
+        profile = RecurringInvoice.objects.get(pk=response.json()['id'])
+        self.assertEqual(profile.lines_data['lines'][0]['row_type'], 'header')
+        self.assertEqual(profile.lines_data['lines'][1]['account_id'], income_account.pk)
+
+        generated = self.client.post(
+            f'/api/recurring-invoices/{profile.pk}/generate-invoice/',
+            data=json.dumps({}),
+            content_type='application/json',
+        )
+        self.assertEqual(generated.status_code, 200, generated.content)
+        invoice = Invoice.objects.get(pk=generated.json()['invoice_id'])
+        self.assertEqual(invoice.total, Decimal('118.00'))
+        self.assertEqual(list(invoice.lines.values_list('row_type', flat=True)), ['header', 'item'])
+        line = invoice.lines.get(row_type='item')
+        self.assertEqual(line.account, income_account)
+        self.assertEqual(line.reporting_tags, {'Location': location.pk, 'Project': project.pk})
+        self.assertEqual(line.hsn_sac, '998314')
 
     def test_parse_lines_percentage_discount(self):
         lines_input = [{

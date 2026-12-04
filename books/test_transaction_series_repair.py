@@ -1,10 +1,12 @@
+import datetime
 import json
 from django.test import TestCase, Client
 from django.contrib.auth.models import User
 from django.utils import timezone
 from books.models import (
     Organization, UserProfile, TransactionSeries, DocumentNumberSeries,
-    DocumentNumberSeriesCounter, DocumentNumberPreference, Customer, Vendor,
+    DocumentNumberSeriesCounter, DocumentNumberPreference, DocumentNumberAllocation,
+    BusinessLocation, Customer, Vendor,
     Invoice, Quote, SalesOrder, Bill, PurchaseOrder, Expense, PaymentReceived,
     PaymentMade, DeliveryChallan
 )
@@ -100,6 +102,79 @@ class TransactionSeriesRepairTests(TestCase):
         # Verify counter is also updated
         counter = services._series_counter_for_date(s_item, self.org, module_or_pfx='invoices')
         self.assertEqual(counter.next_number, 20)
+
+    def test_put_returns_authoritative_preview_without_rewriting_other_scopes(self):
+        s_item = DocumentNumberSeries.objects.get(
+            organization=self.org,
+            series_group=self.default_grp,
+            document_type='invoices',
+        )
+        s_item.prefix = 'REC/'
+        s_item.format_pattern = 'REC/{FY}/{SEQUENCE}'
+        s_item.padding = 6
+        s_item.reset_annually = True
+        s_item.save()
+
+        north = BusinessLocation.objects.create(organization=self.org, name='North Series Office')
+        south = BusinessLocation.objects.create(organization=self.org, name='South Series Office')
+        current_date = datetime.date(2026, 10, 15)
+        previous_date = datetime.date(2025, 10, 15)
+        north_current = services._series_counter_for_date(
+            s_item, self.org, date=current_date, module_or_pfx='invoices',
+            branch=north.name, customer_type='b2b', business_location_id=north.pk,
+        )
+        north_previous = services._series_counter_for_date(
+            s_item, self.org, date=previous_date, module_or_pfx='invoices',
+            branch=north.name, customer_type='b2b', business_location_id=north.pk,
+        )
+        south_current = services._series_counter_for_date(
+            s_item, self.org, date=current_date, module_or_pfx='invoices',
+            branch=south.name, customer_type='b2b', business_location_id=south.pk,
+        )
+        north_current.next_number = 57
+        north_current.save()
+        north_previous.next_number = 77
+        north_previous.save()
+        south_current.next_number = 88
+        south_current.save()
+
+        response = self.client.put(
+            f'/api/settings/transaction-series/{self.default_grp.pk}/',
+            data=json.dumps({
+                'preview_context': {
+                    'date': current_date.isoformat(),
+                    'customer_type': 'b2b',
+                    'business_location_id': north.pk,
+                },
+                'items': [{
+                    'document_type': 'invoices',
+                    'prefix': 'REC/',
+                    'format_pattern': 'REC/{FY}/{SEQUENCE}',
+                    'separator': '/',
+                    'customer_type': 'b2b',
+                    'next_number': 300,
+                    'padding': 6,
+                }],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        payload = response.json()
+        expected = (
+            f"REC/{services.get_financial_year(current_date, org=self.org)}/000300"
+        )
+        self.assertEqual(payload['preview_formatted'], expected)
+        self.assertEqual(payload['series_item']['preview_formatted'], expected)
+
+        north_current.refresh_from_db()
+        north_previous.refresh_from_db()
+        south_current.refresh_from_db()
+        self.assertEqual(north_current.next_number, 300)
+        self.assertEqual(north_previous.next_number, 77)
+        self.assertEqual(south_current.next_number, 88)
+        self.assertFalse(DocumentNumberAllocation.objects.filter(
+            organization=self.org, document_type='invoices', number=expected
+        ).exists())
 
     def test_lower_sequence_no_409_conflict(self):
         """Resetting to default or lowering sequence number must NOT trigger 409 conflict."""

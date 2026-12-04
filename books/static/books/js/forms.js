@@ -103,6 +103,16 @@ function bindDocumentNumberPreview(form, options) {
     }
   };
 
+  const setSuggestedNumber = value => {
+    const number = String(value || '').trim();
+    latestRequest++;
+    if (!number) return;
+    numberInput.value = number;
+    numberInput.placeholder = '';
+    lastSuggestedNumber = number;
+    userManuallyEdited = false;
+  };
+
   [options.date, options.customerType, options.location, options.businessLocation]
     .filter(Boolean)
     .forEach(selector => {
@@ -153,9 +163,47 @@ function bindDocumentNumberPreview(form, options) {
   }
 
   void refresh(false);
-  return { refresh };
+  return { refresh, setSuggestedNumber };
 }
 window.bindDocumentNumberPreview = bindDocumentNumberPreview;
+
+function buildNumberSeriesPreviewContext(form, { date, customer, customerType, parties, businessLocation, location } = {}) {
+  const value = selector => selector ? form.querySelector(selector)?.value || '' : '';
+  const branchSelect = businessLocation ? form.querySelector(businessLocation) : null;
+  const branchName = branchSelect?.selectedOptions?.[0]?.textContent
+    ?.replace(/\s*\(Default\)\s*$/, '')
+    .trim() || location || '';
+  const partyId = value(customer);
+  const party = Array.isArray(parties)
+    ? parties.find(item => String(item.id) === String(partyId))
+    : null;
+  const rawCustomerType = value(customerType);
+  const normalizedCustomerType = party
+    ? (party.gstin || ['b2b', 'business', 'registered'].includes(String(party.customer_type || '').toLowerCase()) ? 'b2b' : 'b2c')
+    : String(rawCustomerType || '').toLowerCase();
+
+  return {
+    date: value(date),
+    customer_type: normalizedCustomerType,
+    branch: branchName,
+    location: branchName,
+    business_location_id: branchSelect?.value || ''
+  };
+}
+
+function applySavedDocumentNumberPreview(form, selector, savedItem, preview, refresh) {
+  const numberInput = form.querySelector(selector);
+  if (savedItem && typeof savedItem === 'object' && savedItem.auto_generate === false) return;
+  const formatted = typeof savedItem === 'string'
+    ? savedItem
+    : savedItem?.preview_formatted || savedItem?.formatted || savedItem?.sample_preview || '';
+  if (formatted) {
+    if (preview?.setSuggestedNumber) preview.setSuggestedNumber(formatted);
+    else if (numberInput) numberInput.value = formatted;
+  }
+  const refreshPreview = refresh || preview?.refresh;
+  if (typeof refreshPreview === 'function') void refreshPreview(true);
+}
 
 function defaultBusinessLocationId(locations, existingId = null, isNew = false) {
   const options = Array.isArray(locations) ? locations : [];
@@ -628,24 +676,45 @@ window.taxRateModal = taxRateModal;
 
 const TdsEngine = {
   sections: null,
+  tcsSections: null,
   configurationPromise: null,
+  configurationOrganization: null,
+
+  currentOrganizationKey() {
+    const org = window.APP && window.APP.org;
+    return org
+      ? String(org.organization_id || org.id || org.uuid || org.name || '')
+      : '';
+  },
 
   async loadConfiguration() {
-    if (this.sections) return true;
+    const organizationKey = this.currentOrganizationKey();
+    if (this.sections && this.configurationOrganization === organizationKey) return true;
+    if (this.configurationOrganization !== organizationKey) {
+      this.sections = null;
+      this.tcsSections = null;
+      this.configurationPromise = null;
+    }
     if (!this.configurationPromise) {
       this.configurationPromise = api('settings/taxes/').then(response => {
+        if (this.currentOrganizationKey() !== organizationKey) {
+          throw new Error('Organization changed while loading tax settings. Please try again.');
+        }
         const sections = response && Array.isArray(response.tds_sections) ? response.tds_sections : [];
         if (!sections.length || sections.some(section => !Array.isArray(section.rates))) {
           throw new Error('Configured TDS rates are unavailable.');
         }
         this.sections = sections;
+        this.tcsSections = response && Array.isArray(response.tcs_sections) ? response.tcs_sections : [];
+        this.configurationOrganization = organizationKey;
       });
     }
+    const pendingConfiguration = this.configurationPromise;
     try {
-      await this.configurationPromise;
+      await pendingConfiguration;
       return true;
     } catch (error) {
-      this.configurationPromise = null;
+      if (this.configurationPromise === pendingConfiguration) this.configurationPromise = null;
       toast(`TDS configuration could not be loaded: ${error.message || 'Please try again.'}`, 'err');
       return false;
     }
@@ -662,6 +731,9 @@ const TdsEngine = {
         options.push(`<option value="${esc(sectionRate)}" data-section="${esc(tdsSection.section)}" ${selected ? 'selected' : ''}>${esc(label)}</option>`);
       });
     });
+    if (rate > 0 && !options.some(option => option.includes(`value="${esc(rate)}"`) && option.includes(`data-section="${esc(section)}"`))) {
+      options.push(`<option value="${esc(rate)}" data-section="${esc(section)}" selected>Legacy ${esc(rate)}%${section ? ` · ${esc(section)}` : ''} (pending review)</option>`);
+    }
     return options.join('');
   },
 
@@ -679,7 +751,7 @@ const TdsEngine = {
     return { applicable: enabled, rate: tax.rate, section: tax.section };
   },
 
-  renderTotalsSection(pfx, currentMode, currentRate, currentSection) {
+  renderTotalsSection(pfx, currentMode, currentRate, currentSection, hideAmounts = false) {
     const mode = currentMode === 'line' ? 'line' : (currentMode === 'transaction' || (Number(currentRate) > 0) ? 'transaction' : 'none');
     const rate = Number(currentRate) || 0;
     return `
@@ -703,11 +775,11 @@ const TdsEngine = {
           <select class="in ${pfx}-tds-rate-select" name="tds_tax_rate" style="width:230px;font-size:12px;padding:4px 8px;">
             ${TdsEngine.getRateOptionsHtml(rate, currentSection)}
           </select>
-          <span class="${pfx}-tds-amt" style="font-weight:700;font-size:13px;color:#dc2626;min-width:70px;text-align:right;">- 0.00</span>
+          ${hideAmounts ? '' : `<span class="${pfx}-tds-amt" style="font-weight:700;font-size:13px;color:#dc2626;min-width:70px;text-align:right;">- 0.00</span>`}
         </div>
         <div class="${pfx}-tds-line-box" style="display:${mode === 'line' ? 'flex' : 'none'};align-items:center;justify-content:space-between;padding-top:8px;border-top:1px dashed var(--bd-glass);">
           <span style="font-size:12px;color:var(--tx-muted);font-weight:500;">Total Line-Level TDS:</span>
-          <span class="${pfx}-tds-line-amt" style="font-weight:700;font-size:13px;color:#dc2626;min-width:70px;text-align:right;">- 0.00</span>
+          ${hideAmounts ? '' : `<span class="${pfx}-tds-line-amt" style="font-weight:700;font-size:13px;color:#dc2626;min-width:70px;text-align:right;">- 0.00</span>`}
         </div>
       </div>
     `;
@@ -820,7 +892,7 @@ const TcsEngine = {
     `;
   },
 
-  renderModeControls(prefix, mode, rate, section) {
+  renderModeControls(prefix, mode, rate, section, hideAmounts = false) {
     const selectedMode = ['none', 'line', 'transaction'].includes(mode) ? mode : 'none';
     return `
       <div style="margin-bottom:14px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--bd-glass);border-radius:8px;">
@@ -840,11 +912,11 @@ const TcsEngine = {
           <input class="in ${prefix}-tcs-rate" id="${prefix}-tcs-rate" type="number" min="0" max="100" step="0.01" value="${esc(Number(rate) || 0)}" style="width:90px;font-size:12px;padding:4px 8px;">
           <label style="font-size:11px;color:var(--tx-muted);" for="${prefix}-tcs-section">Section</label>
           <input class="in ${prefix}-tcs-section" id="${prefix}-tcs-section" type="text" maxlength="50" value="${esc(section || '')}" style="width:130px;font-size:12px;padding:4px 8px;">
-          <span class="${prefix}-tcs-amt" style="font-weight:700;font-size:13px;color:#0f766e;min-width:70px;text-align:right;">+ 0.00</span>
+          ${hideAmounts ? '' : `<span class="${prefix}-tcs-amt" style="font-weight:700;font-size:13px;color:#0f766e;min-width:70px;text-align:right;">+ 0.00</span>`}
         </div>
         <div class="${prefix}-tcs-line-box" style="display:${selectedMode === 'line' ? 'flex' : 'none'};align-items:center;justify-content:space-between;padding-top:8px;border-top:1px dashed var(--bd-glass);">
           <span style="font-size:12px;color:var(--tx-muted);font-weight:500;">Total Line-Level TCS:</span>
-          <span class="${prefix}-tcs-line-amt" style="font-weight:700;font-size:13px;color:#0f766e;min-width:70px;text-align:right;">+ 0.00</span>
+          ${hideAmounts ? '' : `<span class="${prefix}-tcs-line-amt" style="font-weight:700;font-size:13px;color:#0f766e;min-width:70px;text-align:right;">+ 0.00</span>`}
         </div>
       </div>
     `;
@@ -908,6 +980,348 @@ const TcsEngine = {
   }
 };
 window.TcsEngine = TcsEngine;
+
+const DirectTaxControls = {
+  currentModes: {},
+
+  initialType(tdsMode, tcsMode) {
+    const hasTds = tdsMode && tdsMode !== 'none';
+    const hasTcs = tcsMode && tcsMode !== 'none';
+    if (hasTds && hasTcs) return 'legacy';
+    if (hasTds) return 'tds';
+    if (hasTcs) return 'tcs';
+    return 'none';
+  },
+
+  initialMode(tdsMode, tcsMode) {
+    if (tdsMode && tdsMode !== 'none') return tdsMode;
+    if (tcsMode && tcsMode !== 'none') return tcsMode;
+    return 'none';
+  },
+
+  renderHeader(prefix, tdsMode, tcsMode) {
+    this.currentModes[prefix] = {
+      tds: tdsMode || 'none',
+      tcs: tcsMode || 'none'
+    };
+    const type = this.initialType(tdsMode, tcsMode);
+    return `
+      <div class="${prefix}-direct-tax-header direct-tax-header" style="display:inline-flex;align-items:center;gap:10px;flex:0 0 auto;white-space:nowrap;">
+        <label for="${prefix}-direct-tax-type" style="font-size:12px;font-weight:600;color:var(--tx-muted);">TDS / TCS</label>
+        <select class="in tax-pricing-select" id="${prefix}-direct-tax-type" data-direct-tax-type aria-label="TDS / TCS" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;">
+          <option value="none" ${type === 'none' ? 'selected' : ''}>None</option>
+          <option value="tds" ${type === 'tds' ? 'selected' : ''}>TDS</option>
+          <option value="tcs" ${type === 'tcs' ? 'selected' : ''}>TCS</option>
+          <option value="legacy" ${type === 'legacy' ? 'selected' : ''}>Review existing TDS + TCS</option>
+        </select>
+      </div>
+    `;
+  },
+
+  renderModes(prefix, tdsMode, tcsMode) {
+    const type = this.initialType(tdsMode, tcsMode);
+    const mode = this.initialMode(tdsMode, tcsMode);
+    return `
+      <div class="${prefix}-direct-tax-modes" role="group" aria-label="Direct tax application level" style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:12px;">
+        ${[['none', 'None'], ['transaction', 'Transaction Level'], ['line', 'Line Item Level']].map(([value, label]) => `
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;">
+            <input type="radio" name="${prefix}_direct_tax_mode" value="${value}" ${mode === value ? 'checked' : ''} ${type === 'none' || type === 'legacy' ? 'disabled' : ''}> ${label}
+          </label>
+        `).join('')}
+      </div>
+      <span style="font-size:10.5px;color:var(--tx-muted);">Estimate only; pending CA review.</span>
+    `;
+  },
+
+  renderTransactionFields(prefix, type, tdsMode, tdsRate, tdsSection, tcsMode, tcsRate, tcsSection) {
+    const visible = type !== 'legacy' && (
+      (type === 'tds' && tdsMode === 'transaction') ||
+      (type === 'tcs' && tcsMode === 'transaction')
+    );
+    const tcsSections = TdsEngine.tcsSections || [];
+    const suggestions = tcsSections.map(section => (
+      `<option value="${esc(section.section)}"></option>`
+    )).join('');
+    return `
+      <div class="${prefix}-direct-tax-transaction" style="display:${visible ? 'flex' : 'none'};align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;padding:12px;border:1px solid var(--bd);border-radius:8px;background:rgba(255,255,255,0.35);">
+        <strong style="font-size:12px;color:var(--tx);">${type === 'tcs' ? 'TCS' : 'TDS'} transaction estimate</strong>
+        <div class="${prefix}-direct-tax-tds-rate" style="display:${type === 'tds' && visible ? 'flex' : 'none'};align-items:center;gap:8px;">
+          <label for="${prefix}-direct-tax-tds-rate" style="font-size:11px;color:var(--tx-muted);">Rate / section</label>
+          <select class="in" id="${prefix}-direct-tax-tds-rate" data-direct-tax-tds-rate style="width:300px;max-width:100%;font-size:12px;padding:4px 8px;">
+            ${TdsEngine.getRateOptionsHtml(tdsRate, tdsSection)}
+          </select>
+        </div>
+        <div class="${prefix}-direct-tax-tcs-rate" style="display:${type === 'tcs' && visible ? 'flex' : 'none'};align-items:center;gap:8px;flex-wrap:wrap;">
+          <label for="${prefix}-direct-tax-tcs-rate" style="font-size:11px;color:var(--tx-muted);">Rate (%)</label>
+          <input class="in" id="${prefix}-direct-tax-tcs-rate" data-direct-tax-tcs-rate type="number" min="0" max="100" step="0.01" value="${esc(Number(tcsRate) || 0)}" style="width:90px;font-size:12px;padding:4px 8px;">
+          <label for="${prefix}-direct-tax-tcs-section" style="font-size:11px;color:var(--tx-muted);">Section</label>
+          <input class="in" id="${prefix}-direct-tax-tcs-section" data-direct-tax-tcs-section type="text" list="${prefix}-direct-tax-tcs-sections" maxlength="50" value="${esc(tcsSection || '')}" style="width:180px;font-size:12px;padding:4px 8px;">
+          <datalist id="${prefix}-direct-tax-tcs-sections">${suggestions}</datalist>
+        </div>
+      </div>
+    `;
+  },
+
+  renderSummary(prefix) {
+    return `
+      <div class="${prefix}-direct-tax-summary" style="display:flex;flex-direction:column;gap:8px;margin:12px 0;">
+        <div class="${prefix}-direct-tax-tds-summary" hidden style="justify-content:space-between;align-items:center;">
+          <span class="${prefix}-direct-tax-tds-label" style="font-size:12px;color:var(--tx-muted);">Estimated TDS</span>
+          <span class="${prefix}-tds-amt" style="font-size:13px;font-weight:700;color:#dc2626;">- 0.00</span>
+          <span class="${prefix}-tds-line-amt" style="display:none;font-size:13px;font-weight:700;color:#dc2626;">- 0.00</span>
+        </div>
+        <div class="${prefix}-direct-tax-tcs-summary" hidden style="justify-content:space-between;align-items:center;">
+          <span class="${prefix}-direct-tax-tcs-label" style="font-size:12px;color:var(--tx-muted);">Estimated TCS</span>
+          <span class="${prefix}-tcs-amt" style="font-size:13px;font-weight:700;color:#0f766e;">+ 0.00</span>
+          <span class="${prefix}-tcs-line-amt" style="display:none;font-size:13px;font-weight:700;color:#0f766e;">+ 0.00</span>
+        </div>
+        <div class="${prefix}-direct-tax-legacy-warning" hidden role="status" style="font-size:11px;color:#b45309;">
+          This record contains both TDS and TCS. Choose one before saving; the unselected configuration will be cleared only after confirmation.
+        </div>
+      </div>
+    `;
+  },
+
+  renderLegacyControls(prefix, tdsMode, tdsRate, tdsSection, tcsMode, tcsRate, tcsSection) {
+    return `
+      <div hidden>
+        ${TdsEngine.renderTotalsSection(prefix, tdsMode, tdsRate, tdsSection, true)}
+        ${TcsEngine.renderModeControls(prefix, tcsMode, tcsRate, tcsSection, true)}
+      </div>
+    `;
+  },
+
+  selectedMode(form, prefix, type) {
+    if (type === 'tds' || type === 'legacy') {
+      return form.querySelector(`input[name="${prefix}_tds_mode"]:checked`)?.value || 'none';
+    }
+    if (type === 'tcs') {
+      return form.querySelector(`input[name="${prefix}_tcs_mode"]:checked`)?.value || 'none';
+    }
+    return 'none';
+  },
+
+  lineMode(prefix, taxType, fallback) {
+    return this.currentModes[prefix]?.[taxType] || fallback || 'none';
+  },
+
+  setRadio(form, name, value) {
+    const radio = form.querySelector(`input[name="${name}"][value="${value}"]`);
+    if (radio && !radio.checked) {
+      radio.checked = true;
+      radio.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  },
+
+  fire(element, eventName) {
+    if (element) element.dispatchEvent(new Event(eventName, { bubbles: true }));
+  },
+
+  clearType(form, prefix, type) {
+    const modeName = type === 'tds' ? `${prefix}_tds_mode` : `${prefix}_tcs_mode`;
+    this.setRadio(form, modeName, 'none');
+    if (type === 'tds') {
+      const rate = form.querySelector(`.${prefix}-tds-rate-select`);
+      if (rate) {
+        rate.selectedIndex = 0;
+        this.fire(rate, 'change');
+      }
+      form.querySelectorAll('.l-tds-applicable').forEach(input => { input.checked = false; });
+      form.querySelectorAll('.l-tds').forEach(select => { select.selectedIndex = 0; });
+    } else {
+      const rate = form.querySelector(`.${prefix}-tcs-rate`);
+      const section = form.querySelector(`.${prefix}-tcs-section`);
+      if (rate) {
+        rate.value = '0';
+        this.fire(rate, 'input');
+      }
+      if (section) section.value = '';
+      form.querySelectorAll('.l-tcs-applicable').forEach(input => { input.checked = false; });
+      form.querySelectorAll('.l-tcs-rate').forEach(input => { input.value = '0'; });
+      form.querySelectorAll('.l-tcs-section').forEach(input => { input.value = ''; });
+    }
+  },
+
+  hasConfiguredValues(form, prefix, type) {
+    const mode = form.querySelector(`input[name="${prefix}_${type}_mode"]:checked`)?.value || 'none';
+    if (mode !== 'none') return true;
+    if (type === 'tds') {
+      if (Number(form.querySelector(`.${prefix}-tds-rate-select`)?.value) > 0) return true;
+      return Array.from(form.querySelectorAll('.l-tds')).some(select => (
+        Number(select.value) > 0 || !!select.selectedOptions[0]?.dataset.section
+      ));
+    }
+    if (Number(form.querySelector(`.${prefix}-tcs-rate`)?.value) > 0) return true;
+    if (String(form.querySelector(`.${prefix}-tcs-section`)?.value || '').trim()) return true;
+    return Array.from(form.querySelectorAll('.l-tcs-rate, .l-tcs-section')).some(input => (
+      input.classList.contains('l-tcs-rate') ? Number(input.value) > 0 : !!input.value.trim()
+    ));
+  },
+
+  updatePresentation(form, prefix, type, mode) {
+    const tdsDisplayMode = type === 'legacy'
+      ? (form.querySelector(`input[name="${prefix}_tds_mode"]:checked`)?.value || 'none')
+      : mode;
+    const tcsDisplayMode = type === 'legacy'
+      ? (form.querySelector(`input[name="${prefix}_tcs_mode"]:checked`)?.value || 'none')
+      : mode;
+    const modeControls = form.querySelector(`.${prefix}-direct-tax-modes`);
+    if (modeControls) {
+      modeControls.querySelectorAll('input').forEach(input => {
+        input.disabled = type === 'none' || type === 'legacy';
+      });
+    }
+    const transactionBox = form.querySelector(`.${prefix}-direct-tax-transaction`);
+    const showTransaction = (type === 'tds' || type === 'tcs') && mode === 'transaction';
+    if (transactionBox) transactionBox.style.display = showTransaction ? 'flex' : 'none';
+    const tdsRateBox = form.querySelector(`.${prefix}-direct-tax-tds-rate`);
+    const tcsRateBox = form.querySelector(`.${prefix}-direct-tax-tcs-rate`);
+    if (tdsRateBox) tdsRateBox.style.display = showTransaction && type === 'tds' ? 'flex' : 'none';
+    if (tcsRateBox) tcsRateBox.style.display = showTransaction && type === 'tcs' ? 'flex' : 'none';
+
+    const tdsSummary = form.querySelector(`.${prefix}-direct-tax-tds-summary`);
+    const tcsSummary = form.querySelector(`.${prefix}-direct-tax-tcs-summary`);
+    const legacyWarning = form.querySelector(`.${prefix}-direct-tax-legacy-warning`);
+    if (tdsSummary) {
+      tdsSummary.hidden = (type !== 'tds' && type !== 'legacy') || (type === 'tds' && mode === 'none');
+      tdsSummary.style.display = tdsSummary.hidden ? 'none' : 'flex';
+      const txnAmount = form.querySelector(`.${prefix}-tds-amt`);
+      const lineAmount = form.querySelector(`.${prefix}-tds-line-amt`);
+      if (txnAmount) txnAmount.style.display = tdsDisplayMode === 'line' ? 'none' : '';
+      if (lineAmount) lineAmount.style.display = tdsDisplayMode === 'line' ? '' : 'none';
+    }
+    if (tcsSummary) {
+      tcsSummary.hidden = (type !== 'tcs' && type !== 'legacy') || (type === 'tcs' && mode === 'none');
+      tcsSummary.style.display = tcsSummary.hidden ? 'none' : 'flex';
+      const txnAmount = form.querySelector(`.${prefix}-tcs-amt`);
+      const lineAmount = form.querySelector(`.${prefix}-tcs-line-amt`);
+      if (txnAmount) txnAmount.style.display = tcsDisplayMode === 'line' ? 'none' : '';
+      if (lineAmount) lineAmount.style.display = tcsDisplayMode === 'line' ? '' : 'none';
+    }
+    if (legacyWarning) {
+      legacyWarning.hidden = type !== 'legacy';
+      legacyWarning.style.display = type === 'legacy' ? '' : 'none';
+    }
+    if (type === 'legacy') {
+      form.querySelectorAll('.th-tds, .td-tds, .th-tcs, .td-tcs').forEach(cell => { cell.style.display = 'none'; });
+    }
+  },
+
+  bind(form, prefix, table, onRecalc) {
+    const typeSelect = form.querySelector('[data-direct-tax-type]');
+    if (!typeSelect) return;
+    let currentType = typeSelect.value;
+    let currentMode = this.selectedMode(form, prefix, currentType);
+    this.updatePresentation(form, prefix, currentType, currentMode);
+
+    const hiddenTdsRate = form.querySelector(`.${prefix}-tds-rate-select`);
+    const visibleTdsRate = form.querySelector('[data-direct-tax-tds-rate]');
+    const hiddenTcsRate = form.querySelector(`.${prefix}-tcs-rate`);
+    const hiddenTcsSection = form.querySelector(`.${prefix}-tcs-section`);
+    const visibleTcsRate = form.querySelector('[data-direct-tax-tcs-rate]');
+    const visibleTcsSection = form.querySelector('[data-direct-tax-tcs-section]');
+    if (visibleTdsRate && hiddenTdsRate) visibleTdsRate.value = hiddenTdsRate.value;
+    if (visibleTcsRate && hiddenTcsRate) visibleTcsRate.value = hiddenTcsRate.value;
+    if (visibleTcsSection && hiddenTcsSection) visibleTcsSection.value = hiddenTcsSection.value;
+
+    const syncModes = (type, mode) => {
+      this.currentModes[prefix] = {
+        tds: type === 'tds' ? mode : 'none',
+        tcs: type === 'tcs' ? mode : 'none'
+      };
+      this.setRadio(form, `${prefix}_tds_mode`, type === 'tds' ? mode : 'none');
+      this.setRadio(form, `${prefix}_tcs_mode`, type === 'tcs' ? mode : 'none');
+      const visibleMode = form.querySelector(
+        `input[name="${prefix}_direct_tax_mode"][value="${mode}"]`
+      );
+      if (visibleMode) visibleMode.checked = true;
+      this.updatePresentation(form, prefix, type, mode);
+      if (table) {
+        table.querySelectorAll('.th-tds').forEach(th => { if (type === 'tds') th.textContent = 'TDS (%)'; });
+        table.querySelectorAll('.th-tcs').forEach(th => { if (type === 'tcs') th.textContent = 'TCS (%)'; });
+      }
+    };
+
+    typeSelect.addEventListener('change', () => {
+      const nextType = typeSelect.value;
+      if (nextType === 'legacy') {
+        typeSelect.value = currentType;
+        return;
+      }
+      const dirtyTypes = ['tds', 'tcs'].filter(type => this.hasConfiguredValues(form, prefix, type));
+      const discardsValues = dirtyTypes.some(type => type !== nextType);
+      if (discardsValues && !window.confirm(
+        'Switching the TDS/TCS type will clear the other type’s saved rate, section, and line settings. Continue?'
+      )) {
+        typeSelect.value = currentType;
+        return;
+      }
+      const nextMode = this.selectedMode(form, prefix, nextType);
+      ['tds', 'tcs'].forEach(type => {
+        if (type !== nextType) this.clearType(form, prefix, type);
+      });
+      currentType = nextType;
+      currentMode = nextType === 'none' ? 'none' : nextMode;
+      if (nextType === 'tds' && visibleTdsRate && hiddenTdsRate) visibleTdsRate.value = hiddenTdsRate.value;
+      if (nextType === 'tcs') {
+        if (visibleTcsRate && hiddenTcsRate) visibleTcsRate.value = hiddenTcsRate.value;
+        if (visibleTcsSection && hiddenTcsSection) visibleTcsSection.value = hiddenTcsSection.value;
+      }
+      syncModes(currentType, currentMode);
+      if (typeof onRecalc === 'function') onRecalc();
+    });
+
+    form.querySelectorAll(`input[name="${prefix}_direct_tax_mode"]`).forEach(radio => {
+      radio.addEventListener('change', () => {
+        if (radio.checked && currentType !== 'none' && currentType !== 'legacy') {
+          currentMode = radio.value;
+          syncModes(currentType, currentMode);
+          if (typeof onRecalc === 'function') onRecalc();
+        }
+      });
+    });
+    if (visibleTdsRate && hiddenTdsRate) {
+      visibleTdsRate.addEventListener('change', () => {
+        hiddenTdsRate.value = visibleTdsRate.value;
+        this.fire(hiddenTdsRate, 'change');
+        if (typeof onRecalc === 'function') onRecalc();
+      });
+    }
+    if (visibleTcsRate && hiddenTcsRate) {
+      visibleTcsRate.addEventListener('input', () => {
+        hiddenTcsRate.value = visibleTcsRate.value;
+        this.fire(hiddenTcsRate, 'input');
+        if (typeof onRecalc === 'function') onRecalc();
+      });
+    }
+    if (visibleTcsSection && hiddenTcsSection) {
+      visibleTcsSection.addEventListener('input', () => {
+        hiddenTcsSection.value = visibleTcsSection.value;
+        if (typeof onRecalc === 'function') onRecalc();
+      });
+    }
+
+    if (currentType !== 'legacy') syncModes(currentType, currentMode);
+  },
+
+  getType(form) {
+    return form.querySelector('[data-direct-tax-type]')?.value || 'none';
+  },
+
+  validate(form, prefix) {
+    const type = this.getType(form);
+    const tdsMode = form.querySelector(`input[name="${prefix}_tds_mode"]:checked`)?.value || 'none';
+    const tcsMode = form.querySelector(`input[name="${prefix}_tcs_mode"]:checked`)?.value || 'none';
+    const valid = (type === 'none' && tdsMode === 'none' && tcsMode === 'none') ||
+      (type === 'tds' && tcsMode === 'none') ||
+      (type === 'tcs' && tdsMode === 'none');
+    if (!valid) {
+      toast('Choose None, TDS, or TCS and resolve any existing dual-tax settings before saving.', 'err');
+      return false;
+    }
+    return true;
+  }
+};
 
 async function handleQuickCreateSelect(selectEl, customCallback, customCancelCallback) {
   if (!selectEl || selectEl._quickCreating) return false;
@@ -4852,16 +5266,18 @@ async function itemForm(id, onDone, onCancel) {
    CONVOSIS BOOKS - DOCUMENT NUMBER PREFERENCES, SALESPERSONS & SHARED HELPERS
    ========================================================================= */
 
-async function openDocNumberPreferencesModal({ kind, series = 'Default Transaction Series', location = 'HO Kottayam', branch_id = '', currentNumber = '', onSave }) {
+async function openDocNumberPreferencesModal({ kind, series = 'Default Transaction Series', location = 'HO Kottayam', branch_id = '', currentNumber = '', previewContext = {}, onSave }) {
   const canonDoc = kind === 'quotes' ? 'quotes' : (kind === 'sales-orders' ? 'sales_orders' : (kind === 'bills' ? 'bills' : (kind === 'purchase-orders' ? 'purchase_orders' : (kind === 'retainer-invoices' ? 'retainer_invoices' : (kind === 'recurring-invoices' ? 'recurring_invoices' : (kind === 'delivery-challans' ? 'delivery_challans' : (kind === 'expenses' ? 'expenses' : (kind === 'payments-made' ? 'payments_made' : (kind === 'payments-received' ? 'payments_received' : 'invoices')))))))));
   if (typeof window.openTransactionSeriesModalForDoc === 'function') {
     return window.openTransactionSeriesModalForDoc({
       docType: canonDoc,
       seriesName: series,
       branchId: branch_id,
+      previewContext,
       onSave: (savedItem) => {
         if (typeof onSave === 'function') {
-          onSave(savedItem?.sample_preview || savedItem?.formatted || savedItem);
+          const formatted = savedItem?.preview_formatted || savedItem?.formatted || savedItem?.sample_preview || '';
+          onSave(savedItem, formatted);
         }
       }
     });
@@ -7485,14 +7901,20 @@ async function paymentReceivedForm(pre = {}) {
           kind: 'payments-received',
           series: $('#pay-series', form)?.value || 'Default Transaction Series',
           location: locations.find(item => String(item.id) === String(form.elements.branch_id?.value))?.name || '',
-          onSave: (resOrPfx, next) => {
-            const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-            if (val) form.elements.number.value = val;
+          previewContext: buildNumberSeriesPreviewContext(form, {
+            date: '[name="date"]',
+            businessLocation: '[name="branch_id"]'
+          }),
+          onSave: savedItem => {
+            if (payId) return;
+            applySavedDocumentNumberPreview(form, '[name="number"]', savedItem, null, refreshPaymentReceivedNumber);
           }
         });
       });
+      let paymentReceivedPreviewRequest = 0;
       const refreshPaymentReceivedNumber = async () => {
         if (payId) return;
+        const requestId = ++paymentReceivedPreviewRequest;
         try {
           const q = new URLSearchParams({
             series: $('#pay-series', form)?.value || '',
@@ -7501,11 +7923,13 @@ async function paymentReceivedForm(pre = {}) {
             branch_id: form.elements.branch_id?.value || ''
           });
           const p = await api(`lookup/next-payment-received-number/?${q}`);
-          if (p && (p.formatted || p.next_number || p.number)) {
+          if (requestId === paymentReceivedPreviewRequest && p && (p.formatted || p.next_number || p.number)) {
             form.elements.number.value = p.formatted || p.next_number || p.number;
           }
         } catch (e) {
-          console.warn(`Could not refresh payment number preview: ${e.message}`);
+          if (requestId === paymentReceivedPreviewRequest) {
+            console.warn(`Could not refresh payment number preview: ${e.message}`);
+          }
         }
       };
       $('#pay-series', form)?.addEventListener('change', refreshPaymentReceivedNumber);
@@ -8035,8 +8459,70 @@ function ensureTransactionCardStyles() {
         grid-template-columns: 1fr !important;
       }
     }
+    .transaction-tax-controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
     .tax-pricing-select {
       height: 34px !important;
+    }
+    @media (max-width: 480px) {
+      .transaction-tax-header-content {
+        width: 100%;
+        min-width: 0;
+      }
+      .transaction-tax-controls {
+        width: 100%;
+        min-width: 0;
+        flex: 1 1 100%;
+        gap: 8px;
+        white-space: normal;
+      }
+      .transaction-tax-controls > .tax-pricing-select,
+      .transaction-tax-controls .direct-tax-header {
+        box-sizing: border-box;
+        flex: 0 1 calc(50% - 4px) !important;
+        min-width: 0;
+        max-width: 145px;
+        width: calc(50% - 4px) !important;
+      }
+      .transaction-tax-controls > .tax-pricing-select,
+      .transaction-tax-controls .direct-tax-header select {
+        width: 100% !important;
+        min-width: 0;
+      }
+      .transaction-tax-controls .direct-tax-header {
+        gap: 0;
+      }
+      .transaction-tax-controls .direct-tax-header label {
+        display: none;
+      }
+    }
+    @media (max-width: 360px) {
+      .transaction-tax-controls {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+      .transaction-tax-controls > .tax-pricing-select,
+      .transaction-tax-controls .direct-tax-header {
+        flex: 0 1 auto !important;
+        width: 145px !important;
+      }
+      .transaction-tax-controls .direct-tax-header {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .transaction-tax-controls .direct-tax-header label {
+        display: inline;
+      }
+      .transaction-tax-controls .direct-tax-header select {
+        width: 145px !important;
+        max-width: 100%;
+      }
     }
     .btn-tax-pricing-info {
       display: inline-flex !important;
@@ -8598,8 +9084,10 @@ async function paymentMadeForm(pre = {}) {
         load();
       });
 
+      let paymentMadePreviewRequest = 0;
       const refreshPaymentNumber = async () => {
         if (payId) return;
+        const requestId = ++paymentMadePreviewRequest;
         try {
           const res = await api('lookup/next-payment-made-number/?' + qs({
             series: $('#paym-series', form)?.value || '',
@@ -8607,11 +9095,13 @@ async function paymentMadeForm(pre = {}) {
             date: $('#paym-date', form)?.value || APP.today,
             business_location_id: selectedBusinessLocationId(form, '#paym-business-location')
           }));
-          if (res && res.next_number) {
+          if (requestId === paymentMadePreviewRequest && res && res.next_number) {
             $('#paym-number', form).value = res.next_number;
           }
         } catch (err) {
-          console.warn(`Could not refresh payment number preview: ${err.message}`);
+          if (requestId === paymentMadePreviewRequest) {
+            console.warn(`Could not refresh payment number preview: ${err.message}`);
+          }
         }
       };
       $('#paym-series', form)?.addEventListener('change', refreshPaymentNumber);
@@ -8625,9 +9115,13 @@ async function paymentMadeForm(pre = {}) {
           location: paymLocations.find(item =>
             String(item.id) === String($('#paym-business-location', form)?.value)
           )?.name || 'HO Kottayam',
-          onSave: (resOrPfx, next) => {
-            const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-            if (val) $('#paym-number', form).value = val;
+          previewContext: buildNumberSeriesPreviewContext(form, {
+            date: '#paym-date',
+            businessLocation: '#paym-business-location'
+          }),
+          onSave: savedItem => {
+            if (payId) return;
+            applySavedDocumentNumberPreview(form, '#paym-number', savedItem, null, refreshPaymentNumber);
           }
         });
       };
@@ -13047,7 +13541,8 @@ async function challanModal(id) {
         });
         try {
           const preview = await api(`lookup/next-delivery-challan-number/?${query}`);
-          if (seq === previewRequest) $('#dc-number-preview', form).value = preview.formatted || preview.next_number || '';
+          const number = preview.formatted || preview.next_number || '';
+          if (seq === previewRequest && number) $('#dc-number-preview', form).value = number;
         } catch (error) {
           if (seq === previewRequest && !$('#dc-number-preview', form).value) {
             $('#dc-number-preview', form).value = 'DC-000001';
@@ -13079,9 +13574,15 @@ async function challanModal(id) {
           kind: 'delivery-challans',
           series: $('#dc-series', form)?.value || 'Default Transaction Series',
           location: form.elements.branch_id?.value || 'HO Kottayam',
-          onSave: (resOrPfx, next) => {
-            const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-            if (val) $('#dc-number-preview', form).value = val;
+          previewContext: buildNumberSeriesPreviewContext(form, {
+            date: '[name="date"]',
+            customer: '[name="customer"]',
+            parties: custs,
+            businessLocation: '#dc-business-location'
+          }),
+          onSave: savedItem => {
+            if (id) return;
+            applySavedDocumentNumberPreview(form, '#dc-number-preview', savedItem, null, updateNumberPreview);
           }
         });
       });
@@ -13526,6 +14027,513 @@ function renderStockQuantityCell(l = {}, items = [], whList = []) {
   `;
 }
 
+function transactionRowReportingTags(value) {
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch (_) {
+      return {};
+    }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function renderTransactionItemDetails(line = {}) {
+  const accountId = line.account_id || line.account || '';
+  const tags = transactionRowReportingTags(line.reporting_tags);
+  const tagCount = Object.values(tags).filter(Boolean).length;
+  const accountLabel = line.account_name || (accountId ? `Account ${accountId}` : 'Select account');
+  const hsn = line.hsn_sac || '';
+  return `
+    <div class="txn-item-details" hidden>
+      <input type="hidden" class="l-account" value="${esc(accountId)}">
+      <input type="hidden" class="l-reporting-tags" value="${esc(JSON.stringify(tags))}">
+      <button type="button" class="txn-item-detail-button" data-line-account title="Select an active posting account">
+        <i class="fa-solid fa-book-open" aria-hidden="true"></i><span>${esc(accountLabel)}</span>
+      </button>
+      <button type="button" class="txn-item-detail-button" data-line-reporting-tags title="Set reporting tags">
+        <i class="fa-solid fa-tags" aria-hidden="true"></i><span>Reporting Tags${tagCount ? ` (${tagCount})` : ''}</span>
+      </button>
+      <button type="button" class="txn-item-detail-button" data-line-hsn title="Edit HSN/SAC code">
+        <i class="fa-solid fa-barcode" aria-hidden="true"></i><span>HSN/SAC: ${esc(hsn || 'Select code')}</span>
+      </button>
+    </div>
+  `;
+}
+
+function renderTransactionItemActionsCell() {
+  return `
+    <td class="txn-item-actions-cell">
+      <button type="button" class="txn-item-action-button" data-row-menu aria-label="Row actions" title="Row actions" aria-haspopup="menu" aria-expanded="false">
+        <i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="txn-item-action-button txn-item-remove-button" data-rm-line aria-label="Remove row" title="Remove row">×</button>
+    </td>
+  `;
+}
+
+function renderTransactionSectionRow(line = {}) {
+  return `
+    <tr class="txn-item-section-row" data-row-type="header" style="border-bottom:1px solid var(--bd);">
+      <td colspan="9" class="txn-item-section-cell">
+        <span class="txn-item-section-label">Section</span>
+        <input class="txn-item-header-text" maxlength="500" aria-label="Section header" placeholder="Enter section header" value="${esc(line.description || '')}">
+      </td>
+      ${renderTransactionItemActionsCell()}
+    </tr>
+  `;
+}
+
+function transactionItemDetailPayload(row) {
+  const accountId = row.querySelector('.l-account')?.value || '';
+  return {
+    row_type: 'item',
+    account_id: accountId ? Number(accountId) : null,
+    reporting_tags: transactionRowReportingTags(row.querySelector('.l-reporting-tags')?.value)
+  };
+}
+
+function transactionSectionPayload(row, position) {
+  const description = row.querySelector('.txn-item-header-text')?.value.trim() || '';
+  if (!description) {
+    toast('Enter text for each section header.', 'err');
+    return null;
+  }
+  return {
+    row_type: 'header',
+    item: null,
+    description,
+    hsn_sac: '',
+    quantity: 0,
+    rate: 0,
+    discount_percent: 0,
+    discount_amount: 0,
+    gst_rate: 0,
+    tds_applicable: false,
+    tcs_applicable: false,
+    position
+  };
+}
+
+function transactionItemRowData(row) {
+  const item = row.querySelector('.l-item')?.value || '';
+  const discountType = row.querySelector('.l-disc-type')?.value || 'percent';
+  const discountValue = num(row.querySelector('.l-disc')?.value) || 0;
+  const tds = TdsEngine.getLineTaxConfig(row);
+  const tcs = TcsEngine.getLineTaxConfig(row);
+  return {
+    item: item && item !== '__new_item__' ? item : '',
+    description: row.querySelector('.l-desc')?.value || '',
+    hsn_sac: row.querySelector('.l-hsn')?.value || '',
+    quantity: row.querySelector('.l-qty')?.value || 1,
+    rate: row.querySelector('.l-rate')?.value || 0,
+    discount_type: discountType,
+    discount_percent: discountType === 'amount' ? 0 : discountValue,
+    discount_amount: discountType === 'amount' ? discountValue : 0,
+    gst_rate: row.querySelector('.l-gst')?.value || 0,
+    warehouse_id: row.querySelector('.l-wh-select')?.value || '',
+    warehouse_code: row.querySelector('.l-wh-code')?.value || '',
+    tds_applicable: tds.applicable,
+    tds_rate: tds.rate,
+    tds_section: tds.section,
+    tcs_applicable: tcs.applicable,
+    tcs_rate: tcs.rate,
+    tcs_section: tcs.section,
+    account_id: row.querySelector('.l-account')?.value || '',
+    reporting_tags: transactionRowReportingTags(row.querySelector('.l-reporting-tags')?.value)
+  };
+}
+
+function ensureTransactionItemToolsStyles() {
+  if (document.getElementById('transaction-item-tools-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'transaction-item-tools-styles';
+  style.textContent = `
+    .txn-item-actions-cell{width:72px;min-width:72px;padding:8px 6px;vertical-align:top}
+    .txn-item-actions-cell{display:table-cell}
+    .txn-item-action-button{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--tx-muted,#64748b);cursor:pointer}
+    .txn-item-action-button:hover,.txn-item-action-button:focus-visible{background:var(--bg-hover,#f1f5f9);border-color:var(--bd,#cbd5e1);color:var(--tx,#0f172a)}
+    .txn-item-remove-button{font-size:17px}
+    .txn-item-details{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+    .txn-item-details[hidden]{display:none}
+    .txn-item-detail-button{display:inline-flex;align-items:center;gap:6px;min-height:27px;padding:3px 8px;border:1px solid var(--bd,#cbd5e1);border-radius:6px;background:var(--bg-card,#fff);color:var(--tx,#334155);font-size:11px;cursor:pointer}
+    .txn-item-detail-button:hover{border-color:var(--accent,#2563eb);color:var(--accent,#2563eb)}
+    .txn-item-section-cell{padding:9px 10px;background:var(--bg-hover,#f8fafc);color:var(--tx,#334155)}
+    .txn-item-section-label{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-muted,#64748b);margin-right:8px}
+    .txn-item-header-text{width:min(520px,80%);height:30px;padding:4px 8px;border:1px solid var(--bd,#cbd5e1);border-radius:6px;background:var(--bg-card,#fff);color:var(--tx,#0f172a);font-weight:600}
+    .txn-row-menu{position:fixed;z-index:10080;width:248px;padding:5px;border:1px solid var(--bd,#cbd5e1);border-radius:9px;background:var(--bg-card,#fff);box-shadow:0 12px 30px rgba(15,23,42,.18);color:var(--tx,#0f172a)}
+    .txn-row-menu button{display:flex;width:100%;align-items:center;gap:9px;padding:8px 10px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;font:inherit;font-size:12px;cursor:pointer}
+    .txn-row-menu button:hover,.txn-row-menu button:focus-visible{background:var(--bg-hover,#f1f5f9)}
+    .txn-row-menu button i{width:15px;color:var(--tx-muted,#64748b);text-align:center}
+    .txn-row-menu .txn-row-menu-danger{color:#dc2626}
+    .txn-item-dialog-backdrop{position:fixed;inset:0;z-index:10090;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,23,42,.42)}
+    .txn-item-dialog{width:min(520px,100%);max-height:min(80vh,680px);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--bd,#cbd5e1);border-radius:14px;background:var(--bg-card,#fff);color:var(--tx,#0f172a);box-shadow:0 20px 55px rgba(15,23,42,.25)}
+    .txn-item-dialog-header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--bd,#e2e8f0)}
+    .txn-item-dialog-header h3{margin:0;font-size:15px;font-weight:700}
+    .txn-item-dialog-content{overflow:auto;padding:16px 18px}
+    .txn-item-dialog-search{width:100%;height:36px;margin-bottom:10px;padding:6px 10px;border:1px solid var(--bd,#cbd5e1);border-radius:7px;background:var(--bg-card,#fff);color:var(--tx,#0f172a)}
+    .txn-item-picker-list{display:flex;flex-direction:column;max-height:360px;overflow:auto;border:1px solid var(--bd,#e2e8f0);border-radius:8px}
+    .txn-item-picker-option{padding:9px 10px;border:0;border-bottom:1px solid var(--bd,#e2e8f0);background:transparent;color:var(--tx,#0f172a);text-align:left;cursor:pointer}
+    .txn-item-picker-option:last-child{border-bottom:0}
+    .txn-item-picker-option:hover,.txn-item-picker-option:focus-visible{background:var(--bg-hover,#f1f5f9)}
+    .txn-item-picker-empty{padding:14px;color:var(--tx-muted,#64748b);font-size:12px}
+    .txn-item-tag-field{display:grid;grid-template-columns:110px minmax(0,1fr);align-items:center;gap:10px;margin-bottom:12px;font-size:12px;font-weight:600}
+    .txn-item-tag-field select,.txn-item-code-input{height:36px;min-width:0;padding:5px 8px;border:1px solid var(--bd,#cbd5e1);border-radius:7px;background:var(--bg-card,#fff);color:var(--tx,#0f172a)}
+    .txn-item-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+    .txn-item-dialog-actions button{min-height:34px;padding:6px 12px;border:1px solid var(--bd,#cbd5e1);border-radius:7px;background:var(--bg-card,#fff);color:var(--tx,#0f172a);cursor:pointer}
+    .txn-item-dialog-actions .txn-item-dialog-primary{border-color:var(--accent,#2563eb);background:var(--accent,#2563eb);color:#fff}
+    @media(max-width:640px){.txn-item-actions-cell{width:60px;min-width:60px}.txn-item-detail-button{font-size:10px}.txn-item-header-text{width:72%}}
+  `;
+  document.head.appendChild(style);
+}
+
+function showTransactionItemDialog(title, content) {
+  const backdrop = document.createElement('div');
+  backdrop.className = 'txn-item-dialog-backdrop';
+  backdrop.innerHTML = `
+    <section class="txn-item-dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <header class="txn-item-dialog-header">
+        <h3>${esc(title)}</h3>
+        <button type="button" class="txn-item-action-button" data-dialog-close aria-label="Close dialog">×</button>
+      </header>
+      <div class="txn-item-dialog-content">${content}</div>
+    </section>
+  `;
+  document.body.appendChild(backdrop);
+  const close = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    backdrop.remove();
+  };
+  const onKeyDown = event => {
+    if (event.key === 'Escape') close();
+  };
+  backdrop.addEventListener('click', event => {
+    if (event.target === backdrop || event.target.closest('[data-dialog-close]')) close();
+  });
+  document.addEventListener('keydown', onKeyDown);
+  return { backdrop, close };
+}
+
+function bindTransactionItemRowTools(tbody, options) {
+  ensureTransactionItemToolsStyles();
+  let openMenu = null;
+  let accountOptionsPromise = null;
+
+  const runAfterInsert = row => {
+    if (row && options.stockTracker?.updateRow) options.stockTracker.updateRow(row, false);
+    if (options.onChange) options.onChange();
+  };
+
+  const insertAfter = (anchor, html) => {
+    anchor.insertAdjacentHTML('afterend', html);
+    return anchor.nextElementSibling;
+  };
+
+  const deleteRow = row => {
+    if (row.classList.contains('txn-item-section-row')) {
+      row.remove();
+      if (options.onChange) options.onChange();
+      return;
+    }
+    if (tbody.querySelectorAll(options.itemSelector).length <= 1) {
+      toast('At least one line item is required.', 'err');
+      return;
+    }
+    row.remove();
+    if (options.onChange) options.onChange();
+  };
+
+  const makeMenu = (button, row) => {
+    if (openMenu) openMenu.close();
+    const header = row.classList.contains('txn-item-section-row');
+    const menu = document.createElement('div');
+    menu.className = 'txn-row-menu';
+    menu.setAttribute('role', 'menu');
+    const detailsVisible = row.querySelector('.txn-item-details')?.hidden === false;
+    const menuItems = header
+      ? [
+          ['insert-row', 'fa-plus', 'Insert New Row Below'],
+          ['insert-header', 'fa-heading', 'Insert New Header'],
+          ['clone', 'fa-copy', 'Clone Header'],
+          ['delete', 'fa-trash', 'Delete Header', true]
+        ]
+      : [
+          ['details', 'fa-list', detailsVisible ? 'Hide Additional Information' : 'Show Additional Information'],
+          ['insert-row', 'fa-plus', 'Insert New Row Below'],
+          ['insert-header', 'fa-heading', 'Insert New Header'],
+          ['bulk', 'fa-layer-group', 'Insert Items in Bulk'],
+          ['clone', 'fa-copy', 'Clone Row'],
+          ['delete', 'fa-trash', 'Delete Row', true]
+        ];
+    menu.innerHTML = menuItems.map(([action, icon, label, danger]) => `
+      <button type="button" role="menuitem" data-row-action="${action}" class="${danger ? 'txn-row-menu-danger' : ''}">
+        <i class="fa-solid ${icon}" aria-hidden="true"></i><span>${label}</span>
+      </button>
+    `).join('');
+    document.body.appendChild(menu);
+    const rect = button.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.right - menuRect.width, window.innerWidth - menuRect.width - 8));
+    const top = rect.bottom + menuRect.height + 8 < window.innerHeight
+      ? rect.bottom + 4
+      : Math.max(8, rect.top - menuRect.height - 4);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    button.setAttribute('aria-expanded', 'true');
+    const close = () => {
+      document.removeEventListener('pointerdown', onOutside, true);
+      document.removeEventListener('keydown', onEscape);
+      menu.remove();
+      button.setAttribute('aria-expanded', 'false');
+      if (openMenu && openMenu.menu === menu) openMenu = null;
+    };
+    const onOutside = event => {
+      if (!menu.contains(event.target) && event.target !== button && !button.contains(event.target)) close();
+    };
+    const onEscape = event => {
+      if (event.key === 'Escape') {
+        close();
+        button.focus();
+      }
+    };
+    openMenu = { menu, close };
+    document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('keydown', onEscape);
+    menu.addEventListener('click', event => {
+      const actionButton = event.target.closest('[data-row-action]');
+      if (!actionButton) return;
+      const action = actionButton.dataset.rowAction;
+      close();
+      if (action === 'details') {
+        const details = row.querySelector('.txn-item-details');
+        if (details) {
+          details.hidden = !details.hidden;
+          const label = actionButton.querySelector('span');
+          if (label) label.textContent = details.hidden ? 'Show Additional Information' : 'Hide Additional Information';
+        }
+      } else if (action === 'insert-row') {
+        const inserted = insertAfter(row, options.renderRow({ quantity: 1, rate: 0, gst_rate: 18 }));
+        runAfterInsert(inserted);
+      } else if (action === 'insert-header') {
+        insertAfter(row, renderTransactionSectionRow());
+        if (options.onChange) options.onChange();
+        row.nextElementSibling?.querySelector('.txn-item-header-text')?.focus();
+      } else if (action === 'clone') {
+        const inserted = insertAfter(
+          row,
+          header ? renderTransactionSectionRow({ description: row.querySelector('.txn-item-header-text')?.value || '' })
+            : options.renderRow(transactionItemRowData(row))
+        );
+        runAfterInsert(inserted);
+      } else if (action === 'delete') {
+        deleteRow(row);
+      } else if (action === 'bulk' && typeof bulkItemPickerModal === 'function') {
+        bulkItemPickerModal(options.items, selectedItems => {
+          let anchor = row;
+          selectedItems.forEach(item => {
+            anchor = insertAfter(anchor, options.renderRow(options.itemToLine(item)));
+            if (options.stockTracker?.updateRow) options.stockTracker.updateRow(anchor, false);
+          });
+          if (options.onChange) options.onChange();
+        });
+      }
+    });
+  };
+
+  const loadAccounts = async () => {
+    if (!accountOptionsPromise) {
+      accountOptionsPromise = api('lookup/accounts/').then(accounts => {
+        if (!Array.isArray(accounts)) throw new Error('The account lookup returned an invalid response.');
+        return accounts;
+      }).catch(error => {
+        accountOptionsPromise = null;
+        throw error;
+      });
+    }
+    return accountOptionsPromise;
+  };
+
+  const openAccountPicker = async row => {
+    let accounts;
+    try {
+      accounts = await loadAccounts();
+    } catch (error) {
+      toast(error.message || 'Unable to load accounts.', 'err');
+      return;
+    }
+    const allowedTypes = options.documentType === 'purchase_orders' ? ['expense', 'asset'] : ['income'];
+    const parentIds = new Set(accounts.map(account => account.parent_id).filter(Boolean).map(String));
+    const candidates = accounts.filter(account =>
+      allowedTypes.includes(account.account_type || account.type) && !parentIds.has(String(account.id))
+    );
+    const byId = new Map(accounts.map(account => [String(account.id), account]));
+    const accountPath = account => {
+      const names = [account.name];
+      let parent = account.parent_id ? byId.get(String(account.parent_id)) : null;
+      const seen = new Set([String(account.id)]);
+      while (parent && !seen.has(String(parent.id))) {
+        seen.add(String(parent.id));
+        names.unshift(parent.name);
+        parent = parent.parent_id ? byId.get(String(parent.parent_id)) : null;
+      }
+      return `${account.code ? `${account.code} · ` : ''}${names.join(' / ')}`;
+    };
+    const dialog = showTransactionItemDialog('Select Account', `
+      <input class="txn-item-dialog-search" type="search" placeholder="Search account code or name" aria-label="Search accounts" data-account-search>
+      <div class="txn-item-picker-list" data-account-list></div>
+    `);
+    const search = dialog.backdrop.querySelector('[data-account-search]');
+    const list = dialog.backdrop.querySelector('[data-account-list]');
+    const renderOptions = () => {
+      const query = search.value.trim().toLowerCase();
+      const filtered = candidates.filter(account => accountPath(account).toLowerCase().includes(query));
+      list.innerHTML = filtered.length ? filtered.map(account => `
+        <button type="button" class="txn-item-picker-option" data-account-option="${esc(account.id)}">
+          ${esc(accountPath(account))}
+        </button>
+      `).join('') : '<div class="txn-item-picker-empty">No active posting accounts match this search.</div>';
+    };
+    renderOptions();
+    search.addEventListener('input', renderOptions);
+    list.addEventListener('click', event => {
+      const choice = event.target.closest('[data-account-option]');
+      if (!choice) return;
+      const account = byId.get(choice.dataset.accountOption);
+      const input = row.querySelector('.l-account');
+      const button = row.querySelector('[data-line-account] span');
+      if (input) input.value = account.id;
+      if (button) button.textContent = accountPath(account);
+      dialog.close();
+    });
+    search.focus();
+  };
+
+  const openReportingTags = async row => {
+    let locations;
+    let projects;
+    try {
+      const customerSelector = options.customerSelector;
+      const customerId = customerSelector ? document.querySelector(customerSelector)?.value : '';
+      const projectUrl = customerId
+        ? `lookup/projects/?customer_id=${encodeURIComponent(customerId)}`
+        : 'lookup/projects/';
+      [locations, projects] = await Promise.all([
+        api('lookup/branches/'),
+        api(projectUrl)
+      ]);
+      if (!Array.isArray(locations) || !Array.isArray(projects)) {
+        throw new Error('Reporting tag lookups returned an invalid response.');
+      }
+    } catch (error) {
+      toast(error.message || 'Unable to load reporting tags.', 'err');
+      return;
+    }
+    const currentTags = transactionRowReportingTags(row.querySelector('.l-reporting-tags')?.value);
+    const optionHtml = (items, selected) => [
+      '<option value="">None</option>',
+      ...items.map(item => `<option value="${esc(item.id)}" ${String(item.id) === String(selected || '') ? 'selected' : ''}>${esc(item.name)}</option>`)
+    ].join('');
+    const fields = [];
+    if (locations.length) {
+      fields.push(`<label class="txn-item-tag-field"><span>Location</span><select data-tag-location>${optionHtml(locations, currentTags.Location)}</select></label>`);
+    }
+    if (projects.length) {
+      fields.push(`<label class="txn-item-tag-field"><span>Project</span><select data-tag-project>${optionHtml(projects, currentTags.Project)}</select></label>`);
+    }
+    const dialog = showTransactionItemDialog('Reporting Tags', `
+      ${fields.length ? fields.join('') : '<div class="txn-item-picker-empty">No locations or projects are configured for this organization.</div>'}
+      <div class="txn-item-dialog-actions">
+        <button type="button" data-dialog-close>Cancel</button>
+        <button type="button" class="txn-item-dialog-primary" data-tags-save>Save tags</button>
+      </div>
+    `);
+    dialog.backdrop.querySelector('[data-tags-save]')?.addEventListener('click', () => {
+      const tags = {};
+      const location = dialog.backdrop.querySelector('[data-tag-location]')?.value;
+      const project = dialog.backdrop.querySelector('[data-tag-project]')?.value;
+      if (location) tags.Location = Number(location);
+      if (project) tags.Project = Number(project);
+      const input = row.querySelector('.l-reporting-tags');
+      const button = row.querySelector('[data-line-reporting-tags] span');
+      if (input) input.value = JSON.stringify(tags);
+      if (button) button.textContent = `Reporting Tags${Object.keys(tags).length ? ` (${Object.keys(tags).length})` : ''}`;
+      dialog.close();
+    });
+  };
+
+  const openHsnPicker = (row, items) => {
+    const current = row.querySelector('.l-hsn')?.value || '';
+    const codes = Array.from(new Map(
+      items.filter(item => item.hsn_sac).map(item => [
+        String(item.hsn_sac),
+        { code: String(item.hsn_sac), itemName: item.name || '' }
+      ])
+    ).values());
+    const dialog = showTransactionItemDialog('Select or Enter HSN/SAC', `
+      <label style="display:block;margin-bottom:6px;font-size:12px;font-weight:600;">HSN/SAC code</label>
+      <input class="txn-item-code-input" type="text" maxlength="10" value="${esc(current)}" data-hsn-input aria-label="HSN/SAC code" style="width:100%;box-sizing:border-box;">
+      <div style="font-size:11px;color:var(--tx-muted,#64748b);margin:7px 0 10px;">Choose a code already used by an item, or enter a code for this transaction line.</div>
+      <input class="txn-item-dialog-search" type="search" placeholder="Search item codes" aria-label="Search HSN/SAC codes" data-hsn-search>
+      <div class="txn-item-picker-list" data-hsn-list></div>
+      <div class="txn-item-dialog-actions">
+        <button type="button" data-dialog-close>Cancel</button>
+        <button type="button" class="txn-item-dialog-primary" data-hsn-save>Apply code</button>
+      </div>
+    `);
+    const search = dialog.backdrop.querySelector('[data-hsn-search]');
+    const list = dialog.backdrop.querySelector('[data-hsn-list]');
+    const input = dialog.backdrop.querySelector('[data-hsn-input]');
+    const renderOptions = () => {
+      const query = search.value.trim().toLowerCase();
+      const filtered = codes.filter(entry =>
+        entry.code.toLowerCase().includes(query) || entry.itemName.toLowerCase().includes(query)
+      );
+      list.innerHTML = filtered.length ? filtered.map(entry => `
+        <button type="button" class="txn-item-picker-option" data-hsn-code="${esc(entry.code)}">
+          <strong>${esc(entry.code)}</strong>${entry.itemName ? ` · ${esc(entry.itemName)}` : ''}
+        </button>
+      `).join('') : '<div class="txn-item-picker-empty">No matching item codes. Enter a code above if authorized.</div>';
+    };
+    renderOptions();
+    search.addEventListener('input', renderOptions);
+    list.addEventListener('click', event => {
+      const choice = event.target.closest('[data-hsn-code]');
+      if (choice) input.value = choice.dataset.hsnCode;
+    });
+    dialog.backdrop.querySelector('[data-hsn-save]')?.addEventListener('click', () => {
+      const code = input.value.trim();
+      const hsn = row.querySelector('.l-hsn');
+      const button = row.querySelector('[data-line-hsn] span');
+      if (hsn) hsn.value = code;
+      if (button) button.textContent = `HSN/SAC: ${code || 'Select code'}`;
+      dialog.close();
+    });
+    input.focus();
+  };
+
+  tbody.addEventListener('click', event => {
+    const row = event.target.closest('tr');
+    if (!row || row.parentElement !== tbody) return;
+    const menuButton = event.target.closest('[data-row-menu]');
+    if (menuButton) {
+      event.preventDefault();
+      makeMenu(menuButton, row);
+      return;
+    }
+    if (event.target.closest('[data-line-account]')) {
+      openAccountPicker(row);
+      return;
+    }
+    if (event.target.closest('[data-line-reporting-tags]')) {
+      openReportingTags(row);
+      return;
+    }
+    if (event.target.closest('[data-line-hsn]')) openHsnPicker(row, options.items || []);
+  });
+
+  return { closeMenu: () => openMenu?.close() };
+}
+
 function initItemTableStockTracker(tbody, items, whList, onCalc) {
   const stockCache = {};
 
@@ -13744,8 +14752,10 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const rTaxPricing = rec ? (rec.tax_pricing_type || 'tax_exclusive') : 'tax_exclusive';
   const pendingFiles = [];
 
-  const rowHtml = (l = {}) => `
-    <tr class="ln-rec" style="border-bottom:1px solid var(--bd);">
+  const rowHtml = (l = {}) => l.row_type === 'header'
+    ? renderTransactionSectionRow(l)
+    : `
+    <tr class="ln-rec" data-row-type="item" style="border-bottom:1px solid var(--bd);">
       <td style="width:40px;text-align:center;padding:10px 4px;vertical-align:top;">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;color:#94a3b8;padding-top:6px;">
           <i class="fa-solid fa-grip-vertical" style="cursor:grab;font-size:13px;"></i>
@@ -13760,6 +14770,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
         </select>
         <input class="in l-desc" aria-label="Description" placeholder="Description / details" maxlength="500" value="${esc(l.description || '')}" style="font-size:12px;padding:4px 8px;width:100%;">
         <input type="hidden" class="l-hsn" value="${esc(l.hsn_sac || '')}">
+        ${renderTransactionItemDetails(l)}
       </td>
       ${renderStockQuantityCell(l, items, whList)}
       <td style="width:130px;padding:10px 8px;vertical-align:top;">
@@ -13776,14 +14787,12 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
           <option value="28" ${num(l.gst_rate) === 28 ? 'selected' : ''}>GST [28%]</option>
         </select>
       </td>
-      ${TdsEngine.renderLineCell(l, rTdsMode)}
-      ${TcsEngine.renderLineCell(l, rTcsMode)}
+      ${TdsEngine.renderLineCell(l, DirectTaxControls.lineMode('rec', 'tds', rTdsMode))}
+      ${TcsEngine.renderLineCell(l, DirectTaxControls.lineMode('rec', 'tcs', rTcsMode))}
       <td style="width:120px;padding:10px 8px;text-align:right;font-weight:600;vertical-align:top;" class="l-amt">
         ${(l.line_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
       </td>
-      <td style="width:36px;text-align:center;vertical-align:top;padding-top:14px;">
-        <button type="button" class="btn ic" data-rm-line style="color:var(--tx-muted);font-size:16px;border:none;background:none;cursor:pointer;" title="Remove row">×</button>
-      </td>
+      ${renderTransactionItemActionsCell()}
     </tr>
   `;
 
@@ -13946,15 +14955,19 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
         <!-- Section 2: Item Table -->
         <div class="invoice-card" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div class="transaction-tax-header-content" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
-              <select class="in tax-pricing-select" id="rec-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
-                <option value="tax_exclusive" ${rTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
-                <option value="tax_inclusive" ${rTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
-              </select>
+              <div class="transaction-tax-controls">
+                <select class="in tax-pricing-select" id="rec-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
+                  <option value="tax_exclusive" ${rTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
+                  <option value="tax_inclusive" ${rTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
+                </select>
+                ${DirectTaxControls.renderHeader('rec', rTdsMode, rTcsMode)}
+              </div>
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="recurring-invoices" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${DirectTaxControls.renderModes('rec', rTdsMode, rTcsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-rec-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#0284c7;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 14px;border-radius:6px;">
@@ -13998,6 +15011,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
               <i class="fa-solid fa-circle-plus"></i> Add Items in Bulk
             </button>
           </div>
+          ${DirectTaxControls.renderTransactionFields('rec', DirectTaxControls.initialType(rTdsMode, rTcsMode), rTdsMode, rTdsRate, rTdsSection, rTcsMode, rTcs, rTcsSection)}
         </div>
 
         <!-- Section 3: Calculations & Summary (Two Column Grid) -->
@@ -14047,10 +15061,8 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
               </div>
             </div>
 
-            <!-- TDS Options -->
-            ${TdsEngine.renderTotalsSection('rec', rTdsMode, rTdsRate, rTdsSection)}
-
-            ${TcsEngine.renderModeControls('rec', rTcsMode, rTcs, rTcsSection)}
+            ${DirectTaxControls.renderSummary('rec')}
+            ${DirectTaxControls.renderLegacyControls('rec', rTdsMode, rTdsRate, rTdsSection, rTcsMode, rTcs, rTcsSection)}
 
             <!-- Total Amount ( ₹ ) -->
             <div style="display:flex;justify-content:space-between;align-items:center;padding-top:16px;border-top:2px solid var(--bd);margin-top:14px;">
@@ -14130,8 +15142,23 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const tbody = $('#recurring-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, whList, () => calcRecTotals());
+  bindTransactionItemRowTools(tbody, {
+    itemSelector: '.ln-rec',
+    documentType: 'recurring_invoices',
+    items,
+    renderRow: rowHtml,
+    stockTracker,
+    customerSelector: '#rec-customer',
+    itemToLine: item => ({
+      item: item.id, description: item.name, hsn_sac: item.hsn_sac || '',
+      quantity: 1, rate: item.selling_price || 0,
+      gst_rate: item.gst_rate != null ? num(item.gst_rate) : 18
+    }),
+    onChange: calcRecTotals
+  });
   TdsEngine.bindControls(form, 'rec', tbody.closest('table'), calcRecTotals);
   TcsEngine.bindControls(form, 'rec', tbody.closest('table'), calcRecTotals);
+  DirectTaxControls.bind(form, 'rec', tbody.closest('table'), calcRecTotals);
 
   createSalespersonCustomDropdown($('#rec-salesperson-container', form), rSalesperson, () => {});
   const recAddrMgr = initTransactionAddressManager({
@@ -14349,6 +15376,11 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   tbody.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm-line]');
     if (rm) {
+      if (rm.closest('tr')?.classList.contains('txn-item-section-row')) {
+        rm.closest('tr').remove();
+        calcRecTotals();
+        return;
+      }
       if ($$('.ln-rec', tbody).length > 1) {
         rm.closest('tr').remove();
         calcRecTotals();
@@ -14517,11 +15549,15 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
       location: $('#rec-business-location option:checked', form)?.textContent || 'HO Kottayam',
       branch_id: selectedBusinessLocationId(form, '#rec-business-location'),
       currentNumber: $('#rec-number', form)?.value || '',
-      onSave: result => {
-        const number = typeof result === 'string'
-          ? result
-          : (result?.preview_formatted || result?.formatted || '');
-        if (number) $('#rec-number', form).value = number;
+      previewContext: buildNumberSeriesPreviewContext(form, {
+        date: '#rec-number-date',
+        customer: '#rec-customer',
+        parties,
+        businessLocation: '#rec-business-location'
+      }),
+      onSave: savedItem => {
+        if (id) return;
+        applySavedDocumentNumberPreview(form, '#rec-number', savedItem, recNumberPreview);
       }
     });
   });
@@ -14561,7 +15597,15 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
 
     const discPct = num($('#rec-discount-pct', form)?.value) || 0;
     const lines = [];
-    $$('.ln-rec', tbody).forEach((tr, idx) => {
+    let lineErr = false;
+    Array.from(tbody.children).forEach((tr, idx) => {
+      if (tr.classList.contains('txn-item-section-row')) {
+        const header = transactionSectionPayload(tr, idx + 1);
+        if (header) lines.push(header);
+        else lineErr = true;
+        return;
+      }
+      if (!tr.matches('.ln-rec')) return;
       const itVal = $('.l-item', tr).value;
       const descVal = $('.l-desc', tr).value.trim();
       const qVal = num($('.l-qty', tr).value) || 1;
@@ -14600,6 +15644,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
       const effectiveDiscType = lineDiscVal > 0 ? lineDiscType : 'percent';
 
       lines.push({
+        ...transactionItemDetailPayload(tr),
         item: (itVal && itVal !== '__new_item__') ? Number(itVal) : null,
         warehouse: $('.l-wh-select', tr)?.value || null,
         warehouse_id: $('.l-wh-select', tr)?.value || null,
@@ -14623,11 +15668,13 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
       });
     });
 
-    if (!lines.length) {
+    if (lineErr) return;
+    if (!lines.some(line => line.row_type !== 'header')) {
       toast('At least one line item is required.', 'err');
       return;
     }
 
+    if (!DirectTaxControls.validate(form, 'rec')) return;
     const totals = calcRecTotals();
     const tdsMode = form.querySelector('input[name="rec_tds_mode"]:checked')?.value || 'none';
     const txnTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.rec-tds-rate-select'));
@@ -14655,6 +15702,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
       never_ends: neverEnds,
       payment_terms: $('#rec-payment-terms', form)?.value || 'Due on Receipt',
       tax_pricing_type: $('#rec-tax-pricing', form)?.value || (rec && rec.tax_pricing_type) || 'tax_exclusive',
+      direct_tax_type: DirectTaxControls.getType(form),
       customer_type: 'b2b',
       salesperson: form.querySelector('#rec-salesperson-container select.sp-select')?.value || '',
       subject: ($('#rec-subject', form)?.value || '').trim(),
@@ -15743,8 +16791,10 @@ async function quoteForm(id, targetEl, onDone, extraOpts = {}) {
     </div>`;
   }).join('');
 
-  const rowHtml = (l = {}) => `
-    <tr class="ln-quote" style="border-bottom:1px solid var(--bd);">
+  const rowHtml = (l = {}) => l.row_type === 'header'
+    ? renderTransactionSectionRow(l)
+    : `
+    <tr class="ln-quote" data-row-type="item" style="border-bottom:1px solid var(--bd);">
       <td style="width:50px;text-align:center;padding:10px 4px;vertical-align:top;">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;color:#94a3b8;padding-top:6px;">
           <i class="fa-solid fa-grip-vertical" style="cursor:grab;font-size:13px;"></i>
@@ -15760,6 +16810,7 @@ async function quoteForm(id, targetEl, onDone, extraOpts = {}) {
         <input class="in l-desc" aria-label="Description" placeholder="Description / details" maxlength="500" value="${esc(l.description || '')}" style="font-size:12px;padding:4px 8px;width:100%;">
         <div class="l-stock-badge" style="font-size:11px;color:#0284c7;margin-top:3px;font-weight:500;display:none;"></div>
         <input type="hidden" class="l-hsn" value="${esc(l.hsn_sac || '')}">
+        ${renderTransactionItemDetails(l)}
       </td>
 ${renderStockQuantityCell(l, items, whList)}
       <td style="width:110px;padding:10px 8px;vertical-align:top;">
@@ -15776,14 +16827,12 @@ ${renderStockQuantityCell(l, items, whList)}
           <option value="28" ${num(l.gst_rate) === 28 ? 'selected' : ''}>GST [28%]</option>
         </select>
       </td>
-      ${TdsEngine.renderLineCell(l, qTdsMode)}
-      ${TcsEngine.renderLineCell(l, qTcsMode)}
+      ${TdsEngine.renderLineCell(l, DirectTaxControls.lineMode('q', 'tds', qTdsMode))}
+      ${TcsEngine.renderLineCell(l, DirectTaxControls.lineMode('q', 'tcs', qTcsMode))}
       <td style="width:100px;padding:10px 8px;text-align:right;font-weight:600;vertical-align:top;" class="l-amt">
         ${(l.line_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
       </td>
-      <td style="width:36px;text-align:center;vertical-align:top;padding-top:14px;">
-        <button type="button" class="btn ic" data-rm-line style="color:var(--tx-muted);font-size:16px;border:none;background:none;cursor:pointer;" title="Remove row">×</button>
-      </td>
+      ${renderTransactionItemActionsCell()}
     </tr>
   `;
 
@@ -16223,15 +17272,19 @@ ${renderStockQuantityCell(l, items, whList)}
         <!-- Section 2: Item Table -->
         <div class="form-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div class="transaction-tax-header-content" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
-              <select class="in tax-pricing-select" id="q-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
-                <option value="tax_exclusive" ${qTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
-                <option value="tax_inclusive" ${qTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
-              </select>
+              <div class="transaction-tax-controls">
+                <select class="in tax-pricing-select" id="q-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
+                  <option value="tax_exclusive" ${qTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
+                  <option value="tax_inclusive" ${qTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
+                </select>
+                ${DirectTaxControls.renderHeader('q', qTdsMode, qTcsMode)}
+              </div>
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="quotes" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${DirectTaxControls.renderModes('q', qTdsMode, qTcsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-quote-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#2563eb;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 12px;border-radius:6px;">
@@ -16273,6 +17326,7 @@ ${renderStockQuantityCell(l, items, whList)}
               <i class="fa-solid fa-circle-plus"></i> Add Items in Bulk
             </button>
           </div>
+          ${DirectTaxControls.renderTransactionFields('q', DirectTaxControls.initialType(qTdsMode, qTcsMode), qTdsMode, qTdsRate, qTdsSection, qTcsMode, qTcsRate, qTcsSection)}
         </div>
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:28px;">
@@ -16294,8 +17348,8 @@ ${renderStockQuantityCell(l, items, whList)}
               <span id="q-subtotal-val" style="font-size:16px;font-weight:700;">0.00</span>
             </div>
 
-            ${TdsEngine.renderTotalsSection('q', qTdsMode, qTdsRate, qTdsSection)}
-            ${TcsEngine.renderModeControls('q', qTcsMode, qTcsRate, qTcsSection)}
+            ${DirectTaxControls.renderSummary('q')}
+            ${DirectTaxControls.renderLegacyControls('q', qTdsMode, qTdsRate, qTdsSection, qTcsMode, qTcsRate, qTcsSection)}
 
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
               <div style="display:flex;align-items:center;gap:6px;">
@@ -16379,6 +17433,20 @@ ${renderStockQuantityCell(l, items, whList)}
   const tbody = $('#quote-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, whList, () => calcQuote());
+  bindTransactionItemRowTools(tbody, {
+    itemSelector: '.ln-quote',
+    documentType: 'quotes',
+    items,
+    renderRow: rowHtml,
+    stockTracker,
+    customerSelector: '#q-customer',
+    itemToLine: item => ({
+      item: item.id, description: item.name, hsn_sac: item.hsn_sac || '',
+      quantity: 1, rate: item.selling_price || 0,
+      gst_rate: item.gst_rate != null ? num(item.gst_rate) : 18
+    }),
+    onChange: calcQuote
+  });
 
   createSalespersonCustomDropdown($('#q-salesperson-container', form), qSalesperson, () => {});
   function updateProjectFilter() {
@@ -16540,9 +17608,16 @@ ${renderStockQuantityCell(l, items, whList)}
       series: $('#q-series', form)?.value || 'Default Transaction Series',
       location: $('#q-location', form)?.value || 'HO Kottayam',
       branch_id: selectedBusinessLocationId(form, '#q-business-location'),
-      onSave: (resOrPfx, next) => {
-        const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-        if (val) $('#q-number', form).value = val;
+      previewContext: buildNumberSeriesPreviewContext(form, {
+        date: '#q-date',
+        customer: '#q-customer',
+        customerType: '#q-customer-type',
+        parties,
+        businessLocation: '#q-business-location'
+      }),
+      onSave: savedItem => {
+        if (id) return;
+        applySavedDocumentNumberPreview(form, '#q-number', savedItem, form._docPreview);
       }
     });
   });
@@ -16686,6 +17761,11 @@ ${renderStockQuantityCell(l, items, whList)}
   tbody.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm-line]');
     if (rm) {
+      if (rm.closest('tr')?.classList.contains('txn-item-section-row')) {
+        rm.closest('tr').remove();
+        calcQuote();
+        return;
+      }
       if ($$('.ln-quote', tbody).length > 1) {
         rm.closest('tr').remove();
         calcQuote();
@@ -16728,6 +17808,7 @@ ${renderStockQuantityCell(l, items, whList)}
 
   TdsEngine.bindControls(form, 'q', tbody.closest('table'), calcQuote);
   TcsEngine.bindControls(form, 'q', tbody.closest('table'), calcQuote);
+  DirectTaxControls.bind(form, 'q', tbody.closest('table'), calcQuote);
   $$('.btn-tax-mode', form).forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -16942,7 +18023,15 @@ ${renderStockQuantityCell(l, items, whList)}
     }
 
     const lines = [];
-    $$('.ln-quote', tbody).forEach((tr, idx) => {
+    let lineErr = false;
+    Array.from(tbody.children).forEach((tr, idx) => {
+      if (tr.classList.contains('txn-item-section-row')) {
+        const header = transactionSectionPayload(tr, idx + 1);
+        if (header) lines.push(header);
+        else lineErr = true;
+        return;
+      }
+      if (!tr.matches('.ln-quote')) return;
       const itVal = $('.l-item', tr).value;
       const descVal = $('.l-desc', tr).value.trim();
       const qVal = num($('.l-qty', tr).value) || 1;
@@ -16965,6 +18054,7 @@ ${renderStockQuantityCell(l, items, whList)}
       const lTot = r2(taxable * (1 + gVal / 100));
 
       lines.push({
+        ...transactionItemDetailPayload(tr),
         item: (itVal && itVal !== '__new_item__') ? Number(itVal) : null,
         warehouse: $('.l-wh-select', tr)?.value || null,
         warehouse_id: $('.l-wh-select', tr)?.value || null,
@@ -16989,11 +18079,13 @@ ${renderStockQuantityCell(l, items, whList)}
       });
     });
 
-    if (!lines.length) {
+    if (lineErr) return;
+    if (!lines.some(line => line.row_type !== 'header')) {
       toast('At least one line item is required.', 'err');
       return;
     }
 
+    if (!DirectTaxControls.validate(form, 'q')) return;
     const totals = calcQuote();
     const custObj = parties.find(p => String(p.id) === String(custId));
     const selectedTdsMode = form.querySelector('input[name="q_tds_mode"]:checked')?.value || 'none';
@@ -17001,7 +18093,8 @@ ${renderStockQuantityCell(l, items, whList)}
     const quoteTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.q-tds-rate-select'));
     const quoteTdsRate = quoteTdsMode === 'transaction' ? quoteTdsConfig.rate : 0;
     const quoteTcsConfig = TcsEngine.getDocumentSettings(form, 'q');
-    const legacyTaxType = quoteTcsConfig.mode === 'transaction' && quoteTdsMode === 'none' ? 'tcs' : 'tds';
+    const legacyTaxType = DirectTaxControls.getType(form);
+    const quoteTaxType = legacyTaxType === 'tcs' ? 'tcs' : 'tds';
 
     const payload = {
       customer: Number(custId),
@@ -17024,8 +18117,9 @@ ${renderStockQuantityCell(l, items, whList)}
       subject: ($('#q-subject', form)?.value || '').trim(),
       notes: $('#q-notes', form).value.trim(),
       terms: $('#q-terms', form).value.trim(),
-      tax_type: legacyTaxType,
-      tds_tcs_tax: legacyTaxType === 'tcs' ? quoteTcsConfig.rate : quoteTdsRate,
+      tax_type: quoteTaxType,
+      direct_tax_type: legacyTaxType,
+      tds_tcs_tax: legacyTaxType === 'tcs' ? quoteTcsConfig.rate : (legacyTaxType === 'tds' ? quoteTdsRate : 0),
       tds_mode: quoteTdsMode,
       tds_tax_rate: quoteTdsRate,
       tds_section: quoteTdsMode === 'transaction' ? quoteTdsConfig.section : '',
@@ -17204,8 +18298,10 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
   const soLines = (rec && rec.lines && rec.lines.length) ? rec.lines : ((srcQuote && srcQuote.lines && srcQuote.lines.length) ? srcQuote.lines : [{ quantity: 1, rate: 0, discount_percent: 0, gst_rate: 18 }]);
   const pendingFiles = [];
 
-  const rowHtml = (l = {}) => `
-    <tr class="ln-so" style="border-bottom:1px solid var(--bd);">
+  const rowHtml = (l = {}) => l.row_type === 'header'
+    ? renderTransactionSectionRow(l)
+    : `
+    <tr class="ln-so" data-row-type="item" style="border-bottom:1px solid var(--bd);">
       <td style="width:50px;text-align:center;padding:10px 4px;vertical-align:top;">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;color:#94a3b8;padding-top:6px;">
           <i class="fa-solid fa-grip-vertical" style="cursor:grab;font-size:13px;"></i>
@@ -17220,6 +18316,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
         </select>
         <input class="in l-desc" aria-label="Description" placeholder="Description / details" maxlength="500" value="${esc(l.description || '')}" style="font-size:12px;padding:4px 8px;width:100%;">
         <input type="hidden" class="l-hsn" value="${esc(l.hsn_sac || '')}">
+        ${renderTransactionItemDetails(l)}
       </td>
       ${renderStockQuantityCell(l, items, warehouses)}
       <td style="width:110px;padding:10px 8px;vertical-align:top;">
@@ -17236,14 +18333,12 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
           <option value="28" ${num(l.gst_rate) === 28 ? 'selected' : ''}>GST [28%]</option>
         </select>
       </td>
-      ${TdsEngine.renderLineCell(l, soTdsMode)}
-      ${TcsEngine.renderLineCell(l, soTcsMode)}
+      ${TdsEngine.renderLineCell(l, DirectTaxControls.lineMode('so', 'tds', soTdsMode))}
+      ${TcsEngine.renderLineCell(l, DirectTaxControls.lineMode('so', 'tcs', soTcsMode))}
       <td style="width:100px;padding:10px 8px;text-align:right;font-weight:600;vertical-align:top;" class="l-amt">
         ${(l.line_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
       </td>
-      <td style="width:36px;text-align:center;vertical-align:top;padding-top:14px;">
-        <button type="button" class="btn ic" data-rm-line style="color:var(--tx-muted);font-size:16px;border:none;background:none;cursor:pointer;" title="Remove row">×</button>
-      </td>
+      ${renderTransactionItemActionsCell()}
     </tr>
   `;
 
@@ -17356,15 +18451,19 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
         <!-- Section 2: Item Table -->
         <div class="form-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div class="transaction-tax-header-content" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
-              <select class="in tax-pricing-select" id="so-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
-                <option value="tax_exclusive" ${soTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
-                <option value="tax_inclusive" ${soTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
-              </select>
+              <div class="transaction-tax-controls">
+                <select class="in tax-pricing-select" id="so-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
+                  <option value="tax_exclusive" ${soTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
+                  <option value="tax_inclusive" ${soTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
+                </select>
+                ${DirectTaxControls.renderHeader('so', soTdsMode, soTcsMode)}
+              </div>
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="sales-orders" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${DirectTaxControls.renderModes('so', soTdsMode, soTcsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-so-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#2563eb;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 12px;border-radius:6px;">
@@ -17406,6 +18505,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
               <i class="fa-solid fa-layer-group" style="margin-right:4px;"></i> Add Items in Bulk
             </button>
           </div>
+          ${DirectTaxControls.renderTransactionFields('so', DirectTaxControls.initialType(soTdsMode, soTcsMode), soTdsMode, soTdsRate, soTdsSection, soTcsMode, soTcsRate, soTcsSection)}
         </div>
 
         <div style="display:grid;grid-template-columns:1fr 380px;gap:40px;margin-top:36px;">
@@ -17440,8 +18540,8 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
                 <span id="so-subtotal-val" style="font-weight:600;color:#0f172a;">0.00</span>
               </div>
               <div id="so-tax-rows" style="display:flex;flex-direction:column;gap:8px;"></div>
-              ${TdsEngine.renderTotalsSection('so', soTdsMode, soTdsRate, soTdsSection)}
-              ${TcsEngine.renderModeControls('so', soTcsMode, soTcsRate, soTcsSection)}
+              ${DirectTaxControls.renderSummary('so')}
+              ${DirectTaxControls.renderLegacyControls('so', soTdsMode, soTdsRate, soTdsSection, soTcsMode, soTcsRate, soTcsSection)}
               <div style="border-top:2px solid #0f172a;padding-top:12px;margin-top:4px;display:flex;justify-content:space-between;align-items:baseline;">
                 <span style="font-size:16px;font-weight:700;color:#0f172a;">Total (₹)</span>
                 <span id="so-grandtotal-val" style="font-size:22px;font-weight:800;color:#0f172a;">0.00</span>
@@ -17471,8 +18571,23 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
   const tbody = $('#so-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, warehouses, () => calcSo());
+  bindTransactionItemRowTools(tbody, {
+    itemSelector: '.ln-so',
+    documentType: 'sales_orders',
+    items,
+    renderRow: rowHtml,
+    stockTracker,
+    customerSelector: '#so-customer',
+    itemToLine: item => ({
+      item: item.id, description: item.name, hsn_sac: item.hsn_sac || '',
+      quantity: 1, rate: item.selling_price || 0,
+      gst_rate: item.gst_rate != null ? num(item.gst_rate) : 18
+    }),
+    onChange: calcSo
+  });
   TdsEngine.bindControls(form, 'so', tbody.closest('table'), calcSo);
   TcsEngine.bindControls(form, 'so', tbody.closest('table'), calcSo);
+  DirectTaxControls.bind(form, 'so', tbody.closest('table'), calcSo);
 
   createSalespersonCustomDropdown($('#so-salesperson-container', form), soSalesperson, () => {});
   const soAddrMgr = initTransactionAddressManager({
@@ -17495,9 +18610,16 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
       series: $('#so-series', form)?.value || 'Default Transaction Series',
       location: $('#so-location', form)?.value || 'HO Kottayam',
       branch_id: selectedBusinessLocationId(form, '#so-business-location'),
-      onSave: (resOrPfx, next) => {
-        const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-        if (val) $('#so-number', form).value = val;
+      previewContext: buildNumberSeriesPreviewContext(form, {
+        date: '#so-date',
+        customer: '#so-customer',
+        customerType: '#so-customer-type',
+        parties,
+        businessLocation: '#so-business-location'
+      }),
+      onSave: savedItem => {
+        if (id) return;
+        applySavedDocumentNumberPreview(form, '#so-number', savedItem, form._docPreview);
       }
     });
   });
@@ -17747,6 +18869,11 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
   tbody.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm-line]');
     if (rm) {
+      if (rm.closest('tr')?.classList.contains('txn-item-section-row')) {
+        rm.closest('tr').remove();
+        calcSo();
+        return;
+      }
       if ($$('.ln-so', tbody).length > 1) {
         rm.closest('tr').remove();
         calcSo();
@@ -17823,7 +18950,14 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
 
     const lines = [];
     let lineErr = false;
-    $$('.ln-so', tbody).forEach(tr => {
+    Array.from(tbody.children).forEach((tr, idx) => {
+      if (tr.classList.contains('txn-item-section-row')) {
+        const header = transactionSectionPayload(tr, idx + 1);
+        if (header) lines.push(header);
+        else lineErr = true;
+        return;
+      }
+      if (!tr.matches('.ln-so')) return;
       const itVal = $('.l-item', tr).value;
       const descVal = $('.l-desc', tr).value.trim();
       const qtyVal = num($('.l-qty', tr).value) || 0;
@@ -17837,6 +18971,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
       const lineTdsConfig = TdsEngine.getLineTaxConfig(tr);
       const lineTcsConfig = TcsEngine.getLineTaxConfig(tr);
       lines.push({
+        ...transactionItemDetailPayload(tr),
         item: itVal || null,
         warehouse: $('.l-wh-select', tr)?.value || null,
         warehouse_id: $('.l-wh-select', tr)?.value || null,
@@ -17859,11 +18994,12 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
       });
     });
 
-    if (lineErr || !lines.length) {
+    if (lineErr || !lines.some(line => line.row_type !== 'header')) {
       toast('Please enter a description or select an item for each row.', 'err');
       return;
     }
 
+    if (!DirectTaxControls.validate(form, 'so')) return;
     const soTdsModeValue = form.querySelector('input[name="so_tds_mode"]:checked')?.value || 'none';
     const soTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.so-tds-rate-select'));
     const soTcsConfig = TcsEngine.getDocumentSettings(form, 'so');
@@ -17896,6 +19032,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
       signature_title: $('#so-signature-title', form)?.value || '',
       source_quote: srcQuote ? srcQuote.id : (rec ? rec.source_quote_id : null),
       custom_fields_data: collectCustomFieldsData(form),
+      direct_tax_type: DirectTaxControls.getType(form),
       tds_mode: soTdsModeValue,
       tds_tax_rate: soTdsModeValue === 'transaction' ? soTdsConfig.rate : 0,
       tds_section: soTdsModeValue === 'transaction' ? soTdsConfig.section : '',
@@ -18794,8 +19931,10 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
   const poTcsSection = rec ? (rec.tcs_section || '') : '';
   const poLines = (rec && rec.lines && rec.lines.length) ? rec.lines : [{ quantity: 1, rate: 0, discount_percent: 0, gst_rate: 18 }];
 
-  const rowHtml = (l = {}) => `
-    <tr class="ln-po" style="border-bottom:1px solid var(--bd);">
+  const rowHtml = (l = {}) => l.row_type === 'header'
+    ? renderTransactionSectionRow(l)
+    : `
+    <tr class="ln-po" data-row-type="item" style="border-bottom:1px solid var(--bd);">
       <td style="width:50px;text-align:center;padding:10px 4px;vertical-align:top;">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;color:#94a3b8;padding-top:6px;">
           <i class="fa-solid fa-grip-vertical" style="cursor:grab;font-size:13px;"></i>
@@ -18810,6 +19949,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
         </select>
         <input class="in l-desc" aria-label="Description" placeholder="Description / details" maxlength="500" value="${esc(l.description || '')}" style="font-size:12px;padding:4px 8px;width:100%;">
         <input type="hidden" class="l-hsn" value="${esc(l.hsn_sac || '')}">
+        ${renderTransactionItemDetails(l)}
       </td>
       ${renderStockQuantityCell(l, items, warehouses)}
       <td style="width:110px;padding:10px 8px;vertical-align:top;">
@@ -18826,14 +19966,12 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
           <option value="28" ${num(l.gst_rate) === 28 ? 'selected' : ''}>GST [28%]</option>
         </select>
       </td>
-      ${TdsEngine.renderLineCell(l, poTdsMode)}
-      ${TcsEngine.renderLineCell(l, poTcsMode)}
+      ${TdsEngine.renderLineCell(l, DirectTaxControls.lineMode('po', 'tds', poTdsMode))}
+      ${TcsEngine.renderLineCell(l, DirectTaxControls.lineMode('po', 'tcs', poTcsMode))}
       <td style="width:100px;padding:10px 8px;text-align:right;font-weight:600;vertical-align:top;" class="l-amt">
         ${(l.line_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
       </td>
-      <td style="width:36px;text-align:center;vertical-align:top;padding-top:14px;">
-        <button type="button" class="btn ic" data-rm-line style="color:var(--tx-muted);font-size:16px;border:none;background:none;cursor:pointer;" title="Remove row">×</button>
-      </td>
+      ${renderTransactionItemActionsCell()}
     </tr>
   `;
 
@@ -18943,15 +20081,19 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
 
         <div style="margin-top:20px;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div class="transaction-tax-header-content" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
-              <select class="in tax-pricing-select btn-po-tax-mode" id="po-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
-                <option value="tax_exclusive" ${poTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
-                <option value="tax_inclusive" ${poTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
-              </select>
+              <div class="transaction-tax-controls">
+                <select class="in tax-pricing-select btn-po-tax-mode" id="po-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
+                  <option value="tax_exclusive" ${poTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
+                  <option value="tax_inclusive" ${poTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
+                </select>
+                ${DirectTaxControls.renderHeader('po', poTdsMode, poTcsMode)}
+              </div>
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="purchase-orders" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${DirectTaxControls.renderModes('po', poTdsMode, poTcsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-po-scan" style="background:none;border:none;color:#2563eb;font-weight:500;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -18993,6 +20135,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
               <i class="fa-solid fa-layer-group" style="margin-right:4px;"></i> Add Items in Bulk
             </button>
           </div>
+          ${DirectTaxControls.renderTransactionFields('po', DirectTaxControls.initialType(poTdsMode, poTcsMode), poTdsMode, poTdsRate, poTdsSection, poTcsMode, poTcsRate, poTcsSection)}
         </div>
 
         <div style="display:grid;grid-template-columns:1fr 380px;gap:40px;margin-top:36px;">
@@ -19027,8 +20170,8 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
                 <span id="po-subtotal-val" style="font-weight:600;color:#0f172a;">0.00</span>
               </div>
               <div id="po-tax-rows" style="display:flex;flex-direction:column;gap:8px;"></div>
-              ${TdsEngine.renderTotalsSection('po', poTdsMode, poTdsRate, poTdsSection)}
-              ${TcsEngine.renderModeControls('po', poTcsMode, poTcsRate, poTcsSection)}
+              ${DirectTaxControls.renderSummary('po')}
+              ${DirectTaxControls.renderLegacyControls('po', poTdsMode, poTdsRate, poTdsSection, poTcsMode, poTcsRate, poTcsSection)}
               <div style="border-top:2px solid #0f172a;padding-top:12px;margin-top:4px;display:flex;justify-content:space-between;align-items:baseline;">
                 <span style="font-size:16px;font-weight:700;color:#0f172a;">Total (₹)</span>
                 <span id="po-grandtotal-val" style="font-size:22px;font-weight:800;color:#0f172a;">0.00</span>
@@ -19056,8 +20199,22 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
   const tbody = $('#po-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, warehouses, () => calcPo());
+  bindTransactionItemRowTools(tbody, {
+    itemSelector: '.ln-po',
+    documentType: 'purchase_orders',
+    items,
+    renderRow: rowHtml,
+    stockTracker,
+    itemToLine: item => ({
+      item: item.id, description: item.name, hsn_sac: item.hsn_sac || '',
+      quantity: 1, rate: item.purchase_price || item.selling_price || 0,
+      gst_rate: item.gst_rate != null ? num(item.gst_rate) : 18
+    }),
+    onChange: calcPo
+  });
   TdsEngine.bindControls(form, 'po', tbody.closest('table'), calcPo);
   TcsEngine.bindControls(form, 'po', tbody.closest('table'), calcPo);
+  DirectTaxControls.bind(form, 'po', tbody.closest('table'), calcPo);
 
   const poAddrMgr = initTransactionAddressManager({
     form,
@@ -19080,9 +20237,15 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
       series: $('#po-series', form)?.value || 'Default Transaction Series',
       location: $('#po-location', form)?.value || 'HO Kottayam',
       branch_id: selectedBusinessLocationId(form, '#po-business-location'),
-      onSave: (resOrPfx, next) => {
-        const val = (typeof next === 'string' && next) || (resOrPfx && typeof resOrPfx === 'object' && (resOrPfx.preview_formatted || resOrPfx.formatted)) || (typeof resOrPfx === 'string' ? resOrPfx : '');
-        if (val) $('#po-number', form).value = val;
+      previewContext: buildNumberSeriesPreviewContext(form, {
+        date: '#po-date',
+        customer: '#po-vendor',
+        parties,
+        businessLocation: '#po-business-location'
+      }),
+      onSave: savedItem => {
+        if (id) return;
+        applySavedDocumentNumberPreview(form, '#po-number', savedItem, form._docPreview);
       }
     });
   };
@@ -19347,6 +20510,11 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
   tbody.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm-line]');
     if (rm) {
+      if (rm.closest('tr')?.classList.contains('txn-item-section-row')) {
+        rm.closest('tr').remove();
+        calcPo();
+        return;
+      }
       if ($$('.ln-po', tbody).length > 1) {
         rm.closest('tr').remove();
         calcPo();
@@ -19402,7 +20570,14 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
 
     const lines = [];
     let lineErr = false;
-    $$('.ln-po', tbody).forEach(tr => {
+    Array.from(tbody.children).forEach((tr, idx) => {
+      if (tr.classList.contains('txn-item-section-row')) {
+        const header = transactionSectionPayload(tr, idx + 1);
+        if (header) lines.push(header);
+        else lineErr = true;
+        return;
+      }
+      if (!tr.matches('.ln-po')) return;
       const itVal = $('.l-item', tr).value;
       const descVal = $('.l-desc', tr).value.trim();
       const qtyVal = num($('.l-qty', tr).value) || 0;
@@ -19416,6 +20591,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
       const lineTdsConfig = TdsEngine.getLineTaxConfig(tr);
       const lineTcsConfig = TcsEngine.getLineTaxConfig(tr);
       lines.push({
+        ...transactionItemDetailPayload(tr),
         item: itVal || null,
         warehouse: $('.l-wh-select', tr)?.value || null,
         warehouse_id: $('.l-wh-select', tr)?.value || null,
@@ -19438,11 +20614,12 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
       });
     });
 
-    if (lineErr || !lines.length) {
+    if (lineErr || !lines.some(line => line.row_type !== 'header')) {
       toast('Please enter a description or select an item for each row.', 'err');
       return;
     }
 
+    if (!DirectTaxControls.validate(form, 'po')) return;
     const poTdsModeValue = form.querySelector('input[name="po_tds_mode"]:checked')?.value || 'none';
     const poTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.po-tds-rate-select'));
     const poTcsConfig = TcsEngine.getDocumentSettings(form, 'po');
@@ -19470,6 +20647,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
       signed_by: $('#po-signed-by', form)?.value || '',
       signature_title: $('#po-signature-title', form)?.value || '',
       custom_fields_data: collectCustomFieldsData(form),
+      direct_tax_type: DirectTaxControls.getType(form),
       tds_mode: poTdsModeValue,
       tds_tax_rate: poTdsModeValue === 'transaction' ? poTdsConfig.rate : 0,
       tds_section: poTdsModeValue === 'transaction' ? poTdsConfig.section : '',
@@ -19607,8 +20785,10 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const invTdsSection = rec ? (rec.tds_section || '') : (srcQuote ? (srcQuote.tds_section || '') : (srcSO ? (srcSO.tds_section || '') : ''));
   const pendingFiles = [];
 
-  const rowHtml = (l = {}) => `
-    <tr class="ln-invoice" style="border-bottom:1px solid var(--bd);">
+  const rowHtml = (l = {}) => l.row_type === 'header'
+    ? renderTransactionSectionRow(l)
+    : `
+    <tr class="ln-invoice" data-row-type="item" style="border-bottom:1px solid var(--bd);">
       <td style="width:40px;text-align:center;padding:10px 4px;vertical-align:top;">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;color:#94a3b8;padding-top:6px;">
           <i class="fa-solid fa-grip-vertical" style="cursor:grab;font-size:13px;"></i>
@@ -19623,6 +20803,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         </select>
         <input class="in l-desc" aria-label="Description" placeholder="Description / details" maxlength="500" value="${esc(l.description || '')}" style="font-size:12px;padding:4px 8px;width:100%;">
         <input type="hidden" class="l-hsn" value="${esc(l.hsn_sac || '')}">
+        ${renderTransactionItemDetails(l)}
       </td>
       ${renderStockQuantityCell(l, items, whList)}
       <td style="width:130px;padding:10px 8px;vertical-align:top;">
@@ -19639,14 +20820,12 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
           <option value="28" ${num(l.gst_rate) === 28 ? 'selected' : ''}>GST [28%]</option>
         </select>
       </td>
-      ${TdsEngine.renderLineCell(l, invTdsMode)}
-      ${TcsEngine.renderLineCell(l, invTcsMode)}
+      ${TdsEngine.renderLineCell(l, DirectTaxControls.lineMode('inv', 'tds', invTdsMode))}
+      ${TcsEngine.renderLineCell(l, DirectTaxControls.lineMode('inv', 'tcs', invTcsMode))}
       <td style="width:120px;padding:10px 8px;text-align:right;font-weight:600;vertical-align:top;" class="l-amt">
         ${(l.line_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
       </td>
-      <td style="width:36px;text-align:center;vertical-align:top;padding-top:14px;">
-        <button type="button" class="btn ic" data-rm-line style="color:var(--tx-muted);font-size:16px;border:none;background:none;cursor:pointer;" title="Remove row">×</button>
-      </td>
+      ${renderTransactionItemActionsCell()}
     </tr>
   `;
 
@@ -19767,15 +20946,19 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         <!-- Section 2: Item Table -->
         <div class="form-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div class="transaction-tax-header-content" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
-              <select class="in tax-pricing-select" id="inv-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
-                <option value="tax_exclusive" ${invTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
-                <option value="tax_inclusive" ${invTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
-              </select>
+              <div class="transaction-tax-controls">
+                <select class="in tax-pricing-select" id="inv-tax-pricing" name="tax_pricing_type" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;" title="Tax Pricing Type">
+                  <option value="tax_exclusive" ${invTaxPricing === 'tax_exclusive' ? 'selected' : ''}>Tax Exclusive</option>
+                  <option value="tax_inclusive" ${invTaxPricing === 'tax_inclusive' ? 'selected' : ''}>Tax Inclusive</option>
+                </select>
+                ${DirectTaxControls.renderHeader('inv', invTdsMode, invTcsMode)}
+              </div>
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="invoices" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${DirectTaxControls.renderModes('inv', invTdsMode, invTcsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-inv-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#2563eb;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 12px;border-radius:6px;">
@@ -19819,6 +21002,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
               <i class="fa-solid fa-circle-plus"></i> Add Items in Bulk
             </button>
           </div>
+          ${DirectTaxControls.renderTransactionFields('inv', DirectTaxControls.initialType(invTdsMode, invTcsMode), invTdsMode, invTdsRate, invTdsSection, invTcsMode, invTcs, invTcsSection)}
         </div>
 
         <!-- Section 3: Calculations & Summary (Two Column Grid) -->
@@ -19856,7 +21040,8 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
               </div>
             </div>
 
-            ${TdsEngine.renderTotalsSection('inv', invTdsMode, invTdsRate, invTdsSection)}
+            ${DirectTaxControls.renderSummary('inv')}
+            ${DirectTaxControls.renderLegacyControls('inv', invTdsMode, invTdsRate, invTdsSection, invTcsMode, invTcs, invTcsSection)}
 
             <!-- Adjustment -->
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
@@ -19869,8 +21054,6 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
                 <span id="inv-adj-display" style="font-weight:600;min-width:65px;text-align:right;color:#0f172a;font-size:13px;">0.00</span>
               </div>
             </div>
-
-            ${TcsEngine.renderModeControls('inv', invTcsMode, invTcs, invTcsSection)}
 
             <!-- Total Amount ( ₹ ) -->
             <div style="display:flex;justify-content:space-between;align-items:center;padding-top:16px;border-top:2px solid var(--bd);margin-top:14px;">
@@ -19938,6 +21121,20 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const tbody = $('#invoice-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, whList, () => calcInvoice());
+  bindTransactionItemRowTools(tbody, {
+    itemSelector: '.ln-invoice',
+    documentType: 'invoices',
+    items,
+    renderRow: rowHtml,
+    stockTracker,
+    customerSelector: '#inv-customer',
+    itemToLine: item => ({
+      item: item.id, description: item.name, hsn_sac: item.hsn_sac || '',
+      quantity: 1, rate: item.selling_price || 0,
+      gst_rate: item.gst_rate != null ? num(item.gst_rate) : 18
+    }),
+    onChange: calcInvoice
+  });
 
   createSalespersonCustomDropdown($('#inv-salesperson-container', form), invSalesperson, () => {});
   const invAddrMgr = initTransactionAddressManager({
@@ -19957,10 +21154,16 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
       series: $('#inv-series', form)?.value || (rec && rec.transaction_series) || 'Default Transaction Series',
       location: $('#inv-location', form)?.value || 'HO Kottayam',
       branch_id: selectedBusinessLocationId(form, '#inv-business-location'),
-      onSave: (res) => {
-        if (res && res.preview_formatted) {
-          $('#inv-number', form).value = res.preview_formatted;
-        }
+      previewContext: buildNumberSeriesPreviewContext(form, {
+        date: '#inv-date',
+        customer: '#inv-customer',
+        customerType: '#inv-customer-type',
+        parties,
+        businessLocation: '#inv-business-location'
+      }),
+      onSave: savedItem => {
+        if (id) return;
+        applySavedDocumentNumberPreview(form, '#inv-number', savedItem, form._docPreview);
       }
     });
   };
@@ -20194,6 +21397,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   $('#inv-adj-val', form)?.addEventListener('input', calcInvoice);
   TcsEngine.bindControls(form, 'inv', tbody.closest('table'), calcInvoice);
   TdsEngine.bindControls(form, 'inv', tbody.closest('table'), calcInvoice);
+  DirectTaxControls.bind(form, 'inv', tbody.closest('table'), calcInvoice);
 
   $$('.btn-tax-mode', form).forEach(btn => {
     btn.addEventListener('click', (e) => {
@@ -20289,6 +21493,11 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   tbody.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm-line]');
     if (rm) {
+      if (rm.closest('tr')?.classList.contains('txn-item-section-row')) {
+        rm.closest('tr').remove();
+        calcInvoice();
+        return;
+      }
       if ($$('.ln-invoice', tbody).length > 1) {
         rm.closest('tr').remove();
         calcInvoice();
@@ -20340,15 +21549,20 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   if (recBtn) {
     recBtn.addEventListener('click', () => {
       const custId = $('#inv-customer', form) ? $('#inv-customer', form).value : '';
-      const lines = $$('.ln-invoice', form).map(tr => ({
-        item: $('.l-item', tr) ? $('.l-item', tr).value : null,
-        description: $('.l-desc', tr) ? $('.l-desc', tr).value : '',
-        hsn_sac: $('.l-hsn', tr) ? $('.l-hsn', tr).value : '',
-        quantity: num($('.l-qty', tr) ? $('.l-qty', tr).value : 1) || 1,
-        rate: num($('.l-rate', tr) ? $('.l-rate', tr).value : 0) || 0,
-        discount_percent: num($('#inv-discount-pct', form)?.value) || 0,
-        gst_rate: num($('.l-gst', tr) ? $('.l-gst', tr).value : 18) || 18
-      }));
+        const lines = Array.from(tbody.children).map((tr, idx) => {
+          if (tr.classList.contains('txn-item-section-row')) return transactionSectionPayload(tr, idx + 1);
+          if (!tr.matches('.ln-invoice')) return null;
+          return {
+            ...transactionItemDetailPayload(tr),
+            item: $('.l-item', tr)?.value || null,
+            description: $('.l-desc', tr)?.value || '',
+            hsn_sac: $('.l-hsn', tr)?.value || '',
+            quantity: num($('.l-qty', tr)?.value) || 1,
+            rate: num($('.l-rate', tr)?.value) || 0,
+            discount_percent: num($('#inv-discount-pct', form)?.value) || 0,
+            gst_rate: num($('.l-gst', tr)?.value) || 0
+          };
+        }).filter(Boolean);
       const totals = calcInvoice();
       const custObj = parties.find(p => String(p.id) === String(custId));
       recurringInvoiceForm({
@@ -20386,7 +21600,14 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
     const discPct = num($('#inv-discount-pct', form)?.value) || 0;
     const lines = [];
     let lineErr = false;
-    $$('.ln-invoice', tbody).forEach(tr => {
+    Array.from(tbody.children).forEach((tr, idx) => {
+      if (tr.classList.contains('txn-item-section-row')) {
+        const header = transactionSectionPayload(tr, idx + 1);
+        if (header) lines.push(header);
+        else lineErr = true;
+        return;
+      }
+      if (!tr.matches('.ln-invoice')) return;
       const itVal = $('.l-item', tr).value;
       const descVal = $('.l-desc', tr).value.trim();
       const qtyVal = num($('.l-qty', tr).value) || 0;
@@ -20402,6 +21623,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
       const lineTdsConfig = TdsEngine.getLineTaxConfig(tr);
       const lineTcsConfig = TcsEngine.getLineTaxConfig(tr);
       lines.push({
+        ...transactionItemDetailPayload(tr),
         item: itVal || null,
         warehouse: $('.l-wh-select', tr)?.value || null,
         warehouse_id: $('.l-wh-select', tr)?.value || null,
@@ -20424,11 +21646,12 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
       });
     });
 
-    if (lineErr || !lines.length) {
+    if (lineErr || !lines.some(line => line.row_type !== 'header')) {
       toast('Please enter a description or select an item for each row.', 'err');
       return;
     }
 
+    if (!DirectTaxControls.validate(form, 'inv')) return;
     if (!isDraft && !(window.APP && window.APP.org && window.APP.org.allow_negative_stock)) {
       const stockCheck = stockTracker.validate();
       if (!stockCheck.valid) {
@@ -20454,6 +21677,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
       date: dt,
       due_date: $('#inv-due-date', form).value || dt,
       tax_pricing_type: $('#inv-tax-pricing', form)?.value || (rec && rec.tax_pricing_type) || 'tax_exclusive',
+      direct_tax_type: DirectTaxControls.getType(form),
       customer_type: 'b2b',
       terms: $('#inv-terms-text', form).value.trim() || $('#inv-terms', form).value,
       salesperson: form.querySelector('#inv-salesperson-container select.sp-select')?.value || '',
@@ -21024,10 +22248,16 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
       kind: 'retainer-invoices',
       series: rec ? (rec.transaction_series || 'Default Transaction Series') : 'Default Transaction Series',
       location: rec ? (rec.location || 'HO Kottayam') : 'HO Kottayam',
-      onSave: (res) => {
-        if (res && res.preview_formatted) {
-          $('#ret-number', form).value = res.preview_formatted;
-        }
+      branch_id: selectedBusinessLocationId(form, '#ret-business-location'),
+      previewContext: buildNumberSeriesPreviewContext(form, {
+        date: '#ret-date',
+        customer: '#ret-customer',
+        parties,
+        businessLocation: '#ret-business-location'
+      }),
+      onSave: savedItem => {
+        if (id) return;
+        applySavedDocumentNumberPreview(form, '#ret-number', savedItem, form._docPreview);
       }
     });
   });
@@ -21261,7 +22491,7 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
   $('#btn-ret-cancel', target)?.addEventListener('click', handleRetClose);
 
   if (!id) {
-    bindDocumentNumberPreview(form, {
+    form._docPreview = bindDocumentNumberPreview(form, {
       endpoint: 'next-retainer-number',
       number: '#ret-number',
       date: '#ret-date',

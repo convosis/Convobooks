@@ -2266,6 +2266,7 @@ def clone_document(doc, user=None):
             if f.is_relation and f.related_model == model_cls:
                 fk_name = f.name
                 break
+        line_fields = {field.name for field in line_cls._meta.fields}
         for ln in doc.lines.all():
             ln_kwargs = {
                 fk_name: new_doc,
@@ -2280,6 +2281,9 @@ def clone_document(doc, user=None):
                 'tax_amount': getattr(ln, 'tax_amount', Decimal('0.00')),
                 'line_total': getattr(ln, 'line_total', getattr(ln, 'rate', Decimal('0.00')) * getattr(ln, 'quantity', Decimal('1.000'))),
             }
+            for field_name in ('row_type', 'account', 'reporting_tags'):
+                if field_name in line_fields:
+                    ln_kwargs[field_name] = getattr(ln, field_name)
             line_cls.objects.create(**ln_kwargs)
 
     log_audit(user, 'clone', model_name, new_doc.pk, f"Cloned {doc.number} to create draft {new_doc.number}", org=org)
@@ -2840,6 +2844,30 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
     parsed_lines = []
     if raw_lines:
         for idx, rl in enumerate(raw_lines, 1):
+            if not isinstance(rl, dict):
+                raise ApiError(400, 'Recurring invoice contains an invalid line item.')
+            if str(rl.get('row_type') or 'item').strip().lower() == 'header':
+                parsed_lines.append({
+                    'row_type': 'header',
+                    'item': None,
+                    'description': str(rl.get('description') or '').strip(),
+                    'hsn_sac': '',
+                    'quantity': Decimal('0'),
+                    'rate': Decimal('0'),
+                    'discount_percent': Decimal('0'),
+                    'discount_amount': Decimal('0'),
+                    'gst_rate': Decimal('0'),
+                    'tds_applicable': False,
+                    'tds_rate': Decimal('0'),
+                    'tds_section': '',
+                    'tcs_applicable': False,
+                    'tcs_rate': Decimal('0'),
+                    'tcs_section': '',
+                    'account': None,
+                    'reporting_tags': {},
+                    'position': idx,
+                })
+                continue
             it_id = rl.get('item') or rl.get('item_id')
             item_obj = Item.objects.filter(pk=it_id, organization=org).first() if it_id and org else (Item.objects.filter(pk=it_id).first() if it_id else None)
             desc = rl.get('description') or (item_obj.name if item_obj else profile.profile_name)
@@ -2854,7 +2882,16 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
             else:
                 disc_amt = Decimal('0.00')
             gst_val = Decimal(str(rl.get('gst_rate') or (item_obj.gst_rate if item_obj else 0)))
+            account_id = rl.get('account_id') or rl.get('account')
+            account = None
+            if account_id:
+                account = Account.objects.filter(
+                    pk=account_id, organization=org, active=True, children__isnull=True,
+                ).first()
+                if account is None or account.account_type != 'income':
+                    raise ApiError(400, 'Recurring invoice line uses an inactive or invalid income account.')
             parsed_lines.append({
+                'row_type': 'item',
                 'item': item_obj,
                 'description': desc,
                 'hsn_sac': hsn,
@@ -2869,10 +2906,13 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
                 'tcs_applicable': bool(rl.get('tcs_applicable', True)),
                 'tcs_rate': Decimal(str(rl.get('tcs_rate') or 0)),
                 'tcs_section': str(rl.get('tcs_section') or ''),
+                'account': account,
+                'reporting_tags': rl.get('reporting_tags') if isinstance(rl.get('reporting_tags'), dict) else {},
                 'position': idx
             })
     else:
         parsed_lines.append({
+            'row_type': 'item',
             'item': None,
             'description': profile.profile_name,
             'hsn_sac': '',
@@ -2991,6 +3031,9 @@ def generate_invoice_from_recurring_profile(profile, scheduled_date=None, user=N
             tcs_section=l['tcs_section'],
             tcs_amount=l['tcs_amount'],
             tcs_taxable_base=l['tcs_taxable_base'],
+            row_type=l.get('row_type', 'item'),
+            account=l.get('account'),
+            reporting_tags=l.get('reporting_tags', {}),
             line_total=l['line_total'],
             position=l['position']
         )

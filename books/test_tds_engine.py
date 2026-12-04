@@ -9,10 +9,11 @@ from books.models import (
     Invoice, InvoiceLine, JournalItem, Quote, QuoteLine, SalesOrder, SalesOrderLine,
     Bill, BillLine, PurchaseOrder, PurchaseOrderLine, CreditNote, CreditNoteLine,
     VendorCredit, VendorCreditLine, RetainerInvoice, RetainerInvoiceLine, RecurringInvoice,
-    PaymentReceived, ReceivedAllocation, UserProfile
+    PaymentReceived, ReceivedAllocation, UserProfile, DirectTaxRuleSet
 )
 from books.calc import compute, q2, tcs_section_is_applicable
 from books.cleaning import ApiError
+from books.api import _validate_exclusive_direct_tax_selection
 from books import services
 
 User = get_user_model()
@@ -196,9 +197,113 @@ class TdsTransactionApiIntegrationTestCase(TestCase):
         )
         self.assertEqual(
             response.json()['legacy_tcs_sections'][0]['verification_status'],
-            'verified_obsolete',
+            'pending',
+        )
+        self.assertTrue(response.json()['legacy_tcs_sections'][0]['review_only'])
+
+    def test_direct_tax_registry_is_pending_and_organization_scoped(self):
+        response = self.client.get('/api/settings/direct-tax-rules/')
+
+        self.assertEqual(response.status_code, 200, response.content)
+        first_rule_set = response.json()['rule_sets'][0]
+        self.assertEqual(first_rule_set['status'], DirectTaxRuleSet.STATUS_PENDING)
+        self.assertFalse(first_rule_set['automatic_posting_enabled'])
+        self.assertTrue(first_rule_set['rules'])
+
+        other_org = Organization.objects.create(name='Other Direct Tax Organization')
+        profile = UserProfile.objects.get(user=self.user)
+        profile.organization = other_org
+        profile.save(update_fields=['organization'])
+
+        other_response = self.client.get('/api/settings/direct-tax-rules/')
+
+        self.assertEqual(other_response.status_code, 200, other_response.content)
+        other_rule_sets = other_response.json()['rule_sets']
+        self.assertEqual(len(other_rule_sets), 1)
+        self.assertNotEqual(other_rule_sets[0]['id'], first_rule_set['id'])
+        self.assertEqual(
+            DirectTaxRuleSet.objects.filter(organization=other_org).count(),
+            1,
+        )
+        self.assertEqual(
+            DirectTaxRuleSet.objects.filter(organization=self.org).count(),
+            1,
         )
 
+    def test_direct_tax_type_requires_mutually_exclusive_modes(self):
+        with self.assertRaises(ApiError):
+            _validate_exclusive_direct_tax_selection(
+                {'direct_tax_type': 'tds'}, 'transaction', 'line'
+            )
+
+        with self.assertRaises(ApiError):
+            _validate_exclusive_direct_tax_selection(
+                {'direct_tax_type': 'none'}, 'transaction', 'none'
+            )
+
+        _validate_exclusive_direct_tax_selection(
+            {'direct_tax_type': 'tcs'}, 'none', 'transaction'
+        )
+        _validate_exclusive_direct_tax_selection(
+            {'tds_mode': 'transaction', 'tcs_mode': 'line'},
+            'transaction',
+            'line',
+        )
+
+    def test_invoice_rejects_dual_tax_with_unified_selection(self):
+        response = self.client.post(
+            '/api/invoices/',
+            data=json.dumps({
+                'customer': self.customer.id,
+                'date': str(timezone.localdate()),
+                'due_date': str(timezone.localdate()),
+                'place_of_supply': 'Kerala',
+                'direct_tax_type': 'tds',
+                'tds_mode': 'transaction',
+                'tds_tax_rate': '2',
+                'tcs_mode': 'transaction',
+                'tcs_rate': '1',
+                'lines': [{
+                    'item': self.item.id,
+                    'description': 'Consulting',
+                    'quantity': 1,
+                    'rate': '5000.00',
+                    'gst_rate': '18.00',
+                }],
+            }),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn(b'TDS and TCS cannot be enabled together', response.content)
+
+    def test_quote_none_selection_keeps_legacy_tax_type_compatible(self):
+        response = self.client.post(
+            '/api/quotes/',
+            data=json.dumps({
+                'customer': self.customer.id,
+                'date': str(timezone.localdate()),
+                'place_of_supply': 'Kerala',
+                'tax_type': 'tds',
+                'direct_tax_type': 'none',
+                'tds_mode': 'none',
+                'tcs_mode': 'none',
+                'tds_tcs_tax': 0,
+                'lines': [{
+                    'item': self.item.id,
+                    'description': 'Consulting',
+                    'quantity': 1,
+                    'rate': '5000.00',
+                    'gst_rate': '18.00',
+                }],
+            }),
+            content_type='application/json',
+        )
+
+        self.assertIn(response.status_code, (200, 201), response.content)
+        quote = Quote.objects.get(pk=response.json()['id'])
+        self.assertEqual(quote.tax_type, 'tds')
+        self.assertEqual(quote.tds_mode, 'none')
     def test_obsolete_goods_tcs_is_rejected_by_event_date(self):
         base_payload = {
             'customer': self.customer.id,

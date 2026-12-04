@@ -206,6 +206,7 @@ urlpatterns = [
     path('pdf-templates/<slug:module>/<int:document_id>/render/', api.pdf_template_render_view),
     path('settings/signatures/', api.settings_digital_signature_view),
     path('settings/taxes/', api.settings_taxes_view),
+    path('settings/direct-tax-rules/', api.settings_direct_tax_rules_view),
 
     path('expenses/settings/', api.expense_settings_view),
     path('expenses/saved-views/', api.expense_saved_views_view),
