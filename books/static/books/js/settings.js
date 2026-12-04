@@ -578,6 +578,7 @@ async function renderCustomFieldsSettingsPage(container, initialModule = '', pag
     { key: 'bills', label: 'Bills' },
     { key: 'payments_made', label: 'Payments Made' },
     { key: 'payments_received', label: 'Payments Received' },
+    { key: 'delivery_challans', label: 'Delivery Challans' },
   ];
   const fieldTypes = [
     ['text', 'Text'],

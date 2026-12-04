@@ -10018,7 +10018,7 @@ async function journalForm(id) {
   updateTotals();
 }
 
-async function expenseForm(id) {
+async function legacyExpenseForm(id) {
   const referencePattern = /^[A-Za-z0-9 #\/().:_-]{0,80}$/;
   const referenceError = 'Use letters, numbers, spaces, and # / - _ . ( ) or : only.';
   const [vendors, accounts, projects, existing, businessLocations, bankAccounts] = await Promise.all([
@@ -10409,6 +10409,787 @@ async function expenseForm(id) {
         });
       }
     }
+  });
+}
+
+async function expenseForm(id, cloneData = null) {
+  const isClone = Boolean(cloneData?.__clone);
+  const requestedMode = cloneData?.expense_mode;
+  const [vendors, customers, accounts, projects, existing, businessLocations, bankAccounts, taxes, prefs, attachments, customFieldResponse] = await Promise.all([
+    api('lookup/vendors/'),
+    api('lookup/customers/'),
+    api('lookup/accounts/?posting=true'),
+    api('lookup/projects/'),
+    id ? api(`expenses/${id}/`) : Promise.resolve(isClone ? cloneData : null),
+    api('lookup/branches/'),
+    api('lookup/bank-accounts/'),
+    api('lookup/expense-taxes/'),
+    api('expenses/settings/').catch(error => {
+      if (error.status !== 403) throw error;
+      return null;
+    }),
+    id ? api(`attachments/?entity_type=expense&entity_id=${id}`) : Promise.resolve([]),
+    api('custom-fields/?module=expenses&page_size=100').catch(() => []),
+  ]);
+  const expCustomFields = Array.isArray(customFieldResponse)
+    ? customFieldResponse
+    : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
+  const expLocations = Array.isArray(businessLocations) ? businessLocations : [];
+  const initialExpenseVendor = vendors.find(v => String(v.id) === String(existing?.vendor_id || existing?.vendor || ''))
+    || existing?.party_details;
+  const expBusinessLocationId = defaultBusinessLocationId(expLocations, existing?.business_location_id, !id);
+  const expAccounts = accounts.filter(account => account.type === 'expense');
+  if (!expAccounts.length && (existing?.expense_mode || 'single') !== 'mileage') {
+    throw new Error('Add an active expense account in Chart of Accounts before recording an expense.');
+  }
+  const o = existing || {
+    date: APP.today, number: '', expense_account_id: expAccounts[0]?.id || '', vendor_id: '',
+    customer_id: '', input_amount: '', amount: '', gst_rate: '0', tax_name: '',
+    paid_through: 'Bank Account', bank_account_id: '', paid_through_account_id: '',
+    reference: '', notes: '', branch: '', location: 'HO Kottayam', project_id: '',
+    billable_to_customer: false, expense_mode: 'single', expense_type: 'services',
+    tax_inclusive: false, tax_eligible: true, reverse_charge: false,
+    gst_treatment: initialExpenseVendor?.gst_treatment || 'business_regular',
+    source_of_supply: initialExpenseVendor?.state || APP.org.state || '',
+    destination_of_supply: APP.org.state || '', line_items: [], mileage: {},
+  };
+  if (cloneData && !id) {
+    o.number = '';
+    o.date = APP.today;
+  }
+  const expenseDate = o.date || APP.today;
+  const selectedExpenseMode = requestedMode || o.expense_mode || 'single';
+  const selectedPayment = o.bank_account_id
+    ? `bank:${o.bank_account_id}`
+    : o.paid_through_account_id
+      ? `account:${o.paid_through_account_id}`
+      : (o.paid_through || 'Bank Account');
+  const taxOptions = (Array.isArray(taxes) ? taxes : [])
+    .map(tax => ({ name: tax.name, rate: Number(tax.rate || 0) }))
+    .filter(tax => tax.name);
+  if (!taxOptions.some(tax => tax.rate === 0)) taxOptions.unshift({ name: 'GST0', rate: 0 });
+
+  const optionHtml = (items, selected, getLabel) => items.map(item =>
+    `<option value="${esc(item.id)}" ${String(item.id) === String(selected || '') ? 'selected' : ''}>${esc(getLabel(item))}</option>`
+  ).join('');
+  const expenseAccountOptions = expAccounts.map(account => {
+    const parentPrefix = account.parent_id ? '  - ' : '';
+    const label = `${account.code ? account.code + ' - ' : ''}${parentPrefix}${account.name}`;
+    return `<option value="${account.id}" data-search="${esc(`${account.code} ${account.name}`.toLowerCase())}" ${String(account.id) === String(o.expense_account_id || o.expense_account || '') ? 'selected' : ''}>${esc(label)}</option>`;
+  }).join('');
+  const paymentAccountOptions = accounts
+    .filter(account => ['asset', 'liability', 'equity'].includes(account.type))
+    .map(account => {
+      const parentPrefix = account.parent_id ? '  - ' : '';
+      const group = account.type === 'asset' ? 'Asset' : account.type === 'liability' ? 'Liability' : 'Equity';
+      return `<option value="account:${account.id}" data-search="${esc(`${group} ${account.code} ${account.name}`.toLowerCase())}" ${selectedPayment === `account:${account.id}` ? 'selected' : ''}>${esc(`${group} · ${account.code ? account.code + ' - ' : ''}${parentPrefix}${account.name}`)}</option>`;
+    }).join('') + bankAccounts.map(bank => {
+      const label = bank.display_name || `${bank.name} - ${bank.bank_name || 'Bank'}`;
+      return `<option value="bank:${bank.id}" data-search="${esc(`bank ${label}`.toLowerCase())}" ${selectedPayment === `bank:${bank.id}` ? 'selected' : ''}>${esc(`Bank · ${label}`)}</option>`;
+    }).join('');
+  const taxSelectHtml = (selectedName, selectedRate) => `
+    <option value="">No Tax</option>
+    ${taxOptions.map(tax => `<option value="${esc(tax.name)}" data-rate="${tax.rate}" ${String(selectedName || '') === tax.name || (!selectedName && Number(selectedRate || 0) === tax.rate) ? 'selected' : ''}>${esc(tax.name)} (${tax.rate}%)</option>`).join('')}`;
+  const gstTreatments = [
+    ['business_regular', 'Registered Business - Regular'],
+    ['business_composition', 'Registered Business - Composition'],
+    ['unregistered', 'Unregistered Business'],
+    ['consumer', 'Consumer'],
+    ['overseas', 'Overseas'],
+    ['sez', 'Special Economic Zone'],
+    ['deemed_export', 'Deemed Export'],
+    ['non_gst_supply', 'Non-GST Supply'],
+    ['out_of_scope', 'Out of Scope'],
+    ['tax_deductor', 'Tax Deductor'],
+    ['sez_developer', 'SEZ Developer'],
+    ['input_service_distributor', 'Input Service Distributor'],
+  ];
+  const treatmentsHtml = gstTreatments.map(([value, label]) =>
+    `<option value="${value}" ${String(o.gst_treatment || 'business_regular') === value ? 'selected' : ''}>${label}</option>`
+  ).join('');
+  const selectedMode = selectedExpenseMode === 'mileage' ? 'mileage' : 'expense';
+  const receiptFiles = attachments || [];
+  const existingLines = Array.isArray(o.line_items) ? o.line_items : [];
+  const existingMileage = o.mileage || {};
+
+  const lineRow = (line = {}) => `
+    <tr class="exp-line-row">
+      <td><select class="in exp-line-account" aria-label="Expense account">${expAccounts.map(account =>
+        `<option value="${account.id}" ${String(line.expense_account_id || '') === String(account.id) ? 'selected' : ''}>${esc(`${account.code ? account.code + ' - ' : ''}${account.name}`)}</option>`
+      ).join('')}</select></td>
+      <td><input class="in exp-line-description" value="${esc(line.description || '')}" maxlength="500" placeholder="Description"></td>
+      <td><select class="in exp-line-tax">${taxSelectHtml(line.tax_name, line.gst_rate)}</select></td>
+      <td><input class="in exp-line-amount" type="number" step="0.01" min="0.01" value="${esc(line.input_amount ?? line.amount ?? '')}" placeholder="0.00"></td>
+      <td><button class="btn exp-remove-line" type="button" aria-label="Remove line">×</button></td>
+    </tr>`;
+
+  formModal({
+    title: id ? 'Edit Expense' : isClone ? 'Clone Expense' : 'New Expense',
+    wide: true,
+    actions: [
+      { label: id ? 'Save Expense' : 'Save Expense', value: 'save', primary: true },
+      ...(!id && !isClone ? [{ label: 'Save and Add Another', value: 'save_another' }] : []),
+    ],
+    body: `
+      <style>
+        .exp-form { color:var(--tx); }
+        .exp-form-tabs { display:flex; gap:8px; border-bottom:1px solid var(--bd); margin:0 0 16px; }
+        .exp-form-tab { border:0; border-bottom:2px solid transparent; background:transparent; color:var(--mu); padding:10px 12px; cursor:pointer; font:inherit; font-weight:600; }
+        .exp-form-tab.active { color:var(--accent); border-bottom-color:var(--accent); }
+        .exp-form-grid { display:grid; grid-template-columns:minmax(0, 1fr) minmax(250px, 30%); gap:18px; align-items:start; }
+        .exp-form-main,.exp-form-aside { min-width:0; }
+        .exp-form-section { background:var(--glass,rgba(255,255,255,.62)); border:1px solid var(--bd); border-radius:14px; padding:16px; box-shadow:var(--shadow-sm,0 8px 24px rgba(30,41,59,.06)); margin-bottom:14px; }
+        .exp-form-section h3 { margin:0 0 14px; font-size:14px; font-weight:700; color:var(--tx); }
+        .exp-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 14px; }
+        .exp-field { min-width:0; display:flex; flex-direction:column; gap:5px; }
+        .exp-field.full { grid-column:1/-1; }
+        .exp-field label,.exp-label { font-size:12px; font-weight:600; color:var(--mu); }
+        .exp-form .in { width:100%; min-width:0; box-sizing:border-box; border-radius:9px; }
+        .exp-search-row { display:flex; gap:8px; align-items:center; }
+        .exp-search-row .in { flex:1; }
+        .exp-search { max-width:180px; }
+        .exp-radio-row { display:flex; flex-wrap:wrap; gap:14px; min-height:36px; align-items:center; }
+        .exp-radio-row label,.exp-checkbox { display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-size:12.5px; color:var(--tx); }
+        .exp-receipt-zone { min-height:180px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:9px; text-align:center; border:1px dashed var(--bd); border-radius:12px; padding:14px; background:var(--glass-soft,rgba(255,255,255,.32)); }
+        .exp-receipt-zone.dragover { border-color:var(--accent); background:var(--accent-soft,rgba(59,130,246,.08)); }
+        .exp-total-box { display:flex; flex-direction:column; gap:8px; }
+        .exp-total-line { display:flex; justify-content:space-between; gap:12px; font-size:13px; }
+        .exp-total-line.final { padding-top:9px; border-top:1px solid var(--bd); font-weight:700; color:var(--accent); font-size:15px; }
+        .exp-items-table { width:100%; border-collapse:collapse; }
+        .exp-items-table th,.exp-items-table td { padding:7px 5px; border-bottom:1px solid var(--bd); text-align:left; }
+        .exp-items-table th { color:var(--mu); font-size:11px; }
+        .exp-items-table .in { min-width:85px; }
+        .exp-remove-line { min-width:32px; padding:4px 8px; }
+        .exp-supply-row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+        .exp-form-hint { color:var(--mu); font-size:11px; }
+        .exp-upload-list { width:100%; text-align:left; font-size:12px; }
+        .exp-upload-list div { overflow-wrap:anywhere; padding:3px 0; }
+        [data-theme="dark"] .exp-form-section { background:var(--glass,rgba(15,23,42,.58)); }
+        @media (max-width:900px) { .exp-form-grid { grid-template-columns:1fr; } .exp-form-aside { order:2; } }
+        @media (max-width:600px) { .exp-fields,.exp-supply-row { grid-template-columns:1fr; } .exp-field.full { grid-column:auto; } .exp-items-table { min-width:680px; } .exp-line-scroll { overflow-x:auto; } }
+      </style>
+      <div class="exp-form">
+        <div class="exp-form-tabs" role="tablist">
+          <button type="button" class="exp-form-tab ${selectedMode === 'expense' ? 'active' : ''}" data-exp-mode="expense">Record Expense</button>
+          <button type="button" class="exp-form-tab ${selectedMode === 'mileage' ? 'active' : ''}" data-exp-mode="mileage">Record Mileage</button>
+          <button type="button" class="btn" id="exp-preferences" style="margin-left:auto;">Preferences</button>
+        </div>
+        <input type="hidden" name="expense_mode" id="exp-mode-input" value="${selectedExpenseMode}">
+        <div class="exp-form-grid">
+          <div class="exp-form-main">
+            <section class="exp-form-section exp-record-section">
+              <h3>Expense Information</h3>
+              <div class="exp-fields">
+                <div class="exp-field">
+                  <label for="exp-date">Date <span class="dn">*</span></label>
+                  <input class="in" type="date" id="exp-date" name="date" value="${esc(expenseDate)}" required>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-number">Expense# <span class="dn">*</span></label>
+                  <input class="in" type="text" id="exp-number" name="number" value="${esc(isClone && !id ? '' : o.number || '')}" required maxlength="60" placeholder="Enter expense number" autocomplete="off">
+                  <div class="er" data-err="number" role="alert"></div>
+                </div>
+                <div class="exp-field full">
+                  <label for="exp-account-search">Expense Account <span class="dn">*</span></label>
+                  <div class="exp-search-row">
+                    <input class="in exp-search" id="exp-account-search" type="search" placeholder="Search accounts..." aria-label="Search expense accounts">
+                    <select class="in" id="exp-account" name="expense_account" required>
+                      <option value="">Select Expense Account</option>
+                      ${expenseAccountOptions}
+                      <option value="__new_account__">+ New Account</option>
+                    </select>
+                  </div>
+                  <div class="er" data-err="expense_account" role="alert"></div>
+                </div>
+                <div class="exp-field">
+                  <label>Expense type</label>
+                  <div class="exp-radio-row">
+                    <label><input type="radio" name="expense_type" value="goods" ${o.expense_type === 'goods' ? 'checked' : ''}> Goods</label>
+                    <label><input type="radio" name="expense_type" value="services" ${o.expense_type !== 'goods' ? 'checked' : ''}> Services</label>
+                  </div>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-classification" id="exp-classification-label">${o.expense_type === 'goods' ? 'HSN Code' : 'SAC Code'}</label>
+                  <input class="in" id="exp-classification" name="hsn_sac" value="${esc(o.hsn_sac || '')}" maxlength="20" placeholder="${o.expense_type === 'goods' ? 'Enter HSN code' : 'Enter SAC code'}">
+                </div>
+                <div class="exp-field full" id="exp-single-amount">
+                  <label for="exp-amount">Amount <span class="dn">*</span></label>
+                  <input class="in" type="number" id="exp-amount" name="amount" value="${esc(o.input_amount ?? o.amount ?? '')}" min="0.01" step="0.01" placeholder="0.00">
+                </div>
+                <div class="exp-field full">
+                  <label class="exp-checkbox"><input type="checkbox" id="exp-itemize" ${selectedExpenseMode === 'itemized' ? 'checked' : ''}> Itemize this expense</label>
+                </div>
+              </div>
+              <div class="exp-line-scroll" id="exp-itemized-wrap" style="${selectedExpenseMode === 'itemized' ? '' : 'display:none;'}">
+                <table class="exp-items-table">
+                  <thead><tr><th>Expense Account</th><th>Description</th><th>Tax</th><th>Amount</th><th></th></tr></thead>
+                  <tbody id="exp-line-items">${existingLines.length ? existingLines.map(lineRow).join('') : lineRow()}</tbody>
+                </table>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                  <button class="btn" type="button" id="exp-add-line">+ Add New Row</button>
+                  <button class="btn" type="button" id="exp-back-single">Back to single expense view</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="exp-form-section exp-record-section">
+              <h3>Payment and Tax</h3>
+              <div class="exp-fields">
+                <div class="exp-field full">
+                  <label for="exp-paid-search">Paid Through <span class="dn">*</span></label>
+                  <div class="exp-search-row">
+                    <input class="in exp-search" id="exp-paid-search" type="search" placeholder="Search accounts..." aria-label="Search payment accounts">
+                    <select class="in" id="exp-paid-through" name="paid_through">
+                      ${[['Bank Account', 'Bank Account'], ['Petty Cash', 'Petty Cash'], ['Credit Card', 'Credit Card']].map(([value,label]) =>
+                        `<option value="${value}" ${selectedPayment === value ? 'selected' : ''}>${label}</option>`
+                      ).join('')}
+                      ${paymentAccountOptions}
+                    </select>
+                  </div>
+                  <div class="er" data-err="paid_through_account_id" role="alert"></div>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-gst-treatment">GST Treatment</label>
+                  <select class="in" id="exp-gst-treatment" name="gst_treatment">${treatmentsHtml}</select>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-tax">Tax</label>
+                  <select class="in" id="exp-tax" name="tax_name">${taxSelectHtml(o.tax_name, o.gst_rate)}</select>
+                  <input type="hidden" id="exp-gst-rate" name="gst_rate" value="${Number(o.gst_rate || 0)}">
+                </div>
+                <div class="exp-field full exp-supply-row">
+                  <div class="exp-field">
+                    <label for="exp-source">Source of Supply</label>
+                    <input class="in" id="exp-source" name="source_of_supply" value="${esc(o.source_of_supply || initialExpenseVendor?.state || APP.org.state || '')}" maxlength="80">
+                  </div>
+                  <div class="exp-field">
+                    <label for="exp-destination">Destination of Supply</label>
+                    <input class="in" id="exp-destination" name="destination_of_supply" value="${esc(o.destination_of_supply || APP.org.state || '')}" maxlength="80">
+                  </div>
+                </div>
+                <div class="exp-field">
+                  <label class="exp-checkbox"><input type="checkbox" name="reverse_charge" ${o.reverse_charge ? 'checked' : ''}> Reverse Charge</label>
+                </div>
+                <div class="exp-field">
+                  <label class="exp-checkbox"><input type="checkbox" name="tax_eligible" ${o.tax_eligible !== false ? 'checked' : ''}> Eligible for Input Tax Credit</label>
+                </div>
+                <div class="exp-field full">
+                  <span class="exp-label">Amount Is</span>
+                  <div class="exp-radio-row">
+                    <label><input type="radio" name="tax_inclusive" value="false" ${!o.tax_inclusive ? 'checked' : ''}> Tax Exclusive</label>
+                    <label><input type="radio" name="tax_inclusive" value="true" ${o.tax_inclusive ? 'checked' : ''}> Tax Inclusive</label>
+                  </div>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-reference">Invoice Number</label>
+                  <input class="in" id="exp-reference" name="reference" value="${esc(o.reference || '')}" maxlength="80" placeholder="Supplier invoice number">
+                  <div class="er" data-err="reference" role="alert"></div>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-location">Branch / Location</label>
+                  ${businessLocationSelectHtml(expLocations, expBusinessLocationId, 'exp-business-location')}
+                </div>
+              </div>
+            </section>
+
+            <section class="exp-form-section exp-record-section">
+              <h3>Additional Information</h3>
+              <div class="exp-fields">
+                <div class="exp-field">
+                  <label for="exp-vendor">Vendor</label>
+                  <div class="exp-search-row">
+                    <input class="in exp-search" id="exp-vendor-search" type="search" placeholder="Search vendors..." aria-label="Search vendors">
+                    <select class="in" id="exp-vendor" name="vendor">
+                      <option value="">Direct Expense</option>
+                      ${optionHtml(vendors, o.vendor_id || o.vendor, vendor => vendor.name)}
+                      <option value="__new_vendor__">+ New Vendor</option>
+                    </select>
+                    <button class="btn" type="button" id="btn-exp-vendor-lookup" title="Add vendor" aria-label="Add vendor">+</button>
+                  </div>
+                  <div class="exp-form-hint" id="exp-vendor-gst-treatment">GST Treatment: ${esc(vendorGstTreatmentLabel(initialExpenseVendor))}</div>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-customer">Customer Name</label>
+                  <div class="exp-search-row">
+                    <input class="in exp-search" id="exp-customer-search" type="search" placeholder="Search customers..." aria-label="Search customers">
+                    <select class="in" id="exp-customer" name="customer_id">
+                      <option value="">Select Customer</option>
+                      ${optionHtml(customers, o.customer_id || '', customer => customer.name)}
+                    </select>
+                  </div>
+                  <label class="exp-checkbox"><input type="checkbox" id="exp-billable" name="billable_to_customer" ${o.billable_to_customer ? 'checked' : ''}> Billable to Customer</label>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-project">Associate Project</label>
+                  <select class="in" id="exp-project" name="project_id">
+                    <option value="">No Project</option>
+                    ${optionHtml(projects, o.project_id || o.project, project => project.name)}
+                    <option value="__new_project__">+ New Project</option>
+                  </select>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-reporting-tags">Reporting Tags</label>
+                  <input class="in" id="exp-reporting-tags" name="reporting_tags" value="${esc(o.reporting_tags || '')}" maxlength="255" placeholder="Add reporting tags">
+                </div>
+                <div class="exp-field">
+                  <label class="exp-checkbox"><input type="checkbox" name="is_tax_deductible" ${o.is_tax_deductible !== false ? 'checked' : ''}> Tax deductible</label>
+                </div>
+                <div class="exp-field full">
+                  <label for="exp-notes">Notes</label>
+                  <textarea class="in" id="exp-notes" name="notes" rows="3" maxlength="1000" placeholder="Notes or business purpose">${esc(o.notes || '')}</textarea>
+                </div>
+              </div>
+            </section>
+
+            <section class="exp-form-section exp-record-section">
+              <h3>Custom Fields</h3>
+              <div class="transaction-card-grid">
+                ${renderCustomFieldsCardContent(expCustomFields, o, 'Expenses', 'expense')}
+              </div>
+            </section>
+
+            <section class="exp-form-section exp-mileage-section" style="display:none;">
+              <h3>Record Mileage</h3>
+              <div class="exp-fields">
+                <div class="exp-field">
+                  <label for="exp-mileage-date">Travel Date <span class="dn">*</span></label>
+                  <input class="in" type="date" id="exp-mileage-date" value="${esc(existingMileage.travel_date || expenseDate)}">
+                </div>
+                <div class="exp-field">
+                  <label for="exp-mileage-distance">Distance <span class="dn">*</span></label>
+                  <div class="exp-search-row"><input class="in" type="number" id="exp-mileage-distance" step="0.001" min="0.001" value="${esc(existingMileage.distance || '')}" placeholder="0.00">
+                  <select class="in" id="exp-mileage-unit"><option value="km" ${existingMileage.unit === 'km' || !existingMileage.unit ? 'selected' : ''}>km</option><option value="mi" ${existingMileage.unit === 'mi' ? 'selected' : ''}>mi</option></select></div>
+                </div>
+                <div class="exp-field"><label for="exp-mileage-origin">From</label><input class="in" id="exp-mileage-origin" value="${esc(existingMileage.origin || '')}" maxlength="160"></div>
+                <div class="exp-field"><label for="exp-mileage-destination">To</label><input class="in" id="exp-mileage-destination" value="${esc(existingMileage.destination || '')}" maxlength="160"></div>
+                <div class="exp-field"><label for="exp-mileage-vehicle">Vehicle</label><input class="in" id="exp-mileage-vehicle" value="${esc(existingMileage.vehicle || '')}" maxlength="80"></div>
+                <div class="exp-field"><label>Effective Rate</label><div class="in" id="exp-mileage-rate" aria-live="polite">Configured in Preferences</div></div>
+              </div>
+            </section>
+          </div>
+          <aside class="exp-form-aside">
+            <section class="exp-form-section">
+              <h3>Receipts</h3>
+              <div class="exp-receipt-zone" id="exp-receipt-zone">
+                <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+                <strong>Attach receipt</strong>
+                <span class="exp-form-hint">Drop files here or choose from your device.</span>
+                <button class="btn" id="exp-choose-receipt" type="button">Choose Files to Upload</button>
+                <input type="file" id="exp-receipt-file" accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" multiple hidden>
+                <div class="exp-upload-list" id="exp-receipt-list">
+                  ${receiptFiles.map(file => `<div data-attachment="${file.id}">${esc(file.filename)}</div>`).join('')}
+                </div>
+                <div class="exp-form-hint">Files up to 20 MB: PDF, image, spreadsheet, or document.</div>
+              </div>
+            </section>
+            <section class="exp-form-section">
+              <h3>Expense Summary</h3>
+              <div class="exp-total-box">
+                <div class="exp-total-line"><span>Amount</span><b id="exp-sum-amount">${inr(o.input_amount ?? o.amount ?? 0)}</b></div>
+                <div class="exp-total-line"><span>Tax</span><b id="exp-sum-tax">${inr(o.tax_amount || 0)}</b></div>
+                <div class="exp-total-line final"><span>Total</span><b id="exp-sum-total">${inr(o.total || 0)}</b></div>
+              </div>
+              <div class="exp-form-hint" style="margin-top:10px;">Final tax and posting are validated by the organization settings.</div>
+            </section>
+          </aside>
+        </div>
+      </div>`,
+    onSubmit: async (d, action, form) => {
+      d.number = String(d.number || '').trim();
+      if (!d.number) throw new ApiErr(400, { number: 'Enter an expense number.' }, 'Please enter an expense number.');
+      d.date = d.date || APP.today;
+      d.expense_mode = $('#exp-mode-input', form)?.value || 'single';
+      d.expense_type = form.querySelector('[name="expense_type"]:checked')?.value || 'services';
+      d.tax_inclusive = form.querySelector('[name="tax_inclusive"]:checked')?.value === 'true';
+      d.reverse_charge = Boolean(d.reverse_charge);
+      d.tax_eligible = Boolean(d.tax_eligible);
+      d.is_tax_deductible = Boolean(d.is_tax_deductible);
+      d.billable_to_customer = Boolean(d.billable_to_customer);
+      d.custom_fields_data = collectCustomFieldsData(form);
+      d.gst_rate = Number($('#exp-gst-rate', form)?.value || 0);
+      d.vendor = d.vendor ? Number(d.vendor) : null;
+      d.customer_id = d.customer_id ? Number(d.customer_id) : null;
+      d.project_id = d.project_id && d.project_id !== '__new_project__' ? Number(d.project_id) : null;
+      d.business_location_id = d.business_location_id ? Number(d.business_location_id) : null;
+      if (d.reference && !/^[A-Za-z0-9 #\/().:_-]{0,80}$/.test(d.reference)) {
+        throw new ApiErr(400, { reference: 'Use letters, numbers, spaces, and # / - _ . ( ) or : only.' }, 'Please correct the highlighted fields.');
+      }
+      const paymentValue = String(d.paid_through || 'Bank Account');
+      const bankMatch = /^bank:(\d+)$/.exec(paymentValue);
+      const accountMatch = /^account:(\d+)$/.exec(paymentValue);
+      d.bank_account_id = bankMatch ? Number(bankMatch[1]) : null;
+      d.paid_through_account_id = accountMatch ? Number(accountMatch[1]) : null;
+      d.paid_through = bankMatch ? 'Bank Account' : accountMatch ? 'Other Account' : paymentValue;
+      if (d.expense_mode === 'mileage') {
+        d.mileage = {
+          travel_date: $('#exp-mileage-date', form)?.value || d.date,
+          distance: $('#exp-mileage-distance', form)?.value || '',
+          unit: $('#exp-mileage-unit', form)?.value || 'km',
+          origin: $('#exp-mileage-origin', form)?.value || '',
+          destination: $('#exp-mileage-destination', form)?.value || '',
+          vehicle: $('#exp-mileage-vehicle', form)?.value || '',
+        };
+        d.date = d.mileage.travel_date;
+        d.expense_account = id && selectedExpenseMode === 'mileage'
+          ? Number(o.expense_account_id || o.expense_account || 0) || null
+          : prefs?.mileage_expense_account_id || Number(d.expense_account || 0) || null;
+      } else if (d.expense_mode === 'itemized') {
+        d.line_items = $$('.exp-line-row', form).map(row => ({
+          expense_account_id: Number($('.exp-line-account', row)?.value || 0),
+          description: $('.exp-line-description', row)?.value || '',
+          tax_name: $('.exp-line-tax', row)?.value || '',
+          gst_rate: Number($('.exp-line-tax option:checked', row)?.dataset.rate || 0),
+          amount: Number($('.exp-line-amount', row)?.value || 0),
+        }));
+        if (!d.line_items.length || d.line_items.some(line => !line.expense_account_id || !(line.amount > 0))) {
+          throw new ApiErr(400, { line_items: 'Add a valid account and positive amount for every expense line.' }, 'Please complete each expense line.');
+        }
+        d.expense_account = d.line_items[0].expense_account_id;
+        d.amount = d.line_items.reduce((sum, line) => sum + line.amount, 0);
+      } else {
+        d.expense_account = d.expense_account ? Number(d.expense_account) : null;
+        d.amount = Number(d.amount || 0);
+        if (!(d.amount > 0)) throw new ApiErr(400, { amount: 'Enter an amount greater than zero.' }, 'Please enter a valid expense amount.');
+      }
+      const selectedTax = $('#exp-tax', form)?.selectedOptions[0];
+      d.tax_name = selectedTax?.value || '';
+      if (d.expense_mode === 'itemized') d.tax_name = '';
+      if (d.expense_mode !== 'mileage') {
+        d.expense_account = d.expense_account ? Number(d.expense_account) : null;
+      }
+      const saved = id
+        ? await api(`expenses/${id}/`, { method: 'PUT', body: d })
+        : await api('expenses/', { method: 'POST', body: d });
+      const files = Array.from($('#exp-receipt-file', form)?.files || []);
+      let receiptUploadFailed = false;
+      if (cloneData?.inbox_receipt_id && saved?.id) {
+        try {
+          await api(`expenses/receipts/${cloneData.inbox_receipt_id}/attach/`, {
+            method: 'POST',
+            body: { expense_id: saved.id },
+          });
+        } catch (error) {
+          receiptUploadFailed = true;
+          toast(`Expense saved, but the inbox receipt could not be attached: ${error.message}`, 'err');
+        }
+      }
+      if (files.length && saved?.id) {
+        try {
+          for (const file of files) {
+            const upload = new FormData();
+            upload.append('entity_type', 'expense');
+            upload.append('entity_id', String(saved.id));
+            upload.append('file', file);
+            await api('attachments/', { method: 'POST', body: upload });
+          }
+        } catch (error) {
+          receiptUploadFailed = true;
+          toast(`Expense saved, but a receipt could not be uploaded: ${error.message}`, 'err');
+        }
+      }
+      if (!receiptUploadFailed) toast(id ? 'Expense updated' : 'Expense recorded and journal posted');
+      if (!id && location.hash.replace(/\?.*$/, '') === '#/purchases/expenses/new') {
+        location.hash = '#/purchases/expenses';
+      }
+      refresh();
+      if (action === 'save_another') window.setTimeout(() => expenseForm(), 50);
+    },
+    onReady: (form, modal) => {
+      initCustomFieldHelp(form, 'expense');
+      bindBusinessLocationSelection(form, '#exp-business-location', expLocations, '#exp-location');
+
+      const filterSelect = (searchSelector, selectSelector) => {
+        const search = $(searchSelector, form);
+        const select = $(selectSelector, form);
+        if (!search || !select) return;
+        const options = Array.from(select.options);
+        search.addEventListener('input', () => {
+          const query = search.value.trim().toLowerCase();
+          const selectedValue = select.value;
+          options.forEach(option => {
+            if (!option.value || option.value.startsWith('__')) {
+              option.hidden = false;
+              return;
+            }
+            option.hidden = Boolean(query && !`${option.dataset.search || option.textContent}`.toLowerCase().includes(query));
+          });
+          if (options.some(option => option.value === selectedValue && !option.hidden)) select.value = selectedValue;
+        });
+      };
+      filterSelect('#exp-account-search', '#exp-account');
+      filterSelect('#exp-paid-search', '#exp-paid-through');
+      filterSelect('#exp-vendor-search', '#exp-vendor');
+      filterSelect('#exp-customer-search', '#exp-customer');
+
+      const setMode = mode => {
+        $('#exp-mode-input', form).value = mode;
+        $$('.exp-form-tab', form).forEach(tab => tab.classList.toggle('active', tab.dataset.expMode === (mode === 'mileage' ? 'mileage' : 'expense')));
+        $$('.exp-record-section', form).forEach(section => section.style.display = mode === 'mileage' ? 'none' : '');
+        $$('.exp-mileage-section', form).forEach(section => section.style.display = mode === 'mileage' ? '' : 'none');
+        const isItemized = mode === 'itemized';
+        $('#exp-itemize', form).checked = isItemized;
+        $('#exp-single-amount', form).style.display = isItemized ? 'none' : '';
+        $('#exp-itemized-wrap', form).style.display = isItemized ? '' : 'none';
+        $('#exp-account', form).required = mode !== 'mileage' && !isItemized;
+      };
+      $$('.exp-form-tab', form).forEach(tab => tab.addEventListener('click', () => {
+        if (tab.dataset.expMode === 'mileage') setMode('mileage');
+        else setMode($('#exp-itemize', form).checked ? 'itemized' : 'single');
+      }));
+      $('#exp-itemize', form).addEventListener('change', event => setMode(event.target.checked ? 'itemized' : 'single'));
+      $('#exp-back-single', form).addEventListener('click', () => setMode('single'));
+
+      const updateTaxRate = select => {
+        const rate = Number(select.selectedOptions[0]?.dataset.rate || 0);
+        if (select.id === 'exp-tax') $('#exp-gst-rate', form).value = String(rate);
+      };
+      $('#exp-tax', form)?.addEventListener('change', event => { updateTaxRate(event.target); calcSummary(); });
+      $('#exp-gst-treatment', form)?.addEventListener('change', event => {
+        const nonTaxable = ['business_composition', 'unregistered', 'consumer', 'non_gst_supply', 'out_of_scope'].includes(event.target.value);
+        if (nonTaxable && !form.querySelector('[name="reverse_charge"]').checked) {
+          $('#exp-tax', form).value = '';
+          $('#exp-gst-rate', form).value = '0';
+          form.querySelector('[name="tax_eligible"]').checked = false;
+        }
+        calcSummary();
+      });
+      form.querySelectorAll('[name="expense_type"]').forEach(radio => radio.addEventListener('change', () => {
+        const goods = form.querySelector('[name="expense_type"]:checked')?.value === 'goods';
+        $('#exp-classification-label', form).textContent = goods ? 'HSN Code' : 'SAC Code';
+        $('#exp-classification', form).placeholder = goods ? 'Enter HSN code' : 'Enter SAC code';
+      }));
+
+      const calcSummary = () => {
+        const mode = $('#exp-mode-input', form).value;
+        let amount = 0;
+        let tax = 0;
+        let total = 0;
+        if (mode === 'mileage') {
+          const distance = Number($('#exp-mileage-distance', form)?.value || 0);
+          const unit = $('#exp-mileage-unit', form)?.value || 'km';
+          const travelDate = $('#exp-mileage-date', form)?.value || APP.today;
+          const activeRate = (prefs?.mileage_rates || [])
+            .filter(rate => rate.unit === unit && rate.effective_date <= travelDate)
+            .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
+          const rate = Number(activeRate?.rate || 0);
+          amount = distance * rate;
+          total = amount;
+          const rateLabel = $('#exp-mileage-rate', form);
+          if (rateLabel) rateLabel.textContent = rate ? `${rate.toFixed(4)} per ${unit}` : 'Set an effective rate in Preferences';
+        } else if (mode === 'itemized') {
+          const inclusive = form.querySelector('[name="tax_inclusive"]:checked')?.value === 'true';
+          $$('.exp-line-row', form).forEach(row => {
+            const entered = Number($('.exp-line-amount', row)?.value || 0);
+            const lineRate = Number($('.exp-line-tax option:checked', row)?.dataset.rate || 0);
+            const lineTax = inclusive && lineRate ? entered - entered / (1 + lineRate / 100) : entered * lineRate / 100;
+            amount += inclusive && lineRate ? entered - lineTax : entered;
+            tax += lineTax;
+            total += inclusive ? entered : entered + lineTax;
+          });
+        } else {
+          const entered = Number($('#exp-amount', form)?.value || 0);
+          const rate = Number($('#exp-gst-rate', form)?.value || 0);
+          const inclusive = form.querySelector('[name="tax_inclusive"]:checked')?.value === 'true';
+          tax = inclusive && rate ? entered - entered / (1 + rate / 100) : entered * rate / 100;
+          amount = inclusive && rate ? entered - tax : entered;
+          total = inclusive ? entered : entered + tax;
+        }
+        $('#exp-sum-amount', form).textContent = inr(amount);
+        $('#exp-sum-tax', form).textContent = inr(tax);
+        $('#exp-sum-total', form).textContent = inr(total);
+      };
+      form.addEventListener('input', calcSummary);
+      form.addEventListener('change', calcSummary);
+
+      const addLine = line => {
+        $('#exp-line-items', form).insertAdjacentHTML('beforeend', lineRow(line));
+        $('#exp-line-items', form).lastElementChild?.querySelectorAll('input,select').forEach(input => {
+          input.addEventListener('input', calcSummary);
+          input.addEventListener('change', calcSummary);
+        });
+        calcSummary();
+      };
+      $('#exp-line-items', form).querySelectorAll('input,select').forEach(input => {
+        input.addEventListener('input', calcSummary);
+        input.addEventListener('change', calcSummary);
+      });
+      $('#exp-line-items', form).addEventListener('click', event => {
+        const remove = event.target.closest('.exp-remove-line');
+        if (remove) {
+          if ($$('.exp-line-row', form).length > 1) remove.closest('tr').remove();
+          else {
+            remove.closest('tr').querySelector('.exp-line-amount').value = '';
+            remove.closest('tr').querySelector('.exp-line-description').value = '';
+          }
+          calcSummary();
+        }
+      });
+      $('#exp-add-line', form).addEventListener('click', () => addLine({ expense_account_id: expAccounts[0]?.id }));
+
+      const setVendor = vendor => {
+        const treatment = $('#exp-vendor-gst-treatment', form);
+        treatment.textContent = vendor ? `GST Treatment: ${vendorGstTreatmentLabel(vendor)}` : 'GST Treatment: Not specified';
+        if (vendor) {
+          if (!$('#exp-source', form).value) $('#exp-source', form).value = vendor.state || '';
+          if (vendor.gst_treatment) $('#exp-gst-treatment', form).value = vendor.gst_treatment;
+        }
+      };
+      $('#exp-vendor', form)?.addEventListener('change', event => {
+        if (event.target.value === '__new_vendor__') {
+          partyForm('vendors', null, vendor => {
+            if (!vendor?.id) return;
+            vendors.push(vendor);
+            const option = new Option(vendor.name, vendor.id, true, true);
+            event.target.add(option, event.target.querySelector('option[value="__new_vendor__"]'));
+            setVendor(vendor);
+          });
+        } else {
+          setVendor(vendors.find(vendor => String(vendor.id) === String(event.target.value)) || null);
+        }
+      });
+      $('#btn-exp-vendor-lookup', form)?.addEventListener('click', () => $('#exp-vendor', form)?.focus());
+      $('#exp-project', form)?.addEventListener('change', async event => {
+        if (event.target.value !== '__new_project__') return;
+        await projectModal(null, project => {
+          if (!project?.id) return;
+          projects.push(project);
+          const option = new Option(project.name, project.id, true, true);
+          event.target.add(option, event.target.querySelector('option[value="__new_project__"]'));
+        });
+      });
+      $('#exp-account', form)?.addEventListener('change', () => {
+        if ($('#exp-account', form).value !== '__new_account__') return;
+        accountForm(null, account => {
+          if (!account?.id) return;
+          expAccounts.push(account);
+          $('#exp-account', form).add(new Option(`${account.code ? account.code + ' - ' : ''}${account.name}`, account.id, true, true));
+        });
+      });
+
+      const receiptInput = $('#exp-receipt-file', form);
+      $('#exp-choose-receipt', form)?.addEventListener('click', () => receiptInput.click());
+      receiptInput?.addEventListener('change', () => {
+        const preview = $('#exp-receipt-list', form);
+        Array.from(receiptInput.files || []).forEach(file => {
+          const row = document.createElement('div');
+          row.textContent = `${file.name} (${Math.ceil(file.size / 1024)} KB)`;
+          preview.appendChild(row);
+        });
+      });
+      const dropZone = $('#exp-receipt-zone', form);
+      ['dragenter', 'dragover'].forEach(name => dropZone.addEventListener(name, event => {
+        event.preventDefault();
+        dropZone.classList.add('dragover');
+      }));
+      ['dragleave', 'drop'].forEach(name => dropZone.addEventListener(name, event => {
+        event.preventDefault();
+        dropZone.classList.remove('dragover');
+        if (name === 'drop' && event.dataTransfer?.files?.length) {
+          receiptInput.files = event.dataTransfer.files;
+          receiptInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }));
+      $('#exp-preferences', form)?.addEventListener('click', () => expensePreferences(savedPrefs => {
+        Object.assign(prefs, savedPrefs);
+        calcSummary();
+      }, true));
+      setMode(selectedExpenseMode);
+      calcSummary();
+    },
+  });
+}
+
+async function expensePreferences(onSaved, dialog = false) {
+  const [prefs, accounts] = await Promise.all([
+    api('expenses/settings/'),
+    api('lookup/accounts/?posting=true'),
+  ]);
+  const expenseAccounts = accounts.filter(account => account.type === 'expense');
+  const rateRow = rate => `<div class="exp-mileage-rate-row" style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;align-items:center;margin:8px 0;">
+    <input class="in" type="date" aria-label="Effective date" value="${esc(rate?.effective_date || '')}">
+    <select class="in" aria-label="Distance unit"><option value="km" ${rate?.unit === 'km' ? 'selected' : ''}>km</option><option value="mi" ${rate?.unit === 'mi' ? 'selected' : ''}>mi</option></select>
+    <input class="in" type="number" step="0.0001" min="0.0001" aria-label="Rate per unit" placeholder="Rate per unit" value="${esc(rate?.rate || '')}">
+    <button class="btn exp-remove-mileage-rate" type="button" aria-label="Remove rate">Remove</button>
+  </div>`;
+  let savedPrefs = null;
+  formModal({
+    title: 'Expense Preferences',
+    wide: true,
+    dialog,
+    submit: 'Save Preferences',
+    body: `
+      <style>
+        .exp-preferences { display:grid; gap:14px; color:var(--tx); }
+        .exp-preferences-section { border:1px solid var(--bd); background:var(--glass,rgba(255,255,255,.55)); border-radius:12px; padding:14px; }
+        .exp-preferences-section h3 { margin:0 0 12px; font-size:14px; }
+        .exp-preferences .in { width:100%; box-sizing:border-box; }
+        .exp-preferences label { display:flex; gap:8px; align-items:center; font-size:13px; }
+        .exp-preferences-hint { color:var(--mu); font-size:12px; line-height:1.45; }
+        [data-theme="dark"] .exp-preferences-section { background:var(--glass,rgba(15,23,42,.58)); }
+        @media(max-width:600px) { .exp-mileage-rate-row { grid-template-columns:1fr 1fr !important; } }
+      </style>
+      <div class="exp-preferences">
+        <section class="exp-preferences-section">
+          <h3>Receipts Inbox</h3>
+          <label><input type="checkbox" name="receipts_inbox_activated" ${prefs.receipts_inbox_activated ? 'checked' : ''}> Activate Receipts Inbox</label>
+          <p class="exp-preferences-hint">Uploaded receipts are stored within this organization. Receipt data is not sent to an OCR provider unless one is configured separately.</p>
+          <label><input type="checkbox" name="consent_accepted"> I accept the receipt storage and data-sharing terms.</label>
+          <label style="margin-top:10px;"><input type="checkbox" name="associate_employees" ${prefs.associate_employees ? 'checked' : ''}> Associate expenses with employees</label>
+        </section>
+        <section class="exp-preferences-section">
+          <h3>Mileage</h3>
+          <label for="exp-pref-mileage-account" style="display:block;margin-bottom:6px;">Mileage Expense Account</label>
+          <select class="in" id="exp-pref-mileage-account" name="mileage_expense_account_id">
+            <option value="">Select an expense account</option>
+            ${expenseAccounts.map(account => `<option value="${account.id}" ${String(prefs.mileage_expense_account_id || '') === String(account.id) ? 'selected' : ''}>${esc(`${account.code ? account.code + ' - ' : ''}${account.name}`)}</option>`).join('')}
+          </select>
+          <label for="exp-pref-mileage-unit" style="display:block;margin:10px 0 6px;">Default Distance Unit</label>
+          <select class="in" id="exp-pref-mileage-unit" name="mileage_unit">
+            <option value="km" ${prefs.mileage_unit === 'km' ? 'selected' : ''}>Kilometres (km)</option>
+            <option value="mi" ${prefs.mileage_unit === 'mi' ? 'selected' : ''}>Miles (mi)</option>
+          </select>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;">
+            <b style="font-size:13px;">Mileage Rate History</b>
+            <button type="button" class="btn" id="exp-add-mileage-rate">+ Add Rate</button>
+          </div>
+          <div id="exp-mileage-rates">${(prefs.mileage_rates || []).map(rateRow).join('')}</div>
+          <p class="exp-preferences-hint">Rates are selected by distance unit and effective date. Historical rates remain available for previously recorded expenses.</p>
+        </section>
+      </div>`,
+    onClose: () => {
+      if (savedPrefs && typeof onSaved === 'function') onSaved(savedPrefs);
+    },
+    onReady: form => {
+      $('#exp-add-mileage-rate', form)?.addEventListener('click', () => {
+        $('#exp-mileage-rates', form).insertAdjacentHTML('beforeend', rateRow({ effective_date: APP.today, unit: prefs.mileage_unit || 'km' }));
+      });
+      $('#exp-mileage-rates', form)?.addEventListener('click', event => {
+        const button = event.target.closest('.exp-remove-mileage-rate');
+        if (button) button.closest('.exp-mileage-rate-row').remove();
+      });
+    },
+    onSubmit: async (d, action, form) => {
+      const rates = $$('.exp-mileage-rate-row', form)
+        .map(row => {
+          const inputs = row.querySelectorAll('input,select');
+          return {
+            effective_date: inputs[0]?.value || '',
+            unit: inputs[1]?.value || d.mileage_unit || 'km',
+            rate: inputs[2]?.value || '',
+          };
+        })
+        .filter(row => row.effective_date || row.rate);
+      const payload = {
+        receipts_inbox_activated: Boolean(d.receipts_inbox_activated),
+        consent_accepted: Boolean(d.consent_accepted),
+        associate_employees: Boolean(d.associate_employees),
+        mileage_unit: d.mileage_unit || 'km',
+        mileage_expense_account_id: d.mileage_expense_account_id ? Number(d.mileage_expense_account_id) : null,
+        mileage_rates: rates,
+      };
+      savedPrefs = await api('expenses/settings/', { method: 'PUT', body: payload });
+      toast('Expense preferences saved');
+    },
   });
 }
 
@@ -11945,14 +12726,17 @@ async function stockMoveModal() {
 }
 
 async function challanModal(id) {
-  const [custs, items, warehouses, locations, rec, txSeriesList] = await Promise.all([
+  ensureTransactionCardStyles();
+  const [custs, items, warehouses, locations, rec, txSeriesList, customFieldResponse] = await Promise.all([
     api('lookup/customers/'),
     api('lookup/items/'),
     api('lookup/warehouses/'),
     api('lookup/branches/'),
     id ? api(`delivery-challans/${id}/`) : Promise.resolve(null),
-    api('lookup/transaction-series/').catch(() => [])
+    api('lookup/transaction-series/').catch(() => []),
+    api('custom-fields/?module=delivery_challans&page_size=100')
   ]);
+  const dcCustomFields = customFieldResponse.results || customFieldResponse || [];
   const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
   const dcSeries = rec ? (rec.transaction_series || 'Default Transaction Series') : (activeSeries.find(s => s.is_default)?.name || activeSeries[0].name);
   const o = rec || {
@@ -11978,19 +12762,7 @@ async function challanModal(id) {
 
   const body = `
     <style>
-      .dc-three-cards-grid {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 20px;
-        margin-bottom: 24px;
-      }
-      @media (max-width: 1024px) {
-        .dc-three-cards-grid {
-          grid-template-columns: 1fr;
-          gap: 16px;
-        }
-      }
-      .dc-card {
+      .dc-form-layout .dc-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
@@ -12001,11 +12773,14 @@ async function challanModal(id) {
         gap: 16px;
         box-sizing: border-box;
       }
-      [data-theme="dark"] .dc-card {
+      .dc-form-layout .transaction-card-field[hidden] {
+        display: none !important;
+      }
+      [data-theme="dark"] .dc-form-layout .dc-card {
         background: #1e293b;
         border-color: #334155;
       }
-      .dc-card-heading {
+      .dc-form-layout .dc-card-heading {
         font-size: 14px;
         font-weight: 700;
         color: #0284c7;
@@ -12014,150 +12789,59 @@ async function challanModal(id) {
         border-bottom: 1px solid #f1f5f9;
         letter-spacing: -0.01em;
       }
-      [data-theme="dark"] .dc-card-heading {
+      [data-theme="dark"] .dc-form-layout .dc-card-heading {
         color: #38bdf8;
         border-bottom-color: #334155;
       }
-      .dc-card-field {
+      .dc-form-layout .dc-card-field {
         display: flex;
         flex-direction: column;
         gap: 6px;
       }
-      .dc-card-label {
+      .dc-form-layout .dc-card-label {
         font-size: 12.5px;
         font-weight: 600;
         color: #334155;
         margin: 0;
         line-height: 1.2;
       }
-      [data-theme="dark"] .dc-card-label {
+      [data-theme="dark"] .dc-form-layout .dc-card-label {
         color: #cbd5e1;
       }
-      .dc-card-label.required::after {
+      .dc-form-layout .dc-card-label.required::after {
         content: ' *';
         color: #ef4444;
       }
-      .customer-select-outer {
-        margin-bottom: 12px;
-        width: 50%;
-        min-width: 320px;
-        max-width: 100%;
-        box-sizing: border-box;
-      }
       @media (max-width: 768px) {
-        .customer-select-outer {
-          width: 100% !important;
-          max-width: 100% !important;
+        .dc-form-layout .dc-notes-summary-grid {
+          grid-template-columns: 1fr !important;
+          gap: 16px !important;
         }
-      }
-      .customer-select-outer-label {
-        font-size: 13px;
-        font-weight: 600;
-        color: #ef4444;
-        display: block;
-        margin-bottom: 8px;
-        line-height: 1.2;
-      }
-      .customer-select-outer .in {
-        border-radius: 8px !important;
-        border: 1px solid #e2e8f0 !important;
-        height: 38px !important;
-        font-size: 13px !important;
-        color: #0f172a !important;
-        background: #ffffff !important;
-        box-shadow: none !important;
-      }
-      [data-theme="dark"] .customer-select-outer .in {
-        background: #0f172a !important;
-        border-color: #334155 !important;
-        color: #f8fafc !important;
-      }
-      [data-theme="dark"] .customer-select-outer-label {
-        color: #f87171 !important;
       }
     </style>
 
+    <div class="dc-form-layout" style="padding:24px 28px;max-width:1240px;width:100%;box-sizing:border-box;margin:0 auto;">
     <!-- Customer Name Field (Placed outside and above Three-Card Information Layout) -->
-    <div class="customer-select-outer">
-      <label class="customer-select-outer-label" for="dc-customer">Customer Name*</label>
-      <div style="display:flex;align-items:center;gap:10px;">
-        <select class="in" id="dc-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
-          <option value="">Search or select a customer…</option>
-          <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-          ${custs.map(customer => `<option value="${customer.id}" data-phone="${esc(customer.phone || '')}" data-email="${esc(customer.email || '')}" ${String(o.customer_id || '') === String(customer.id) ? 'selected' : ''}>${esc(customer.name)}</option>`).join('')}
-        </select>
-        <button type="button" class="btn p" id="btn-dc-cust-lookup" title="Search customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
-          <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
-        </button>
+    <div class="transaction-party-row">
+      <div class="customer-select-outer">
+        <label class="customer-select-outer-label" for="dc-customer">Customer Name*</label>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <select class="in" id="dc-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
+            <option value="">Search or type customer name...</option>
+            <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
+            ${custs.map(customer => `<option value="${customer.id}" data-phone="${esc(customer.phone || '')}" data-email="${esc(customer.email || '')}" ${String(o.customer_id || '') === String(customer.id) ? 'selected' : ''}>${esc(customer.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn p" id="btn-dc-cust-lookup" title="Search / Add Customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
+            <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
+          </button>
+        </div>
       </div>
     </div>
 
-    <div class="dc-three-cards-grid">
-      <!-- Card 1: 1. Customer Details -->
-      <div class="dc-card">
-        <h3 class="dc-card-heading">1. Customer Details</h3>
-
-        <div class="dc-card-field">
-          <label class="dc-card-label" for="dc-reference">Reference Number</label>
-          <input class="in" id="dc-reference" name="reference_number" value="${esc(o.reference_number || '')}" placeholder="e.g. REF-DC-001" style="width:100%;box-sizing:border-box;padding:0 12px;">
-        </div>
-
-        <div class="dc-card-field">
-          <label class="dc-card-label">Customer Summary</label>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-height:38px;">
-            <span class="badge" id="dc-cust-type-badge" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;padding:4px 8px;border-radius:6px;font-size:12px;font-weight:600;">${o.customer_type || 'B2B'}</span>
-            <span class="badge" id="dc-currency-badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;padding:4px 8px;border-radius:6px;font-size:12px;font-weight:600;">${esc(o.currency || APP.org?.base_currency || 'INR')}</span>
-            <span id="dc-gstin-text" style="font-size:12px;color:#64748b;font-weight:500;">GSTIN: ${esc(o.gstin || 'None')}</span>
-          </div>
-          <input type="hidden" name="customer_type" id="dc-customer-type" value="${esc(o.customer_type || '')}">
-          <input type="hidden" name="gstin" id="dc-gstin" value="${esc(o.gstin || '')}">
-          <input type="hidden" name="currency_display" id="dc-currency" value="${esc(o.currency || APP.org?.base_currency || 'INR')}">
-        </div>
-      </div>
-
-      <!-- Card 2: 2. Account & Movement Details -->
-      <div class="dc-card">
-        <h3 class="dc-card-heading">2. Account &amp; Movement Details</h3>
-
-        <div class="dc-card-field">
-          <label class="dc-card-label required" for="dc-type">Challan Type</label>
-          <select class="in" id="dc-type" name="challan_type" required style="width:100%;box-sizing:border-box;padding:0 10px;">
-            <option value="delivering_goods" ${o.challan_type === 'delivering_goods' ? 'selected' : ''}>Delivering Goods</option>
-            <option value="relocating_goods" ${o.challan_type === 'relocating_goods' ? 'selected' : ''}>Relocating Goods</option>
-            <option value="supply_on_approval" ${o.challan_type === 'supply_on_approval' ? 'selected' : ''}>Supply on Approval</option>
-            <option value="job_work" ${o.challan_type === 'job_work' ? 'selected' : ''}>Job Work</option>
-            <option value="other" ${o.challan_type === 'other' ? 'selected' : ''}>Other</option>
-          </select>
-        </div>
-
-        <div class="dc-card-field">
-          <label class="dc-card-label" for="dc-business-location">Branch</label>
-          <select class="in" id="dc-business-location" name="branch_id" style="width:100%;box-sizing:border-box;padding:0 8px;">
-            <option value="">Select Branch…</option>
-            ${locations.map(location => `<option value="${location.id}" ${String(o.business_location_id || '') === String(location.id) ? 'selected' : ''}>${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`).join('')}
-          </select>
-        </div>
-
-        <div class="dc-card-field dc-source-wrap">
-          <label class="dc-card-label" for="dc-source-wh">Source Warehouse</label>
-          <select class="in" id="dc-source-wh" name="source_warehouse_id" style="width:100%;box-sizing:border-box;padding:0 10px;">
-            ${opts(warehouseOptions, o.source_warehouse_id || '')}
-          </select>
-        </div>
-        <div class="dc-card-field dc-destination-wrap">
-          <label class="dc-card-label" for="dc-dest-wh">Destination Warehouse</label>
-          <select class="in" id="dc-dest-wh" name="destination_warehouse_id" style="width:100%;box-sizing:border-box;padding:0 10px;">
-            ${opts(warehouseOptions, o.destination_warehouse_id || '')}
-          </select>
-        </div>
-      </div>
-
-      <!-- Card 3: 3. Delivery Challan Details -->
-      <div class="dc-card">
-        <h3 class="dc-card-heading">3. Delivery Challan Details</h3>
-
-        <div class="dc-card-field">
-          <label class="dc-card-label required" for="dc-number-preview">Delivery Challan#*</label>
+    <div class="transaction-three-cards-grid">
+      <div class="transaction-card">
+        <div class="transaction-card-field">
+          <label class="transaction-card-label required" for="dc-number-preview">Delivery Challan#*</label>
           <div style="display:flex;align-items:center;gap:8px;">
             <select class="in" id="dc-series" name="transaction_series" style="flex:1;min-width:0;padding:0 8px;" title="Transaction Number Series">
               ${activeSeries.map(s => `<option value="${esc(s.name)}" data-id="${s.id}" data-branch="${esc(s.branch || '')}" data-location="${esc(s.location || '')}" ${(dcSeries === s.name) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
@@ -12169,20 +12853,75 @@ async function challanModal(id) {
           </div>
         </div>
 
-        <div class="dc-card-field">
-          <label class="dc-card-label required" for="dc-date">Delivery Challan Date*</label>
+        <div class="transaction-card-field">
+          <label class="transaction-card-label required" for="dc-date">Delivery Challan Date*</label>
           <input class="in" type="date" id="dc-date" name="date" value="${o.date || APP.today}" required style="width:100%;box-sizing:border-box;padding:0 12px;">
         </div>
 
-        <div class="dc-card-field">
-          <label class="dc-card-label" for="dc-vehicle">Vehicle Number</label>
+        <div class="transaction-card-field">
+          <label class="transaction-card-label" for="dc-vehicle">Vehicle Number</label>
           <input class="in" id="dc-vehicle" name="vehicle_number" value="${esc(o.vehicle_number || '')}" placeholder="e.g. KL-05-AB-1234" style="width:100%;box-sizing:border-box;padding:0 12px;">
         </div>
+
+        <div class="transaction-card-field">
+          <label class="transaction-card-label">Customer Summary</label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-height:38px;">
+            <span class="badge" id="dc-cust-type-badge" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;padding:4px 8px;border-radius:6px;font-size:12px;font-weight:600;">${o.customer_type || 'B2B'}</span>
+            <span class="badge" id="dc-currency-badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;padding:4px 8px;border-radius:6px;font-size:12px;font-weight:600;">${esc(o.currency || APP.org?.base_currency || 'INR')}</span>
+            <span id="dc-gstin-text" style="font-size:12px;color:#64748b;font-weight:500;">GSTIN: ${esc(o.gstin || 'None')}</span>
+          </div>
+          <input type="hidden" name="customer_type" id="dc-customer-type" value="${esc(o.customer_type || '')}">
+          <input type="hidden" name="gstin" id="dc-gstin" value="${esc(o.gstin || '')}">
+          <input type="hidden" name="currency_display" id="dc-currency" value="${esc(o.currency || APP.org?.base_currency || 'INR')}">
+        </div>
+      </div>
+
+      <div class="transaction-card">
+        <div class="transaction-card-field">
+          <label class="transaction-card-label" for="dc-business-location">Branch</label>
+          <select class="in" id="dc-business-location" name="branch_id" style="width:100%;box-sizing:border-box;padding:0 8px;">
+            <option value="">Select Branch…</option>
+            ${locations.map(location => `<option value="${location.id}" ${String(o.business_location_id || '') === String(location.id) ? 'selected' : ''}>${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`).join('')}
+          </select>
+        </div>
+
+        <div class="transaction-card-field">
+          <label class="transaction-card-label required" for="dc-type">Challan Type</label>
+          <select class="in" id="dc-type" name="challan_type" required style="width:100%;box-sizing:border-box;padding:0 10px;">
+            <option value="delivering_goods" ${o.challan_type === 'delivering_goods' ? 'selected' : ''}>Delivering Goods</option>
+            <option value="relocating_goods" ${o.challan_type === 'relocating_goods' ? 'selected' : ''}>Relocating Goods</option>
+            <option value="supply_on_approval" ${o.challan_type === 'supply_on_approval' ? 'selected' : ''}>Supply on Approval</option>
+            <option value="job_work" ${o.challan_type === 'job_work' ? 'selected' : ''}>Job Work</option>
+            <option value="other" ${o.challan_type === 'other' ? 'selected' : ''}>Other</option>
+          </select>
+        </div>
+
+        <div class="transaction-card-field dc-source-wrap">
+          <label class="transaction-card-label" for="dc-source-wh">Source Warehouse</label>
+          <select class="in" id="dc-source-wh" name="source_warehouse_id" style="width:100%;box-sizing:border-box;padding:0 10px;">
+            ${opts(warehouseOptions, o.source_warehouse_id || '')}
+          </select>
+        </div>
+        <div class="transaction-card-field dc-destination-wrap" ${o.challan_type !== 'relocating_goods' ? 'hidden' : ''}>
+          <label class="transaction-card-label" for="dc-dest-wh">Destination Warehouse</label>
+          <select class="in" id="dc-dest-wh" name="destination_warehouse_id" style="width:100%;box-sizing:border-box;padding:0 10px;">
+            ${opts(warehouseOptions, o.destination_warehouse_id || '')}
+          </select>
+        </div>
+
+        <div class="transaction-card-field">
+          <label class="transaction-card-label" for="dc-reference">Reference Number</label>
+          <input class="in" id="dc-reference" name="reference_number" value="${esc(o.reference_number || '')}" placeholder="e.g. REF-DC-001" style="width:100%;box-sizing:border-box;padding:0 12px;">
+        </div>
+      </div>
+
+      <div class="transaction-card">
+        ${renderCustomFieldsCardContent(dcCustomFields, o, 'Delivery Challans', 'dc')}
       </div>
     </div>
 
     <!-- Item Table Master Card -->
-    <div class="dc-card" style="margin-bottom:20px;">
+    <div class="transaction-card" style="margin-bottom:20px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
           <h3 class="dc-card-heading" style="border:none;margin:0;padding:0;font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</h3>
@@ -12221,7 +12960,7 @@ async function challanModal(id) {
     </div>
 
     <!-- Notes, Terms & Summary Section -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:16px;">
+    <div class="dc-notes-summary-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:16px;">
       <div class="dc-card">
         <div class="dc-card-field">
           <label class="dc-card-label" for="dc-notes">Customer Notes</label>
@@ -12251,7 +12990,7 @@ async function challanModal(id) {
           </div>
         </div>
       </div>
-    </div>`;
+      </div>`;
   formModal({
     title: id ? 'Edit Delivery Challan' : 'New Delivery Challan',
     body,
@@ -12279,7 +13018,7 @@ async function challanModal(id) {
 
         if ($('#dc-cust-type-badge', form)) $('#dc-cust-type-badge', form).textContent = cType;
         if ($('#dc-currency-badge', form)) $('#dc-currency-badge', form).textContent = cCurrency;
-        if ($('#dc-gstin-text', form)) $('#dc-gstin-text', form).textContent = 'GSTIN: ' + (cGstin || 'None');
+        if ($('#dc-gstin-text', form)) $('#dc-gstin-text', form).textContent = 'GSTIN: ' + (customer?.gstin || 'None');
         updateNumberPreview();
       };
       let previewRequest = 0;
@@ -12303,7 +13042,7 @@ async function challanModal(id) {
         }
       };
       setupSearchableSelect(customerSelect, {
-        placeholder: 'Search or select a customer…',
+        placeholder: 'Search or type customer name...',
         onNew: () => partyForm('customers', null, newCustomer => {
           if (!newCustomer || !newCustomer.id) return;
           custs.push(newCustomer);
@@ -12312,6 +13051,7 @@ async function challanModal(id) {
           customerSelect.dispatchEvent(new Event('change', { bubbles: true }));
         })
       });
+      initCustomFieldHelp(form, 'dc');
       $('#btn-dc-cust-lookup', form)?.addEventListener('click', e => {
         e.preventDefault();
         const inp = customerSelect._searchableInput || customerSelect.parentNode.querySelector('.searchable-select-input');
@@ -12427,7 +13167,7 @@ async function challanModal(id) {
       const updateType = () => {
         const relocation = typeSelect.value === 'relocating_goods';
         $('.dc-source-wrap', form).style.display = '';
-        $('.dc-destination-wrap', form).style.display = relocation ? '' : 'none';
+        $('.dc-destination-wrap', form).hidden = !relocation;
         form.elements.source_warehouse_id.required = relocation;
         form.elements.destination_warehouse_id.required = relocation;
       };
@@ -12486,7 +13226,6 @@ async function challanModal(id) {
       updateType();
       renderAttachments();
       recalc();
-      updateNumberPreview();
     },
     onSubmit: async (d, action, form) => {
       if (!d.customer) {
@@ -12528,6 +13267,7 @@ async function challanModal(id) {
         adjustment: Number(d.adjustment || 0),
         notes: d.notes,
         terms: d.terms,
+        custom_fields_data: collectCustomFieldsData(form),
         status: isSubmit ? 'open' : 'draft',
         action: isSubmit ? 'submit' : 'draft',
         lines

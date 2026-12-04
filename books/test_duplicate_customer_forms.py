@@ -152,7 +152,7 @@ class DuplicateCustomerFormsTestCase(SimpleTestCase):
         with open(self.template_index, 'r', encoding='utf-8') as f:
             t_content = f.read()
         self.assertIn("core.js' %}?v=2.2.8", t_content)
-        self.assertIn("forms.js' %}?v=2.3.24", t_content)
+        self.assertIn("forms.js' %}?v=2.3.30", t_content)
         self.assertIn("app.css' %}?v=2.4.3", t_content)
         self.assertIn("pages.js' %}?v=2.4.12", t_content)
         self.assertIn("app.js' %}?v=2.3.8", t_content)

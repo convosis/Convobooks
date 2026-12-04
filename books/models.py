@@ -1220,6 +1220,7 @@ class DeliveryChallan(models.Model):
     subtotal = models.DecimalField(default=Decimal('0.00'), **MONEY)
     adjustment = models.DecimalField(default=Decimal('0.00'), **MONEY)
     total = models.DecimalField(default=Decimal('0.00'), **MONEY)
+    custom_fields_data = models.JSONField(default=dict, blank=True)
     vehicle_number = models.CharField(max_length=50, blank=True)
     notes = models.TextField(blank=True)
     terms = models.TextField(blank=True, default='')
@@ -1283,14 +1284,34 @@ class Expense(models.Model):
     branch = models.CharField(max_length=120, blank=True, default='')
     location = models.CharField(max_length=120, default='HO Kottayam', blank=True)
     expense_account = models.ForeignKey(Account, on_delete=models.PROTECT, related_name='expenses')
+    customer = models.ForeignKey(Customer, null=True, blank=True, on_delete=models.SET_NULL, related_name='expenses')
     vendor = models.ForeignKey(Vendor, null=True, blank=True, on_delete=models.SET_NULL, related_name='expenses')
     amount = models.DecimalField(**MONEY)
+    input_amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
     tax_amount = models.DecimalField(default=Decimal('0.00'), **MONEY)
     total = models.DecimalField(**MONEY)
+    tax_name = models.CharField(max_length=80, blank=True, default='')
+    tax_inclusive = models.BooleanField(default=False)
+    tax_eligible = models.BooleanField(default=True)
+    reverse_charge = models.BooleanField(default=False)
+    gst_treatment = models.CharField(max_length=40, blank=True, default='business_regular')
+    source_of_supply = models.CharField(max_length=80, blank=True, default='')
+    destination_of_supply = models.CharField(max_length=80, blank=True, default='')
+    expense_type = models.CharField(max_length=12, blank=True, default='services')
+    hsn_sac = models.CharField(max_length=20, blank=True, default='')
+    expense_mode = models.CharField(max_length=12, blank=True, default='single')
+    line_items_data = models.JSONField(default=list, blank=True)
+    custom_fields_data = models.JSONField(default=dict, blank=True)
+    reporting_tags = models.CharField(max_length=255, blank=True, default='')
+    is_reimbursed = models.BooleanField(default=False)
+    mileage_data = models.JSONField(default=dict, blank=True)
     paid_through = models.CharField(max_length=80, default='Bank Account')
     bank_account = models.ForeignKey(
         BankAccount, null=True, blank=True, on_delete=models.SET_NULL, related_name='expenses'
+    )
+    paid_through_account = models.ForeignKey(
+        Account, null=True, blank=True, on_delete=models.PROTECT, related_name='expenses_paid'
     )
     reference = models.CharField(max_length=80, blank=True)
     notes = models.TextField(blank=True)
@@ -1320,6 +1341,49 @@ class Expense(models.Model):
 
     def __str__(self):
         return f'{self.number} ({inr_amount(self.total)})'
+
+
+class ExpenseSettings(models.Model):
+    organization = models.OneToOneField(Organization, on_delete=models.CASCADE, related_name='expense_settings')
+    receipts_inbox_activated = models.BooleanField(default=False)
+    receipt_consent_at = models.DateTimeField(null=True, blank=True)
+    associate_employees = models.BooleanField(default=False)
+    mileage_unit = models.CharField(max_length=8, default='km')
+    mileage_expense_account = models.ForeignKey(
+        Account, null=True, blank=True, on_delete=models.PROTECT, related_name='mileage_expense_settings'
+    )
+    mileage_rates = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+'
+    )
+
+
+class ExpenseSavedView(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='expense_saved_views')
+    name = models.CharField(max_length=80)
+    filters = models.JSONField(default=dict, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'name'], name='uniq_org_expense_saved_view_name')
+        ]
+
+
+class ExpenseComment(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='expense_comments')
+    expense = models.ForeignKey(Expense, on_delete=models.CASCADE, related_name='comments')
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+
 
 def inr_amount(v):
     return f'₹{v}'

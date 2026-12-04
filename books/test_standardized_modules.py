@@ -181,12 +181,19 @@ class StandardizedModulesTestCase(TestCase):
         js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
         content = js_path.read_text(encoding='utf-8')
 
-        # Delivery Challan: customer name outside & three card layout
-        self.assertIn('.dc-three-cards-grid', content)
-        self.assertIn('for="dc-customer">Customer Name*</label>', content)
-        self.assertIn('1. Customer Details</h3>', content)
-        self.assertIn('2. Account &amp; Movement Details</h3>', content)
-        self.assertIn('3. Delivery Challan Details</h3>', content)
+        # Delivery Challan: Invoice-aligned three-card layout without card headings
+        challan_form = content[content.index('async function challanModal'):content.index('async function challanAction')]
+        self.assertIn('class="transaction-three-cards-grid"', challan_form)
+        self.assertIn('for="dc-customer">Customer Name*</label>', challan_form)
+        self.assertIn('renderCustomFieldsCardContent(dcCustomFields, o, \'Delivery Challans\', \'dc\')', challan_form)
+        self.assertNotIn('1. Customer Details</h3>', challan_form)
+        self.assertNotIn('2. Account &amp; Movement Details</h3>', challan_form)
+        self.assertNotIn('3. Delivery Challan Details</h3>', challan_form)
+        self.assertLess(challan_form.index('for="dc-number-preview"'), challan_form.index('for="dc-date"'))
+        self.assertLess(challan_form.index('for="dc-date"'), challan_form.index('for="dc-vehicle"'))
+        self.assertLess(challan_form.index('for="dc-vehicle"'), challan_form.index('Customer Summary'))
+        self.assertLess(challan_form.index('for="dc-business-location"'), challan_form.index('for="dc-type"'))
+        self.assertLess(challan_form.index('for="dc-source-wh"'), challan_form.index('for="dc-reference"'))
 
         # Payment Received: customer name outside & three card layout
         self.assertIn('.pay-three-cards-grid', content)

@@ -123,7 +123,8 @@ const ROUTES = {
   'purchases': r => listPage(r, LISTS.vendors),
   'purchases/vendors': r => listPage(r, LISTS.vendors),
   'purchases/vendors/new': r => { listPage(r, LISTS.vendors); partyForm('vendors'); },
-  'purchases/expenses': r => listPage(r, LISTS.expenses),
+  'purchases/expenses': r => expensesPage(r),
+  'purchases/expenses/receipts': r => expenseReceiptsInbox(r),
   'purchases/expenses/new': () => expenseForm(),
   'purchases/purchase-orders': r => docMasterDetail(r, 'purchase-orders'),
   'purchases/purchase-orders/new': r => docMasterDetail(r, 'purchase-orders', 'new'),
@@ -473,6 +474,10 @@ function route() {
       } else if (m === 'sales' && sm === 'payments-received') {
         if (subAction === 'new') fn = () => paymentForm('payments-received');
         else fn = r => paymentsReceivedPage(r, subAction);
+      } else if (m === 'purchases' && sm === 'expenses') {
+        if (subAction === 'receipts') fn = r => expenseReceiptsInbox(r);
+        else if (subAction.startsWith('edit/')) fn = () => expenseForm(subAction.split('edit/')[1]);
+        else if (/^\d+$/.test(subAction)) fn = r => expensesPage(r, subAction);
       } else if (sm === 'customers') {
         if (subAction === 'new') fn = () => partyForm('customers');
         else if (subAction.startsWith('edit/')) fn = () => partyForm('customers', subAction.split('edit/')[1]);

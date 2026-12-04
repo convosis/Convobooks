@@ -3988,16 +3988,18 @@ def reverse_expense_bank_transaction(exp):
 
 @transaction.atomic
 def post_expense_journal(exp, user):
-    """Debit Expense Account, Debit Input Taxes (if any), Credit Bank/Cash."""
+    """Post the expense, recoverable GST, reverse-charge liability, and payment."""
     org = getattr(exp, 'organization', None)
     bank_account = exp.bank_account
-    acc_code = '1000' if 'cash' in (exp.paid_through or '').lower() else '1010'
+    payment_amount = exp.amount if exp.reverse_charge else exp.total
+    payment_account = exp.paid_through_account
+    acc_code = payment_account or ('1000' if 'cash' in (exp.paid_through or '').lower() else '1010')
     if bank_account:
         bank_account = BankAccount.objects.select_for_update().get(pk=bank_account.pk)
         if bank_account.gl_account_id:
             acc_code = bank_account.gl_account
-        bank_account.current_balance -= exp.total
-        bank_account.bank_balance -= exp.total
+        bank_account.current_balance -= payment_amount
+        bank_account.bank_balance -= payment_amount
         bank_account.save(update_fields=['current_balance', 'bank_balance'])
         BankTransaction.objects.create(
             organization=org,
@@ -4009,7 +4011,7 @@ def post_expense_journal(exp, user):
             transaction_type='Expense',
             payee=exp.vendor.name if exp.vendor_id else '',
             location=exp.location or bank_account.branch_name,
-            withdrawal=exp.total,
+            withdrawal=payment_amount,
             deposit=Decimal('0.00'),
             balance=bank_account.current_balance,
             category_account=exp.expense_account,
@@ -4017,14 +4019,45 @@ def post_expense_journal(exp, user):
             matched_entity_type='expense',
             matched_entity_id=exp.pk,
         )
-    items = [
-        (exp.expense_account, exp.amount, Decimal('0.00'), f'Expense {exp.number} - {exp.notes or exp.expense_account.name}'),
-        (acc_code, Decimal('0.00'), exp.total, f'Expense {exp.number} payment')
-    ]
+    items = []
+    line_items = exp.line_items_data if isinstance(exp.line_items_data, list) else []
+    if line_items:
+        for line in line_items:
+            line_amount = Decimal(str(line.get('amount') or '0'))
+            line_tax = Decimal(str(line.get('tax_amount') or '0'))
+            account = Account.objects.filter(
+                pk=line.get('expense_account_id'), organization=org, active=True
+            ).first() or exp.expense_account
+            nonrecoverable_tax = line_tax if not exp.tax_eligible else Decimal('0.00')
+            debit = line_amount + (nonrecoverable_tax if not exp.reverse_charge else Decimal('0.00'))
+            if debit:
+                items.append((account, debit, Decimal('0.00'), f'Expense {exp.number} - {line.get("description") or account.name}'))
+    else:
+        base_amount = exp.amount
+        if exp.tax_amount and not exp.tax_eligible and not exp.reverse_charge:
+            base_amount += exp.tax_amount
+        items.append((exp.expense_account, base_amount, Decimal('0.00'), f'Expense {exp.number} - {exp.notes or exp.expense_account.name}'))
+
     if exp.tax_amount > 0:
-        half = q2(exp.tax_amount / 2)
-        items.append(('2240', half, Decimal('0.00'), f'Input CGST on {exp.number}'))
-        items.append(('2250', exp.tax_amount - half, Decimal('0.00'), f'Input SGST on {exp.number}'))
+        source_state = exp.source_of_supply or (exp.vendor.state if exp.vendor_id else getattr(org, 'state', ''))
+        destination_state = exp.destination_of_supply or getattr(org, 'state', '')
+        intra_state = is_intra_state(source_state, destination_state)
+        if intra_state:
+            tax_half = q2(exp.tax_amount / 2)
+            input_accounts = [('2240', tax_half), ('2250', exp.tax_amount - tax_half)]
+            output_accounts = [('2210', tax_half), ('2220', exp.tax_amount - tax_half)]
+        else:
+            input_accounts = [('2260', exp.tax_amount)]
+            output_accounts = [('2230', exp.tax_amount)]
+        if exp.reverse_charge:
+            if exp.tax_eligible:
+                items.extend((code, amount, Decimal('0.00'), f'Reverse-charge input GST on {exp.number}') for code, amount in input_accounts)
+            items.extend((code, Decimal('0.00'), amount, f'Reverse-charge GST payable on {exp.number}') for code, amount in output_accounts)
+            if not exp.tax_eligible:
+                items.append((exp.expense_account, exp.tax_amount, Decimal('0.00'), f'Non-recoverable reverse-charge GST on {exp.number}'))
+        elif exp.tax_eligible:
+            items.extend((code, amount, Decimal('0.00'), f'Input GST on {exp.number}') for code, amount in input_accounts)
+    items.append((acc_code, Decimal('0.00'), payment_amount, f'Expense {exp.number} payment'))
     return post_journal_entry(exp.date, 'expense', exp.number, f'Operating expense {exp.number}', items, user, org=org, business_location=exp.business_location)
 
 def post_bank_transfer(from_acc, to_acc, amount, on_date, ref, user, org=None):

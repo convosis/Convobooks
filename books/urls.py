@@ -207,6 +207,12 @@ urlpatterns = [
     path('settings/signatures/', api.settings_digital_signature_view),
     path('settings/taxes/', api.settings_taxes_view),
 
+    path('expenses/settings/', api.expense_settings_view),
+    path('expenses/saved-views/', api.expense_saved_views_view),
+    path('expenses/saved-views/<int:pk>/', api.expense_saved_views_view),
+    path('expenses/receipts/<int:pk>/attach/', api.expense_receipt_attach_view),
+    path('expenses/<int:pk>/comments/', api.expense_comments_view),
+
     path('<slug:name>/', api.collection),
     path('<slug:name>/<int:pk>/', api.item),
     path('<slug:name>/<int:pk>/<slug:act>/', api.action),

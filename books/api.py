@@ -27,7 +27,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.core.mail import EmailMessage
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Count, F, Max, ProtectedError, Q, Sum
+from django.db.models import Count, Exists, F, Max, OuterRef, ProtectedError, Q, Sum
 from django.http import FileResponse, HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.text import slugify
@@ -53,7 +53,7 @@ from .models import (
     BankRule, BankStatementBatch, BankTransaction, BankDeposit, BankTransfer, BankReconciliation,
     Bill, BillAllocation, BillLine,
     Branch, BusinessLocation, CreditNote, CreditNoteLine, CurrencySetting, CustomField, Customer, CustomerComment, CustomerPortalAccess, DeliveryChallan,
-    DeliveryChallanLine, DocumentFolder, DocumentNumberAllocation, DocumentNumberSeries, EInvoiceRecord, EWayBill, Expense, FinancialAnomaly,
+    DeliveryChallanLine, DocumentFolder, DocumentNumberAllocation, DocumentNumberSeries, EInvoiceRecord, EWayBill, Expense, ExpenseComment, ExpenseSavedView, ExpenseSettings, FinancialAnomaly,
     GSTRReturn, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem, LockDate,
     ManagedDocument, MODES, Organization, CommunicationEvent, PaymentMade, PaymentReceived, PaymentTermSetting, PaymentTransaction,
     PriceList, Project, ProjectMilestone, ProjectStaff, ProjectTask, ProjectTaskAssignment,
@@ -1216,7 +1216,7 @@ class Resource:
 
     def handle_action(self, request, pk, name):
         check_permission(request, resource_name=self.name, action_name=name)
-        if request.method not in ('POST', 'GET') if name in ('view-journal', 'journals', 'journal-entries') else request.method != 'POST':
+        if request.method not in ('POST', 'GET') if name in ('view-journal', 'journals', 'journal-entries', 'journal') else request.method != 'POST':
             raise ApiError(405, 'Method not allowed.')
         if request.method == 'POST':
             self.check_module_enabled(request)
@@ -9065,25 +9065,83 @@ class PurchaseOrderResource(Resource):
 class ExpenseResource(Resource):
     name = 'expenses'
     model = Expense
-    search_fields = ('number', 'vendor__name', 'notes', 'reference')
+    search_fields = ('number', 'vendor__name', 'customer__name', 'expense_account__name', 'notes', 'reference')
+    orderings = {
+        'created_at': 'created_at',
+        'date': 'date',
+        'expense_account': 'expense_account__name',
+        'vendor': 'vendor__name',
+        'paid_through': 'paid_through',
+        'customer': 'customer__name',
+        'amount': 'total',
+        'total': 'total',
+    }
     default_ordering = ('-date', '-id')
     csv_cols = [('Expense#', 'number'), ('Date', 'date'), ('Expense Account', 'expense_account'), ('Vendor', 'vendor'),
                 ('Amount', 'amount'), ('GST Rate (%)', 'gst_rate'), ('Paid Through', 'paid_through'),
                 ('Reference', 'reference'), ('Notes', 'notes')]
 
     def filter_qs(self, qs, request):
-        project_id = request.GET.get('project')
-        if project_id and project_id.isdigit():
-            qs = qs.filter(project_id=int(project_id))
-        customer_id = request.GET.get('customer')
-        if customer_id:
-            if customer_id.isdigit():
-                qs = qs.filter(project__customer_id=int(customer_id))
-            else:
-                qs = qs.none()
-        if request.GET.get('billable') == 'true':
-            qs = qs.filter(billable_to_customer=True)
+        integer_filters = {
+            'project': 'project_id',
+            'customer': 'customer_id',
+            'vendor': 'vendor_id',
+            'account': 'expense_account_id',
+            'paid_through_account': 'paid_through_account_id',
+        }
+        for param, field in integer_filters.items():
+            value = request.GET.get(param)
+            if value:
+                if value.isdigit():
+                    if param == 'customer':
+                        qs = qs.filter(Q(customer_id=int(value)) | Q(project__customer_id=int(value)))
+                    else:
+                        qs = qs.filter(**{field: int(value)})
+                else:
+                    return qs.none()
+        for param, field in (
+            ('from_date', 'date__gte'),
+            ('start_date', 'date__gte'),
+            ('to_date', 'date__lte'),
+            ('end_date', 'date__lte'),
+        ):
+            value = request.GET.get(param)
+            if value:
+                try:
+                    qs = qs.filter(**{field: datetime.date.fromisoformat(value)})
+                except (TypeError, ValueError):
+                    return qs.none()
+        for param, field in (
+            ('billable', 'billable_to_customer'),
+            ('reimbursed', 'is_reimbursed'),
+            ('tax_deductible', 'is_tax_deductible'),
+            ('reverse_charge', 'reverse_charge'),
+        ):
+            value = request.GET.get(param)
+            if value in ('true', 'false'):
+                qs = qs.filter(**{field: value == 'true'})
+        if request.GET.get('mode') in ('single', 'itemized', 'mileage'):
+            qs = qs.filter(expense_mode=request.GET['mode'])
+        if request.GET.get('has_receipt') == 'true':
+            qs = qs.filter(Q(receipt__isnull=False) | Q(_has_expense_attachment=True))
+        elif request.GET.get('has_receipt') == 'false':
+            qs = qs.filter(receipt__isnull=True, _has_expense_attachment=False)
+        if request.GET.get('status') == 'invoiced':
+            qs = qs.filter(invoice__isnull=False)
+        elif request.GET.get('status') in ('not_invoiced', 'unbilled'):
+            qs = qs.filter(invoice__isnull=True)
         return qs
+
+    def base_qs(self):
+        receipt_attachments = Attachment.objects.filter(
+            organization_id=OuterRef('organization_id'),
+            entity_type='expense',
+            entity_id=OuterRef('pk'),
+        )
+        return self.model.objects.select_related(
+            'expense_account', 'vendor', 'customer', 'bank_account',
+            'paid_through_account', 'business_location', 'project', 'invoice'
+        ).annotate(_has_expense_attachment=Exists(receipt_attachments))
 
     def get_template_sample(self):
         return ['EXP-00020', '2026-10-20', 'Office Supplies', 'Reliable Hardware Supplies', '2450.00', '18.00', 'Bank Account', 'REF-98120', 'Office stationery']
@@ -9127,14 +9185,33 @@ class ExpenseResource(Resource):
             'expense_account_id': o.expense_account_id,
             'expense_account_name': o.expense_account.name if o.expense_account else '',
             'vendor_id': o.vendor_id, 'vendor_name': o.vendor.name if o.vendor else 'Direct Expense',
+            'customer_id': o.customer_id, 'customer_name': o.customer.name if o.customer else '',
             'amount': o.amount, 'gst_rate': o.gst_rate, 'tax_amount': o.tax_amount,
-            'total': o.total, 'paid_through': o.bank_account.name if o.bank_account_id else o.paid_through,
-            'paid_through_mode': o.paid_through, 'bank_account_id': o.bank_account_id,
+            'input_amount': o.input_amount if o.input_amount is not None else o.amount,
+            'tax_name': o.tax_name, 'tax_inclusive': o.tax_inclusive,
+            'tax_eligible': o.tax_eligible, 'reverse_charge': o.reverse_charge,
+            'gst_treatment': o.gst_treatment, 'source_of_supply': o.source_of_supply,
+            'destination_of_supply': o.destination_of_supply, 'expense_type': o.expense_type,
+            'hsn_sac': o.hsn_sac, 'expense_mode': o.expense_mode,
+            'line_items': o.line_items_data or [], 'custom_fields': o.custom_fields_data or {},
+            'reporting_tags': o.reporting_tags, 'is_reimbursed': o.is_reimbursed,
+            'mileage': o.mileage_data or {},
+            'total': o.total,
+            'paid_through': o.bank_account.name if o.bank_account_id else (
+                o.paid_through_account.name if o.paid_through_account_id else o.paid_through
+            ),
+            'paid_through_mode': o.paid_through,
+            'paid_through_account_id': o.paid_through_account_id,
+            'bank_account_id': o.bank_account_id,
             'bank_account_name': o.bank_account.name if o.bank_account_id else '',
             'reference': o.reference,
-            'notes': o.notes, 'has_receipt': bool(o.receipt_id),
+            'notes': o.notes,
+            'has_receipt': bool(o.receipt_id or getattr(o, '_has_expense_attachment', False)),
             'project_id': o.project_id, 'project_name': o.project.name if o.project_id else '',
-            'billable_to_customer': o.billable_to_customer, 'invoice_id': o.invoice_id,
+            'billable_to_customer': o.billable_to_customer,
+            'invoice_id': o.invoice_id, 'invoice_number': o.invoice.number if o.invoice_id else '',
+            'is_tax_deductible': o.is_tax_deductible,
+            'receipt_id': o.receipt_id,
         }
 
     def detail(self, o):
@@ -9147,6 +9224,13 @@ class ExpenseResource(Resource):
                 'gst_treatment': o.vendor.gst_treatment,
                 'billing_country': o.vendor.billing_country,
                 'state': o.vendor.state,
+            }
+        if o.customer_id:
+            result['customer_details'] = {
+                'id': o.customer_id,
+                'name': o.customer.name,
+                'email': o.customer.email,
+                'phone': o.customer.phone,
             }
         return result
 
@@ -9165,6 +9249,299 @@ class ExpenseResource(Resource):
             'This expense number is already used in your organization.',
             {'number': 'Enter an expense number not already used in your organization.'},
         )
+
+    def _tax_rate(self, data, c, user_org, key='gst_rate', tax_name_key='tax_name', default=Decimal('0.00')):
+        line_cleaner = Cleaner(data)
+        rate = line_cleaner.number(key, default=default, lo=Decimal('0'), hi=Decimal('100'))
+        tax_name = line_cleaner.text(tax_name_key, max_len=80, default='')
+        for field, message in line_cleaner.errors.items():
+            c.err(field, message)
+        if not tax_name:
+            return rate, ''
+
+        standard = [
+            {'name': f'GST{format_qty(slab)}', 'rate': Decimal(str(slab)), 'active': True}
+            for slab in GST_SLABS
+        ]
+        custom = (user_org.tax_settings or {}).get('custom_taxes', []) if user_org else []
+        configured = next(
+            (tax for tax in standard + custom if tax.get('active', True) and tax.get('name') == tax_name),
+            None,
+        )
+        if not configured:
+            c.err(tax_name_key, 'Select an active tax configured for your organization.')
+            return rate, tax_name
+        configured_rate = Decimal(str(configured.get('rate', 0)))
+        if rate != configured_rate:
+            c.err(key, 'The tax rate does not match the selected configured tax.')
+        return configured_rate, tax_name
+
+    def _financial_values(self, data, user_org, fallback_account=None, current=None, user=None):
+        c = Cleaner(data)
+        expense_mode = c.choice('expense_mode', ('single', 'itemized', 'mileage'), default=getattr(current, 'expense_mode', 'single'))
+        gst_treatment = c.choice(
+            'gst_treatment',
+            (
+                'business_regular', 'business_composition', 'unregistered', 'consumer',
+                'overseas', 'sez', 'deemed_export', 'non_gst_supply',
+                'out_of_scope', 'tax_deductor', 'sez_developer',
+                'input_service_distributor',
+            ),
+            default=getattr(current, 'gst_treatment', 'business_regular'),
+        )
+        expense_type = c.choice('expense_type', ('goods', 'services'), default=getattr(current, 'expense_type', 'services'))
+        tax_inclusive = c.boolean('tax_inclusive', default=getattr(current, 'tax_inclusive', False))
+        reverse_charge = c.boolean('reverse_charge', default=getattr(current, 'reverse_charge', False))
+        requested_tax_eligible = c.boolean('tax_eligible', default=getattr(current, 'tax_eligible', True))
+        gst_registered = (user_org.tax_settings or {}).get('gst_registered', True)
+        treatment_eligible = gst_treatment in (
+            'business_regular', 'overseas', 'sez', 'deemed_export',
+            'tax_deductor', 'sez_developer', 'input_service_distributor',
+        ) or reverse_charge
+        tax_eligible = bool(gst_registered and treatment_eligible and requested_tax_eligible)
+        if reverse_charge and tax_inclusive:
+            c.err('tax_inclusive', 'Reverse-charge expenses must use tax-exclusive pricing.')
+
+        source_of_supply = c.text(
+            'source_of_supply', max_len=80,
+            default=(getattr(getattr(current, 'vendor', None), 'state', '') or ''),
+        )
+        destination_of_supply = c.text(
+            'destination_of_supply', max_len=80,
+            default=(getattr(user_org, 'state', '') or ''),
+        )
+        hsn_sac = c.text('hsn_sac', max_len=20, default=getattr(current, 'hsn_sac', ''))
+        reporting_tags = c.text('reporting_tags', max_len=255, default=getattr(current, 'reporting_tags', ''))
+        custom_fields = data.get(
+            'custom_fields_data',
+            data.get('custom_fields', getattr(current, 'custom_fields_data', {})),
+        ) or {}
+        c.d['custom_fields_data'] = custom_fields
+        custom_fields = _clean_module_custom_fields(
+            c, user_org, user, 'expenses',
+            previous_values=getattr(current, 'custom_fields_data', {}) if current else {},
+        )
+
+        line_items = data.get('line_items', data.get('line_items_data', getattr(current, 'line_items_data', []))) or []
+        if expense_mode == 'itemized' and (not isinstance(line_items, list) or not line_items):
+            c.err('line_items', 'Add at least one expense line.')
+            line_items = []
+        if not isinstance(line_items, list):
+            c.err('line_items', 'Expense lines must be a list.')
+            line_items = []
+        if len(line_items) > 100:
+            c.err('line_items', 'An expense can contain at most 100 lines.')
+
+        output_lines = []
+        base_total = Decimal('0.00')
+        tax_total = Decimal('0.00')
+        input_total = Decimal('0.00')
+        if expense_mode == 'mileage':
+            mileage = data.get('mileage', getattr(current, 'mileage_data', {})) or {}
+            if not isinstance(mileage, dict):
+                c.err('mileage', 'Mileage details must be an object.')
+                mileage = {}
+            settings_obj = ExpenseSettings.objects.filter(organization=user_org).first()
+            if not settings_obj or not settings_obj.mileage_expense_account_id:
+                c.err('expense_mode', 'Configure a mileage expense account in Expense Preferences before recording mileage.')
+            unit = c.choice(
+                'mileage_unit', ('km', 'mi'),
+                default=mileage.get('unit') or (settings_obj.mileage_unit if settings_obj else 'km'),
+            )
+            distance_raw = mileage.get('distance', data.get('distance'))
+            try:
+                distance = Decimal(str(distance_raw)).quantize(Decimal('0.001'), rounding=ROUND_HALF_UP)
+                if not distance.is_finite() or distance <= 0:
+                    raise InvalidOperation
+            except (InvalidOperation, TypeError, ValueError):
+                c.err('distance', 'Enter a mileage distance greater than zero.')
+                distance = Decimal('0.000')
+            travel_date_raw = mileage.get('travel_date') or data.get('date')
+            try:
+                travel_date = datetime.date.fromisoformat(str(travel_date_raw))
+            except (TypeError, ValueError):
+                c.err('date', 'Enter a valid travel date.')
+                travel_date = timezone.localdate()
+            effective_rate = None
+            if settings_obj:
+                rates = settings_obj.mileage_rates if isinstance(settings_obj.mileage_rates, list) else []
+                effective_rates = []
+                for rate_row in rates:
+                    if not isinstance(rate_row, dict) or rate_row.get('unit') != unit:
+                        continue
+                    try:
+                        effective_date = datetime.date.fromisoformat(str(rate_row.get('effective_date')))
+                        rate_value = Decimal(str(rate_row.get('rate')))
+                    except (InvalidOperation, TypeError, ValueError):
+                        continue
+                    if effective_date <= travel_date and rate_value > 0:
+                        effective_rates.append((effective_date, rate_value))
+                previous_mileage = current.mileage_data if current and current.expense_mode == 'mileage' else {}
+                if (
+                    previous_mileage
+                    and previous_mileage.get('unit') == unit
+                    and previous_mileage.get('travel_date') == travel_date.isoformat()
+                ):
+                    try:
+                        effective_rate = Decimal(str(previous_mileage.get('rate')))
+                    except (InvalidOperation, TypeError, ValueError):
+                        effective_rate = None
+                elif effective_rates:
+                    effective_rate = max(effective_rates, key=lambda row: row[0])[1]
+            if not effective_rate:
+                c.err('distance', 'Add an effective mileage rate in Expense Preferences for this date and unit.')
+                effective_rate = Decimal('0')
+            mileage_account = settings_obj.mileage_expense_account if settings_obj else None
+            preserve_historical_account = bool(
+                current and current.expense_mode == 'mileage' and fallback_account
+                and current.expense_account_id == fallback_account.pk
+            )
+            if (
+                fallback_account and mileage_account
+                and fallback_account.pk != mileage_account.pk
+                and not preserve_historical_account
+            ):
+                c.err('expense_account', 'Mileage expenses must use the configured mileage expense account.')
+            base_total = q2(distance * effective_rate)
+            input_total = base_total
+            output_lines = [{
+                'expense_account_id': mileage_account.pk if mileage_account else None,
+                'description': 'Mileage reimbursement',
+                'amount': str(base_total),
+                'tax_amount': '0.00',
+                'total': str(base_total),
+                'tax_name': '',
+                'gst_rate': '0.00',
+            }]
+            mileage_data = {
+                'distance': str(distance),
+                'unit': unit,
+                'rate': str(effective_rate),
+                'travel_date': travel_date.isoformat(),
+                'origin': str(mileage.get('origin') or '')[:160],
+                'destination': str(mileage.get('destination') or '')[:160],
+                'vehicle': str(mileage.get('vehicle') or '')[:80],
+                'employee_id': str(mileage.get('employee_id') or (getattr(user, 'pk', '') if user else '')),
+            }
+            gst_rate = Decimal('0.00')
+            tax_name = ''
+            tax_inclusive = False
+            tax_eligible = False
+            reverse_charge = False
+        else:
+            mileage_data = {}
+            submitted_lines = line_items if expense_mode == 'itemized' else [{
+                'expense_account_id': getattr(fallback_account, 'pk', None),
+                'description': str(data.get('notes') or 'Expense')[:500],
+                'amount': data.get('amount'),
+                'tax_name': data.get('tax_name', ''),
+                'gst_rate': data.get('gst_rate', getattr(current, 'gst_rate', 0)),
+            }]
+            for index, line in enumerate(submitted_lines):
+                if not isinstance(line, dict):
+                    c.err('line_items', f'Expense line {index + 1} is invalid.')
+                    continue
+                account_id = line.get('expense_account_id') or line.get('expense_account') or getattr(fallback_account, 'pk', None)
+                account = Account.objects.filter(
+                    pk=account_id, organization=user_org, active=True, account_type='expense',
+                    children__isnull=True,
+                ).first() if account_id else None
+                if not account:
+                    c.err('expense_account', f'Select an active expense account for line {index + 1}.')
+                    continue
+                try:
+                    entered_amount = Decimal(str(line.get('input_amount', line.get('amount')))).quantize(
+                        Decimal('0.01'), rounding=ROUND_HALF_UP
+                    )
+                    if not entered_amount.is_finite() or entered_amount <= 0:
+                        raise InvalidOperation
+                except (InvalidOperation, TypeError, ValueError):
+                    c.err('amount', f'Enter a valid amount greater than zero for line {index + 1}.')
+                    continue
+                rate_input = line.get('gst_rate', data.get('gst_rate', getattr(current, 'gst_rate', 0)))
+                try:
+                    rate = Decimal(str(rate_input or '0')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                    if not rate.is_finite() or rate < 0 or rate > 100:
+                        raise InvalidOperation
+                except (InvalidOperation, TypeError, ValueError):
+                    c.err('gst_rate', f'Enter a valid GST rate for line {index + 1}.')
+                    continue
+                tax_name = str(line.get('tax_name', data.get('tax_name', '')) or '').strip()[:80]
+                if tax_name:
+                    tax_rate, checked_tax_name = self._tax_rate(
+                        {'gst_rate': rate, 'tax_name': tax_name}, c, user_org
+                    )
+                    rate = tax_rate
+                    tax_name = checked_tax_name
+                if not gst_registered and rate > 0:
+                    c.err('gst_rate', 'GST cannot be charged because GST is not enabled for this organization.')
+                if rate > 0 and gst_treatment in (
+                    'unregistered', 'consumer', 'business_composition',
+                    'non_gst_supply', 'out_of_scope',
+                ) and not reverse_charge:
+                    c.err('gst_treatment', 'The selected GST treatment cannot include charged GST.')
+                if tax_inclusive and rate > 0:
+                    taxable_amount = q2(entered_amount / (Decimal('1') + rate / Decimal('100')))
+                    tax_amount = entered_amount - taxable_amount
+                    line_total = entered_amount
+                else:
+                    taxable_amount = entered_amount
+                    tax_amount = q2(taxable_amount * rate / Decimal('100'))
+                    line_total = taxable_amount + tax_amount
+                if not rate:
+                    tax_amount = Decimal('0.00')
+                    line_total = taxable_amount
+                base_total += taxable_amount
+                tax_total += tax_amount
+                input_total += entered_amount
+                output_lines.append({
+                    'expense_account_id': account.pk,
+                    'description': str(line.get('description') or line.get('notes') or '')[:500],
+                    'amount': str(taxable_amount),
+                    'input_amount': str(entered_amount),
+                    'tax_amount': str(tax_amount),
+                    'total': str(line_total),
+                    'tax_name': tax_name,
+                    'gst_rate': str(rate),
+                    'hsn_sac': str(line.get('hsn_sac') or hsn_sac)[:20],
+                })
+            tax_total = q2(tax_total)
+            input_total = q2(input_total)
+            base_total = q2(base_total)
+            total = q2(base_total + tax_total)
+            if reverse_charge and tax_total <= 0:
+                c.err('gst_rate', 'Select a configured non-zero GST rate for a reverse-charge expense.')
+            if tax_total > 0 and requested_tax_eligible and not tax_eligible:
+                c.err('tax_eligible', 'Input tax credit is not available for the selected GST treatment.')
+            gst_rate = q2(tax_total * Decimal('100') / base_total) if base_total else Decimal('0.00')
+            tax_name = output_lines[0].get('tax_name', '') if len(output_lines) == 1 else ''
+
+        if expense_mode == 'mileage':
+            total = base_total
+        else:
+            total = q2(base_total + tax_total)
+        c.done()
+        return {
+            'expense_mode': expense_mode,
+            'gst_treatment': gst_treatment,
+            'expense_type': expense_type,
+            'tax_inclusive': tax_inclusive,
+            'reverse_charge': reverse_charge,
+            'tax_eligible': tax_eligible,
+            'source_of_supply': source_of_supply,
+            'destination_of_supply': destination_of_supply,
+            'hsn_sac': hsn_sac,
+            'reporting_tags': reporting_tags,
+            'custom_fields_data': custom_fields,
+            'line_items_data': output_lines,
+            'mileage_data': mileage_data,
+            'amount': q2(base_total),
+            'input_amount': q2(input_total),
+            'gst_rate': q2(gst_rate),
+            'tax_amount': q2(tax_total),
+            'total': q2(total),
+            'tax_name': tax_name,
+        }
 
     def create(self, data, user):
         user_org = getattr(self, 'current_user_org', None) or get_user_org(user)
@@ -9189,14 +9566,34 @@ class ExpenseResource(Resource):
             c.err('business_location_id', 'Select an active business location in your organization.')
         elif business_location and not _user_can_access_business_location(user, business_location):
             c.err('business_location_id', 'You are not assigned to this business location.')
-        acc_id = c.integer('expense_account', required=True, lo=1)
-        acc = Account.objects.filter(pk=acc_id, organization=user_org).first()
-        if not acc:
-            c.err('expense_account', 'Select an expense account from your organization.')
+
+        expense_mode = str(data.get('expense_mode') or 'single')
+        settings_obj = ExpenseSettings.objects.filter(organization=user_org).first()
+        acc_id = c.integer('expense_account', required=expense_mode != 'mileage', lo=1)
+        if expense_mode == 'mileage' and not acc_id and settings_obj:
+            acc_id = settings_obj.mileage_expense_account_id
+        acc = Account.objects.filter(
+            pk=acc_id, organization=user_org, active=True, account_type='expense',
+            children__isnull=True,
+        ).first() if acc_id else None
+        if expense_mode != 'mileage' and not acc:
+            c.err('expense_account', 'Select an active expense account from your organization.')
+        elif expense_mode == 'mileage' and settings_obj and settings_obj.mileage_expense_account_id:
+            acc = settings_obj.mileage_expense_account
+        elif expense_mode == 'mileage' and not acc:
+            c.err('expense_account', 'Configure an active mileage expense account in Expense Preferences.')
+
         ven_id = c.integer('vendor', lo=1)
         ven = Vendor.objects.filter(pk=ven_id, organization=user_org).first() if ven_id else None
         if ven_id and not ven:
             c.err('vendor', 'Select a vendor from your organization.')
+        customer_id = c.integer('customer_id', lo=1)
+        if not customer_id:
+            customer_id = c.integer('customer', lo=1)
+        customer = Customer.objects.filter(pk=customer_id, organization=user_org, active=True).first() if customer_id else None
+        if customer_id and not customer:
+            c.err('customer_id', 'Select an active customer from your organization.')
+
         bank_account_id = c.integer('bank_account_id', lo=1)
         bank_account = BankAccount.objects.filter(
             pk=bank_account_id, organization=user_org, active=True, is_archived=False
@@ -9207,6 +9604,16 @@ class ExpenseResource(Resource):
             pk=bank_account.gl_account_id, organization=user_org, active=True
         ).exists():
             c.err('bank_account_id', 'The bank account must be linked to an active ledger in your organization.')
+        payment_account_id = c.integer('paid_through_account_id', lo=1)
+        payment_account = Account.objects.filter(
+            pk=payment_account_id, organization=user_org, active=True,
+            account_type__in=('asset', 'liability', 'equity'), children__isnull=True
+        ).first() if payment_account_id else None
+        if payment_account_id and not payment_account:
+            c.err('paid_through_account_id', 'Select an active eligible payment account from your organization.')
+        if bank_account and payment_account:
+            c.err('paid_through_account_id', 'Select either a bank account or a ledger account, not both.')
+
         project_id = c.integer('project_id', lo=1, default=None)
         if not project_id:
             project_id = c.integer('project', lo=1, default=None)
@@ -9214,16 +9621,14 @@ class ExpenseResource(Resource):
         if project_id and not project:
             c.err('project_id', 'Select an active project from your organization.')
         billable = c.boolean('billable_to_customer', default=False)
-        if billable and not project:
-            c.err('project_id', 'Select a project before marking this expense billable.')
-        if billable and project and not project.customer_id:
-            c.err('project_id', 'Add a customer to this project before marking expenses billable.')
-        amt = c.number('amount', required=True, lo=Decimal('0.01'))
-        gst_r = c.number('gst_rate', default=Decimal('0.00'), lo=Decimal('0'), hi=Decimal('100'))
-        tax_amt = q2(amt * gst_r / Decimal(100))
-        tot = amt + tax_amt
+        if billable and not customer and not (project and project.customer_id):
+            c.err('customer_id', 'Select a customer or a project with an assigned customer before marking this expense billable.')
+        if billable and project and project.customer_id and customer_id and project.customer_id != customer_id:
+            c.err('customer_id', 'The selected customer must match the project customer.')
+
         num = c.text('number', required=True, max_len=60)
         paid_via = c.text('paid_through', default='Bank Account', max_len=80)
+        is_tax_deductible = c.boolean('is_tax_deductible', default=True)
         ref = c.text(
             'reference',
             max_len=80,
@@ -9231,9 +9636,21 @@ class ExpenseResource(Resource):
             pattern_msg='Use letters, numbers, spaces, and # / - _ . ( ) or : only.'
         )
         notes = c.text('notes', max_len=1000)
+        receipt_id = c.integer('receipt_id', lo=1)
+        receipt = ManagedDocument.objects.filter(pk=receipt_id, organization=user_org).first() if receipt_id else None
+        if receipt_id and not receipt:
+            c.err('receipt_id', 'Select a receipt from your organization.')
+
+        financial_data = dict(data)
+        financial_data.setdefault('gst_treatment', getattr(ven, 'gst_treatment', 'business_regular'))
+        financial_data.setdefault('source_of_supply', getattr(ven, 'state', '') or getattr(user_org, 'state', ''))
+        financial_data.setdefault('destination_of_supply', getattr(user_org, 'state', ''))
+        amounts = self._financial_values(financial_data, user_org, fallback_account=acc, user=user)
         c.done()
         if bank_account:
             paid_via = 'Bank Account'
+        elif payment_account:
+            paid_via = 'Other Account'
         if business_location:
             location = business_location.name
 
@@ -9245,10 +9662,12 @@ class ExpenseResource(Resource):
                     organization=user_org,
                     business_location=business_location,
                     number=num, date=dt, branch=branch, location=location,
-                    expense_account=acc, vendor=ven, bank_account=bank_account, project=project,
+                    expense_account=acc, vendor=ven, customer=customer,
+                    bank_account=bank_account, paid_through_account=payment_account, project=project,
                     billable_to_customer=billable,
-                    amount=amt, gst_rate=gst_r, tax_amount=tax_amt, total=tot,
-                    paid_through=paid_via, reference=ref, notes=notes,
+                    **amounts,
+                    is_tax_deductible=is_tax_deductible,
+                    receipt=receipt, paid_through=paid_via, reference=ref, notes=notes,
                     created_by=user if getattr(user, 'pk', None) else None
                 )
         except IntegrityError as exc:
@@ -9265,92 +9684,159 @@ class ExpenseResource(Resource):
             raise ApiError(409, 'An expense already included on an invoice cannot be edited.')
         original_number = obj.number
         user_org = obj.organization or get_user_org(user)
-        c = Cleaner(data)
-        if 'number' in data:
-            obj.number = c.text('number', required=True, max_len=60, default=obj.number)
-        if 'branch' in data:
-            obj.branch = c.text('branch', max_len=120)
-        if 'location' in data:
-            obj.location = c.text('location', max_len=120) or 'HO Kottayam'
-        if 'business_location_id' in data:
-            business_location_id = c.integer('business_location_id', lo=1)
-            business_location = BusinessLocation.objects.filter(
-                pk=business_location_id, organization=user_org
-            ).first() if business_location_id else None
-            if business_location_id and not business_location:
-                c.err('business_location_id', 'Select an active business location in your organization.')
-            elif business_location and not business_location.active and business_location.pk != obj.business_location_id:
-                c.err('business_location_id', 'Select an active business location.')
-            elif business_location and not _user_can_access_business_location(user, business_location):
-                c.err('business_location_id', 'You are not assigned to this business location.')
-            obj.business_location = business_location
-            if business_location:
-                obj.location = business_location.name
-        if 'date' in data:
-            obj.date = c.date('date', required=True)
-        if 'expense_account' in data:
-            acc_id = c.integer('expense_account', required=True, lo=1)
-            acc = Account.objects.filter(pk=acc_id, organization=user_org).first()
-            if not acc:
-                c.err('expense_account', 'Select an expense account from your organization.')
-            obj.expense_account = acc
-        if 'vendor' in data:
-            ven_id = c.integer('vendor', lo=1)
-            vendor = Vendor.objects.filter(pk=ven_id, organization=user_org).first() if ven_id else None
-            if ven_id and not vendor:
-                c.err('vendor', 'Select a vendor from your organization.')
-            obj.vendor = vendor
-        if 'bank_account_id' in data:
-            bank_account_id = c.integer('bank_account_id', lo=1)
-            bank_account = BankAccount.objects.filter(
-                pk=bank_account_id, organization=user_org, active=True, is_archived=False
-            ).first() if bank_account_id else None
-            if bank_account_id and not bank_account:
-                c.err('bank_account_id', 'Select an active, unarchived bank account from your organization.')
-            elif bank_account and bank_account.gl_account_id and not Account.objects.filter(
-                pk=bank_account.gl_account_id, organization=user_org, active=True
-            ).exists():
-                c.err('bank_account_id', 'The bank account must be linked to an active ledger in your organization.')
-            obj.bank_account = bank_account
-        if 'project' in data or 'project_id' in data:
-            project_id = c.integer('project_id', lo=1, default=None)
-            if not project_id:
-                project_id = c.integer('project', lo=1, default=None)
-            project = Project.objects.filter(
-                pk=project_id, organization=user_org, status='active'
-            ).first() if project_id and user_org else None
-            if project_id and not project:
-                c.err('project_id', 'Select an active project from your organization.')
-            obj.project = project
-        if 'billable_to_customer' in data:
-            obj.billable_to_customer = c.boolean('billable_to_customer', default=obj.billable_to_customer)
-        project = obj.project
-        if obj.billable_to_customer and not project:
-            c.err('project_id', 'Select a project before marking this expense billable.')
-        if obj.billable_to_customer and project and not project.customer_id:
-            c.err('project_id', 'Add a customer to this project before marking expenses billable.')
-        if 'amount' in data or 'gst_rate' in data:
-            amt = c.number('amount', default=obj.amount, lo=Decimal('0.01'))
-            gst_r = c.number('gst_rate', default=obj.gst_rate, lo=Decimal('0'), hi=Decimal('100'))
-            tax_amt = q2(amt * gst_r / Decimal(100))
-            obj.amount = amt
-            obj.gst_rate = gst_r
-            obj.tax_amount = tax_amt
-            obj.total = amt + tax_amt
-        if 'paid_through' in data:
-            obj.paid_through = c.text('paid_through', max_len=80)
-        if obj.bank_account_id:
-            obj.paid_through = 'Bank Account'
-        if 'reference' in data:
-            obj.reference = c.text(
-                'reference',
-                max_len=80,
-                pattern=EXPENSE_REFERENCE_RE,
-                pattern_msg='Use letters, numbers, spaces, and # / - _ . ( ) or : only.'
-            )
-        if 'notes' in data:
-            obj.notes = c.text('notes', max_len=1000)
+        if not user_org:
+            raise ApiError(403, 'An active organization is required to edit an expense.')
+        services.check_transaction_lock(obj.date, org=user_org)
+        state = {
+            'number': obj.number,
+            'date': obj.date.isoformat(),
+            'branch': obj.branch,
+            'location': obj.location,
+            'business_location_id': obj.business_location_id,
+            'expense_account': obj.expense_account_id,
+            'vendor': obj.vendor_id,
+            'customer_id': obj.customer_id,
+            'bank_account_id': obj.bank_account_id,
+            'paid_through_account_id': obj.paid_through_account_id,
+            'project_id': obj.project_id,
+            'billable_to_customer': obj.billable_to_customer,
+            'amount': obj.input_amount if obj.input_amount is not None else obj.amount,
+            'gst_rate': obj.gst_rate,
+            'tax_name': obj.tax_name,
+            'tax_inclusive': obj.tax_inclusive,
+            'tax_eligible': obj.tax_eligible,
+            'reverse_charge': obj.reverse_charge,
+            'gst_treatment': obj.gst_treatment or 'business_regular',
+            'source_of_supply': obj.source_of_supply,
+            'destination_of_supply': obj.destination_of_supply,
+            'expense_type': obj.expense_type or 'services',
+            'hsn_sac': obj.hsn_sac,
+            'expense_mode': obj.expense_mode or 'single',
+            'line_items': obj.line_items_data or [],
+            'custom_fields': obj.custom_fields_data or {},
+            'reporting_tags': obj.reporting_tags,
+            'is_tax_deductible': obj.is_tax_deductible,
+            'mileage': obj.mileage_data or {},
+            'paid_through': obj.paid_through,
+            'reference': obj.reference,
+            'notes': obj.notes,
+            'receipt_id': obj.receipt_id,
+        }
+        state.update(data)
+        c = Cleaner(state)
+        obj.number = c.text('number', required=True, max_len=60)
+        obj.date = c.date('date', required=True)
+        obj.branch = c.text('branch', max_len=120)
+        obj.location = c.text('location', max_len=120) or 'HO Kottayam'
+
+        business_location_id = c.integer('business_location_id', lo=1)
+        business_location = BusinessLocation.objects.filter(
+            pk=business_location_id, organization=user_org
+        ).first() if business_location_id else None
+        if business_location_id and not business_location:
+            c.err('business_location_id', 'Select a business location in your organization.')
+        elif business_location and not business_location.active and business_location.pk != obj.business_location_id:
+            c.err('business_location_id', 'Select an active business location.')
+        elif business_location and not _user_can_access_business_location(user, business_location):
+            c.err('business_location_id', 'You are not assigned to this business location.')
+        obj.business_location = business_location
+        if business_location:
+            obj.location = business_location.name
+
+        expense_mode = str(state.get('expense_mode') or 'single')
+        settings_obj = ExpenseSettings.objects.filter(organization=user_org).first()
+        account_id = c.integer('expense_account', required=expense_mode != 'mileage', lo=1)
+        if expense_mode == 'mileage' and not account_id and settings_obj:
+            account_id = settings_obj.mileage_expense_account_id
+        account = Account.objects.filter(
+            pk=account_id, organization=user_org, active=True, account_type='expense',
+            children__isnull=True,
+        ).first() if account_id else None
+        if expense_mode != 'mileage' and not account:
+            c.err('expense_account', 'Select an active expense account from your organization.')
+        elif expense_mode == 'mileage' and settings_obj and settings_obj.mileage_expense_account_id:
+            account = obj.expense_account if obj.expense_mode == 'mileage' and account_id == obj.expense_account_id else settings_obj.mileage_expense_account
+        elif expense_mode == 'mileage' and not account:
+            c.err('expense_account', 'Configure an active mileage expense account in Expense Preferences.')
+        vendor_id = c.integer('vendor', lo=1)
+        vendor = Vendor.objects.filter(pk=vendor_id, organization=user_org).first() if vendor_id else None
+        if vendor_id and not vendor:
+            c.err('vendor', 'Select a vendor from your organization.')
+        customer_id = c.integer('customer_id', lo=1)
+        if not customer_id:
+            customer_id = c.integer('customer', lo=1)
+        customer = Customer.objects.filter(pk=customer_id, organization=user_org, active=True).first() if customer_id else None
+        if customer_id and not customer:
+            c.err('customer_id', 'Select an active customer from your organization.')
+        bank_account_id = c.integer('bank_account_id', lo=1)
+        bank_account = BankAccount.objects.filter(
+            pk=bank_account_id, organization=user_org, active=True, is_archived=False
+        ).first() if bank_account_id else None
+        if bank_account_id and not bank_account:
+            c.err('bank_account_id', 'Select an active, unarchived bank account from your organization.')
+        elif bank_account and bank_account.gl_account_id and not Account.objects.filter(
+            pk=bank_account.gl_account_id, organization=user_org, active=True
+        ).exists():
+            c.err('bank_account_id', 'The bank account must be linked to an active ledger in your organization.')
+        payment_account_id = c.integer('paid_through_account_id', lo=1)
+        payment_account = Account.objects.filter(
+            pk=payment_account_id, organization=user_org, active=True,
+            account_type__in=('asset', 'liability', 'equity'), children__isnull=True
+        ).first() if payment_account_id else None
+        if payment_account_id and not payment_account:
+            c.err('paid_through_account_id', 'Select an active eligible payment account from your organization.')
+        if bank_account and payment_account:
+            c.err('paid_through_account_id', 'Select either a bank account or a ledger account, not both.')
+
+        project_id = c.integer('project_id', lo=1)
+        if not project_id:
+            project_id = c.integer('project', lo=1)
+        project = Project.objects.filter(
+            pk=project_id, organization=user_org, status='active'
+        ).first() if project_id else None
+        if project_id and not project:
+            c.err('project_id', 'Select an active project from your organization.')
+        billable = c.boolean('billable_to_customer', default=obj.billable_to_customer)
+        if billable and not customer and not (project and project.customer_id):
+            c.err('customer_id', 'Select a customer or a project with an assigned customer before marking this expense billable.')
+        if billable and project and project.customer_id and customer_id and project.customer_id != customer_id:
+            c.err('customer_id', 'The selected customer must match the project customer.')
+
+        paid_via = c.text('paid_through', max_len=80, default='Bank Account')
+        is_tax_deductible = c.boolean('is_tax_deductible', default=obj.is_tax_deductible)
+        reference = c.text(
+            'reference',
+            max_len=80,
+            pattern=EXPENSE_REFERENCE_RE,
+            pattern_msg='Use letters, numbers, spaces, and # / - _ . ( ) or : only.'
+        )
+        notes = c.text('notes', max_len=1000)
+        receipt_id = c.integer('receipt_id', lo=1)
+        receipt = ManagedDocument.objects.filter(pk=receipt_id, organization=user_org).first() if receipt_id else None
+        if receipt_id and not receipt:
+            c.err('receipt_id', 'Select a receipt from your organization.')
+
+        financial_data = dict(state)
+        financial_data['gst_treatment'] = state.get('gst_treatment') or getattr(vendor, 'gst_treatment', 'business_regular')
+        financial_data['source_of_supply'] = state.get('source_of_supply') or getattr(vendor, 'state', '') or getattr(user_org, 'state', '')
+        financial_data['destination_of_supply'] = state.get('destination_of_supply') or getattr(user_org, 'state', '')
+        amounts = self._financial_values(financial_data, user_org, fallback_account=account, current=obj, user=user)
         c.done()
+
+        obj.expense_account = account
+        obj.vendor = vendor
+        obj.customer = customer
+        obj.bank_account = bank_account
+        obj.paid_through_account = payment_account
+        obj.project = project
+        obj.billable_to_customer = billable
+        obj.receipt = receipt
+        obj.is_tax_deductible = is_tax_deductible
+        obj.paid_through = 'Bank Account' if bank_account else ('Other Account' if payment_account else paid_via)
+        obj.reference = reference
+        obj.notes = notes
+        for field, value in amounts.items():
+            setattr(obj, field, value)
         if self.expense_number_exists(obj.number, user_org, current=obj):
             raise self.expense_number_conflict()
         services.reverse_expense_bank_transaction(obj)
@@ -9375,9 +9861,246 @@ class ExpenseResource(Resource):
     def destroy(self, obj):
         if obj.invoice_id:
             raise ApiError(409, 'An expense included on a project invoice cannot be deleted.')
+        services.check_transaction_lock(obj.date, org=obj.organization)
         services.reverse_expense_bank_transaction(obj)
-        Journal.objects.filter(reference=obj.number, entry_type='expense').delete()
+        Journal.objects.filter(
+            organization=obj.organization, reference=obj.number, entry_type='expense'
+        ).delete()
         obj.delete()
+
+    @transaction.atomic
+    def action(self, request, obj, name):
+        if name != 'journal':
+            return super().action(request, obj, name)
+        check_permission(request, resource_name=self.name)
+        journals = Journal.objects.filter(
+            organization=obj.organization,
+            reference=obj.number,
+            entry_type='expense',
+        ).order_by('id')
+        return j([{
+            'id': journal.pk,
+            'date': journal.date,
+            'reference': journal.reference,
+            'description': journal.notes,
+            'items': [{
+                'account_code': item.account.code,
+                'account_name': item.account.name,
+                'debit': item.debit,
+                'credit': item.credit,
+                'description': item.description,
+            } for item in journal.items.select_related('account').order_by('id')],
+        } for journal in journals])
+
+
+@api_view
+def expense_settings_view(request):
+    if request.method == 'GET':
+        check_permission(request, resource_name='expenses')
+    else:
+        check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'An active organization is required.')
+    settings_obj, _ = ExpenseSettings.objects.get_or_create(organization=org)
+
+    def serialize():
+        return {
+            'receipts_inbox_activated': settings_obj.receipts_inbox_activated,
+            'receipt_consent_at': settings_obj.receipt_consent_at,
+            'associate_employees': settings_obj.associate_employees,
+            'mileage_unit': settings_obj.mileage_unit,
+            'mileage_expense_account_id': settings_obj.mileage_expense_account_id,
+            'mileage_expense_account_name': (
+                settings_obj.mileage_expense_account.name if settings_obj.mileage_expense_account_id else ''
+            ),
+            'mileage_rates': settings_obj.mileage_rates or [],
+        }
+
+    if request.method == 'GET':
+        return j(serialize())
+    if request.method not in ('PUT', 'PATCH', 'POST'):
+        raise ApiError(405, 'Method not allowed.')
+
+    data = body(request)
+    c = Cleaner(data)
+    if 'receipts_inbox_activated' in data:
+        activate = c.boolean('receipts_inbox_activated', default=settings_obj.receipts_inbox_activated)
+        consent_accepted = c.boolean('consent_accepted', default=False)
+        if activate and not settings_obj.receipts_inbox_activated and not consent_accepted:
+            c.err('consent_accepted', 'Accept the receipt-inbox data consent before activating the inbox.')
+        settings_obj.receipts_inbox_activated = activate
+        if activate and consent_accepted:
+            settings_obj.receipt_consent_at = timezone.now()
+    if 'associate_employees' in data:
+        settings_obj.associate_employees = c.boolean(
+            'associate_employees', default=settings_obj.associate_employees
+        )
+    if 'mileage_unit' in data:
+        settings_obj.mileage_unit = c.choice('mileage_unit', ('km', 'mi'), default=settings_obj.mileage_unit)
+    if 'mileage_expense_account_id' in data:
+        account_id = c.integer('mileage_expense_account_id', lo=1)
+        account = Account.objects.filter(
+            pk=account_id, organization=org, active=True, account_type='expense',
+            children__isnull=True,
+        ).first() if account_id else None
+        if account_id and not account:
+            c.err('mileage_expense_account_id', 'Select an active expense account from your organization.')
+        settings_obj.mileage_expense_account = account
+    if 'mileage_rates' in data:
+        supplied_rates = data.get('mileage_rates')
+        if not isinstance(supplied_rates, list) or len(supplied_rates) > 100:
+            c.err('mileage_rates', 'Mileage rates must be a list of no more than 100 entries.')
+        else:
+            normalized_rates = []
+            seen = set()
+            for index, row in enumerate(supplied_rates):
+                if not isinstance(row, dict):
+                    c.err('mileage_rates', f'Mileage rate {index + 1} is invalid.')
+                    continue
+                try:
+                    effective_date = datetime.date.fromisoformat(str(row.get('effective_date')))
+                    rate = Decimal(str(row.get('rate'))).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
+                    unit = str(row.get('unit') or settings_obj.mileage_unit)
+                    if unit not in ('km', 'mi') or not rate.is_finite() or rate <= 0 or rate > Decimal('10000'):
+                        raise InvalidOperation
+                except (InvalidOperation, TypeError, ValueError):
+                    c.err('mileage_rates', f'Mileage rate {index + 1} needs a valid unit, effective date, and positive rate.')
+                    continue
+                identity = (unit, effective_date)
+                if identity in seen:
+                    c.err('mileage_rates', f'Only one mileage rate per unit and effective date is allowed ({effective_date}).')
+                    continue
+                seen.add(identity)
+                normalized_rates.append({
+                    'unit': unit,
+                    'effective_date': effective_date.isoformat(),
+                    'rate': str(rate),
+                })
+            settings_obj.mileage_rates = sorted(
+                normalized_rates, key=lambda row: (row['unit'], row['effective_date'])
+            )
+    c.done()
+    settings_obj.updated_by = request.user
+    settings_obj.save()
+    services.log_audit(request.user, 'update', 'ExpenseSettings', org.pk, 'Updated expense preferences')
+    return j(serialize())
+
+
+@api_view
+def expense_saved_views_view(request, pk=None):
+    check_permission(request, resource_name='expenses')
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'An active organization is required.')
+    if request.method == 'GET':
+        views = ExpenseSavedView.objects.filter(organization=org)
+        return j([{
+            'id': view.pk, 'name': view.name, 'filters': view.filters,
+            'created_at': view.created_at,
+        } for view in views])
+    if request.method == 'DELETE':
+        if not pk:
+            raise ApiError(400, 'Saved view ID is required.')
+        view = ExpenseSavedView.objects.filter(pk=pk, organization=org).first()
+        if not view:
+            raise ApiError(404, 'Saved view not found.')
+        view.delete()
+        return HttpResponse(status=204)
+    if request.method not in ('POST', 'PUT', 'PATCH'):
+        raise ApiError(405, 'Method not allowed.')
+    data = body(request)
+    c = Cleaner(data)
+    name = c.text('name', required=True, max_len=80)
+    filters = data.get('filters', {})
+    if not isinstance(filters, dict):
+        c.err('filters', 'Saved filters must be an object.')
+        filters = {}
+    allowed_filters = {
+        'search', 'start_date', 'end_date', 'vendor', 'customer', 'account',
+        'paid_through_account', 'billable', 'reimbursed', 'tax_deductible',
+        'reverse_charge', 'mode', 'has_receipt', 'status',
+    }
+    if any(key not in allowed_filters for key in filters):
+        c.err('filters', 'The saved view contains an unsupported filter.')
+    if len(filters) > len(allowed_filters):
+        c.err('filters', 'The saved view contains too many filters.')
+    c.done()
+    if pk:
+        view = ExpenseSavedView.objects.filter(pk=pk, organization=org).first()
+        if not view:
+            raise ApiError(404, 'Saved view not found.')
+        view.name = name
+        view.filters = filters
+    else:
+        view = ExpenseSavedView(organization=org, name=name, filters=filters, created_by=request.user)
+    try:
+        view.save()
+    except IntegrityError as exc:
+        raise ApiError(400, 'A saved expense view with this name already exists.') from exc
+    return j({'id': view.pk, 'name': view.name, 'filters': view.filters}, 201 if request.method == 'POST' else 200)
+
+
+@api_view
+def expense_comments_view(request, pk):
+    check_permission(request, resource_name='expenses')
+    org = get_user_org(request.user, request)
+    expense = Expense.objects.filter(pk=pk, organization=org).first() if org else None
+    if not expense:
+        raise ApiError(404, 'Expense not found.')
+    if request.method == 'GET':
+        return j([{
+            'id': comment.pk,
+            'body': comment.body,
+            'author': (
+                comment.author.get_full_name() or comment.author.username
+                if comment.author_id else 'Former user'
+            ),
+            'created_at': comment.created_at,
+        } for comment in expense.comments.select_related('author')])
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    c = Cleaner(body(request))
+    text = c.text('body', required=True, max_len=5000)
+    c.done()
+    comment = ExpenseComment.objects.create(
+        organization=org, expense=expense, author=request.user, body=text
+    )
+    return j({
+        'id': comment.pk,
+        'body': comment.body,
+        'author': request.user.get_full_name() or request.user.username,
+        'created_at': comment.created_at,
+    }, 201)
+
+
+@api_view
+def expense_receipt_attach_view(request, pk):
+    check_permission(request, resource_name='expenses')
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'An active organization is required.')
+    data = body(request)
+    c = Cleaner(data)
+    expense_id = c.integer('expense_id', required=True, lo=1)
+    c.done()
+    attachment = Attachment.objects.filter(
+        pk=pk, organization=org, entity_type='expense_receipt_inbox', entity_id=0
+    ).first()
+    if not attachment:
+        raise ApiError(404, 'Receipt not found in the Receipts Inbox.')
+    expense = Expense.objects.filter(pk=expense_id, organization=org).first()
+    if not expense:
+        raise ApiError(404, 'Expense not found.')
+    if expense.invoice_id:
+        raise ApiError(409, 'A receipt cannot be attached to an expense already included on an invoice.')
+    attachment.entity_type = 'expense'
+    attachment.entity_id = expense.pk
+    attachment.save(update_fields=['entity_type', 'entity_id'])
+    return j({'id': attachment.pk, 'expense_id': expense.pk, 'filename': attachment.filename})
+
 
 class CreditNoteResource(Resource):
     name = 'credit-notes'
@@ -10958,6 +11681,7 @@ class DeliveryChallanResource(Resource):
             'challan_type': o.challan_type, 'status': o.status,
             'customer_type': o.customer_type, 'gstin': o.gstin, 'currency': o.currency,
             'subtotal': o.subtotal, 'adjustment': o.adjustment, 'total': o.total,
+            'custom_fields_data': o.custom_fields_data or {},
             'vehicle_number': o.vehicle_number, 'notes': o.notes,
             'terms': o.terms,
             'invoiced_quantity': sum(invoiced_by_line.values(), Decimal('0.000')),
@@ -10973,6 +11697,17 @@ class DeliveryChallanResource(Resource):
 
     def detail(self, o):
         r = self.row(o)
+        allocation = DocumentNumberAllocation.objects.filter(
+            organization=o.organization,
+            document_type='delivery_challans',
+            number=o.number,
+        ).select_related('series__series_group').first()
+        if allocation and allocation.series:
+            r['transaction_series'] = (
+                allocation.series.series_group.name
+                if allocation.series.series_group_id
+                else allocation.series.name
+            )
         r['lines'] = [
             {
                 'id': line.pk,
@@ -11159,6 +11894,7 @@ class DeliveryChallanResource(Resource):
         notes = c.text('notes', max_len=2000)
         terms = c.text('terms', max_len=2000)
         vnum = c.text('vehicle_number', max_len=50)
+        custom_fields = _clean_module_custom_fields(c, user_org, user, 'delivery_challans')
         c.done()
         if not user_org:
             raise ApiError(403, 'Organization required.')
@@ -11203,7 +11939,7 @@ class DeliveryChallanResource(Resource):
             gstin=(business_location.gstin if business_location and business_location.gstin else cust.gstin or ''),
             currency=currency, subtotal=subtotal,
             adjustment=adjustment, total=total, vehicle_number=vnum, notes=notes,
-            terms=terms, status=dc_status,
+            terms=terms, status=dc_status, custom_fields_data=custom_fields,
         )
         DeliveryChallanLine.objects.bulk_create([
             DeliveryChallanLine(
@@ -11280,6 +12016,11 @@ class DeliveryChallanResource(Resource):
             obj.notes = c.text('notes', max_len=2000)
         if 'terms' in data:
             obj.terms = c.text('terms', max_len=2000)
+        previous_custom_fields = obj.custom_fields_data or {}
+        data.setdefault('custom_fields_data', previous_custom_fields)
+        obj.custom_fields_data = _clean_module_custom_fields(
+            c, user_org, user, 'delivery_challans', previous_values=previous_custom_fields,
+        )
         c.done()
         obj.customer_type = 'b2b' if obj.customer.gstin or obj.customer.customer_type == 'business' else 'b2c'
         obj.gstin = (
@@ -13669,11 +14410,35 @@ def attachments_view(request, pk=None):
     user_org = get_user_org(request.user, request)
     if not user_org:
         raise ApiError(403, 'Organization required.')
+
+    def validate_expense_attachment(entity_type, entity_id, file_obj=None):
+        if entity_type not in ('expense', 'expense_receipt_inbox'):
+            return
+        check_permission(request, resource_name='expenses')
+        if entity_type == 'expense_receipt_inbox':
+            if entity_id != 0:
+                raise ApiError(400, 'Expense inbox receipts must not reference an expense.')
+            prefs = ExpenseSettings.objects.filter(organization=user_org).first()
+            if request.method != 'DELETE' and not (prefs and prefs.receipts_inbox_activated):
+                raise ApiError(403, 'Activate the Receipts Inbox in Expense Preferences first.')
+        elif not Expense.objects.filter(pk=entity_id, organization=user_org).exists():
+            raise ApiError(404, 'Expense not found.')
+        if file_obj:
+            allowed_extensions = {
+                '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.heic', '.csv',
+                '.doc', '.docx', '.xls', '.xlsx',
+            }
+            if Path(file_obj.name or '').suffix.lower() not in allowed_extensions:
+                raise ApiError(400, 'Upload a PDF, image, spreadsheet, or document file.')
+            if file_obj.size > 20 * 1024 * 1024:
+                raise ApiError(413, 'Expense receipt files must be 20 MB or smaller.')
+
     if request.method == 'GET':
         if pk:
             att = Attachment.objects.filter(pk=pk, organization=user_org).first()
             if not att:
                 raise ApiError(404, 'Attachment not found.')
+            validate_expense_attachment(att.entity_type, att.entity_id)
             return j({'id': att.pk, 'entity_type': att.entity_type, 'entity_id': att.entity_id,
                       'filename': att.filename, 'file_size': att.file_size, 'mime_type': att.mime_type,
                       'url': att.file.url if att.file else att.file_data, 'file_data': att.file_data,
@@ -13685,6 +14450,10 @@ def attachments_view(request, pk=None):
             qs = qs.filter(entity_type=etype)
         if eid and eid.isdigit():
             qs = qs.filter(entity_id=int(eid))
+        if etype in ('expense', 'expense_receipt_inbox'):
+            if eid and not eid.isdigit():
+                raise ApiError(400, 'Attachment entity ID must be a whole number.')
+            validate_expense_attachment(etype, int(eid or 0))
         return j([
             {'id': a.pk, 'entity_type': a.entity_type, 'entity_id': a.entity_id,
              'filename': a.filename, 'file_size': a.file_size, 'mime_type': a.mime_type,
@@ -13695,9 +14464,13 @@ def attachments_view(request, pk=None):
         if request.content_type and 'multipart/form-data' in request.content_type:
             f = request.FILES.get('file')
             etype = request.POST.get('entity_type', 'invoice')
-            eid = int(request.POST.get('entity_id') or 0)
+            try:
+                eid = int(request.POST.get('entity_id') or 0)
+            except (TypeError, ValueError):
+                raise ApiError(400, 'Attachment entity ID must be a whole number.')
             if not f:
                 raise ApiError(400, 'File is required.')
+            validate_expense_attachment(etype, eid, f)
             if etype == 'payment_received' and not PaymentReceived.objects.filter(
                 pk=eid, organization=user_org
             ).exists():
@@ -13724,6 +14497,7 @@ def attachments_view(request, pk=None):
             fdata = d.get('file_data', '')
             mtype = c.text('mime_type', max_len=100)
             c.done()
+            validate_expense_attachment(etype, eid)
             if etype == 'payment_received' and not PaymentReceived.objects.filter(
                 pk=eid, organization=user_org
             ).exists():
@@ -13745,6 +14519,7 @@ def attachments_view(request, pk=None):
         att = Attachment.objects.filter(pk=pk, organization=user_org).first()
         if not att:
             raise ApiError(404, 'Attachment not found.')
+        validate_expense_attachment(att.entity_type, att.entity_id)
         if att.file:
             try:
                 att.file.delete(save=False)
@@ -13822,8 +14597,20 @@ def lookup(request, name):
         account_qs = org_filter(Account.objects.filter(active=True))
         if request.GET.get('posting') in ('1', 'true'):
             account_qs = account_qs.filter(children__isnull=True)
-        data = [{'id': o.pk, 'code': o.code, 'name': o.name, 'type': o.account_type, 'sub_type': o.sub_type}
+        data = [{'id': o.pk, 'code': o.code, 'name': o.name, 'type': o.account_type,
+                 'account_type': o.account_type, 'sub_type': o.sub_type, 'parent_id': o.parent_id}
                 for o in account_qs.order_by('code')]
+    elif name == 'expense-taxes':
+        tax_settings = (user_org.tax_settings or {}) if user_org else {}
+        standard = [
+            {'name': f'GST{format_qty(slab)}', 'rate': slab, 'active': True, 'type': 'GST'}
+            for slab in GST_SLABS
+        ]
+        custom = tax_settings.get('custom_taxes', [])
+        data = [
+            tax for tax in standard + (custom if isinstance(custom, list) else [])
+            if tax.get('active', True) and tax.get('type', 'GST') in ('GST', 'Tax Group')
+        ]
     elif name == 'bank-accounts':
         data = [{'id': o.pk, 'name': o.name, 'bank_name': o.bank_name, 'account_number': o.account_number,
                  'account_type': o.account_type, 'balance': o.current_balance,

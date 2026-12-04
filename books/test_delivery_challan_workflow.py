@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from books import services
 from books.models import (
-    Customer, DeliveryChallan, Invoice, Item, Organization,
+    Customer, CustomField, DeliveryChallan, Invoice, Item, Organization,
     StockMovement, UserProfile, Warehouse,
 )
 
@@ -79,6 +79,35 @@ class DeliveryChallanWorkflowTests(TestCase):
         }])
         self.assertEqual(rejected.status_code, 400)
         self.assertEqual(DeliveryChallan.objects.count(), 1)
+
+    def test_delivery_challan_custom_fields_validate_persist_and_retrieve(self):
+        CustomField.objects.create(
+            organization=self.org,
+            module='delivery_challans',
+            name='dispatch_reference',
+            label='Dispatch Reference',
+            field_type='text',
+            required=True,
+        )
+
+        missing_value = self.create_challan()
+        self.assertEqual(missing_value.status_code, 400, missing_value.content)
+        self.assertEqual(DeliveryChallan.objects.count(), 0)
+
+        created = self.create_challan(custom_fields_data={'dispatch_reference': 'DC-0007'})
+        self.assertEqual(created.status_code, 201, created.content)
+        challan_id = created.json()['id']
+        self.assertEqual(created.json()['custom_fields_data']['dispatch_reference'], 'DC-0007')
+
+        updated = self.client.put(
+            f'/api/delivery-challans/{challan_id}/',
+            data=json.dumps({'custom_fields_data': {'dispatch_reference': 'DC-0008'}}),
+            content_type='application/json',
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        detail = self.client.get(f'/api/delivery-challans/{challan_id}/')
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(detail.json()['custom_fields_data']['dispatch_reference'], 'DC-0008')
 
     def test_partial_invoice_delivery_and_return_do_not_double_deduct_stock(self):
         response = self.create_challan()

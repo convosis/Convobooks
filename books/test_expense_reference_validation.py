@@ -5,7 +5,7 @@ from django.contrib.auth.models import User
 from django.test import Client
 
 from books.tests import BaseAccountingTestCase
-from books.models import Account, BankAccount, BankTransaction, Expense, JournalItem, UserProfile
+from books.models import Account, BankAccount, BankTransaction, CustomField, Expense, JournalItem, UserProfile
 
 
 class ExpenseReferenceValidationTests(BaseAccountingTestCase):
@@ -42,11 +42,141 @@ class ExpenseReferenceValidationTests(BaseAccountingTestCase):
         self.assertIn('reference', response.json()['errors'])
         self.assertFalse(Expense.objects.filter(reference='#@4567665fgbfgtsgvvts').exists())
 
+    def test_expense_custom_fields_are_required_and_persist_on_create_and_update(self):
+        CustomField.objects.create(
+            organization=self.org,
+            module='expenses',
+            name='cost_center',
+            label='Cost Center',
+            required=True,
+        )
+        missing = self.create_expense('CUSTOM-FIELD-MISSING')
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn('cf__cost_center', missing.json()['errors'])
+        self.assertFalse(Expense.objects.filter(number='CUSTOM-FIELD-MISSING').exists())
+
+        created = self.create_expense(
+            'CUSTOM-FIELD-001',
+            {'custom_fields_data': {'cost_center': 'Operations'}},
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        expense_id = created.json()['id']
+        self.assertEqual(
+            Expense.objects.get(pk=expense_id).custom_fields_data,
+            {'cost_center': 'Operations'},
+        )
+
+        updated = self.client.put(
+            f'/api/expenses/{expense_id}/',
+            data=json.dumps({
+                'custom_fields_data': {'cost_center': 'Finance'},
+            }),
+            content_type='application/json',
+            HTTP_X_ORGANIZATION_ID=str(self.org.id),
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(
+            Expense.objects.get(pk=expense_id).custom_fields_data,
+            {'cost_center': 'Finance'},
+        )
+
     def test_create_accepts_common_reference_formats(self):
         response = self.create_expense('Receipt #401 / INV-2026.11_A (2):B')
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()['reference'], 'Receipt #401 / INV-2026.11_A (2):B')
+
+    def test_expense_journal_preview_accepts_get(self):
+        created = self.create_expense('JOURNAL-EXP-001')
+        self.assertEqual(created.status_code, 201, created.content)
+
+        response = self.client.get(
+            f"/api/expenses/{created.json()['id']}/journal/",
+            HTTP_X_ORGANIZATION_ID=str(self.org.id),
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        journal = response.json()
+        self.assertEqual(len(journal), 1)
+        self.assertEqual(journal[0]['reference'], self.expense_data['number'])
+        debits = sum(Decimal(str(item['debit'])) for item in journal[0]['items'])
+        credits = sum(Decimal(str(item['credit'])) for item in journal[0]['items'])
+        self.assertEqual(debits, credits)
+
+    def test_expense_itemized_and_reverse_charge_journals_balance(self):
+        itemized = self.create_expense(
+            'ITEMIZED-EXPENSE',
+            {
+                'number': 'EXP-ITEMIZED-001',
+                'expense_mode': 'itemized',
+                'source_of_supply': 'Karnataka',
+                'destination_of_supply': 'Kerala',
+                'paid_through_account_id': self.gl_cash.pk,
+                'line_items': [
+                    {
+                        'expense_account_id': self.gl_exp.pk,
+                        'description': 'Cloud service',
+                        'amount': '50.00',
+                        'gst_rate': '18',
+                        'tax_name': 'GST18',
+                    },
+                    {
+                        'expense_account_id': self.gl_exp.pk,
+                        'description': 'Office supply',
+                        'amount': '75.00',
+                        'gst_rate': '0',
+                        'tax_name': 'GST0',
+                    },
+                ],
+            },
+        )
+        self.assertEqual(itemized.status_code, 201, itemized.content)
+        expense = Expense.objects.get(pk=itemized.json()['id'])
+        self.assertEqual(expense.amount, Decimal('125.00'))
+        self.assertEqual(expense.tax_amount, Decimal('9.00'))
+        self.assertEqual(expense.total, Decimal('134.00'))
+        entries = JournalItem.objects.filter(journal__reference=expense.number)
+        self.assertEqual(
+            sum((entry.debit for entry in entries), Decimal('0.00')),
+            sum((entry.credit for entry in entries), Decimal('0.00')),
+        )
+        self.assertEqual(
+            entries.get(account__code='2260').debit,
+            Decimal('9.00'),
+        )
+        self.assertEqual(
+            entries.get(account=self.gl_cash).credit,
+            Decimal('134.00'),
+        )
+
+        reverse_charge = self.create_expense(
+            'REVERSE-CHARGE-EXPENSE',
+            {
+                'number': 'EXP-RCM-001',
+                'amount': '100.00',
+                'gst_rate': '18',
+                'tax_name': 'GST18',
+                'source_of_supply': 'Karnataka',
+                'destination_of_supply': 'Kerala',
+                'reverse_charge': True,
+            },
+        )
+        self.assertEqual(reverse_charge.status_code, 201, reverse_charge.content)
+        rcm = Expense.objects.get(pk=reverse_charge.json()['id'])
+        self.assertEqual(rcm.total, Decimal('118.00'))
+        rcm_entries = JournalItem.objects.filter(journal__reference=rcm.number)
+        self.assertEqual(
+            sum((entry.debit for entry in rcm_entries), Decimal('0.00')),
+            sum((entry.credit for entry in rcm_entries), Decimal('0.00')),
+        )
+        self.assertEqual(
+            rcm_entries.get(account__code='2260').debit,
+            Decimal('18.00'),
+        )
+        self.assertEqual(
+            rcm_entries.get(account__code='2230').credit,
+            Decimal('18.00'),
+        )
 
     def test_update_rejects_invalid_reference_and_preserves_saved_value(self):
         response = self.create_expense('Receipt #401')
