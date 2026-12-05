@@ -268,27 +268,34 @@ class StandardizedModulesTestCase(TestCase):
         self.assertIn('type="hidden" id="so-customer-type"', content)
         self.assertIn('type="hidden" id="so-location"', content)
 
-    def test_js_forms_purchase_modules_three_card_layouts(self):
-        """Verify Expenses, Purchase Orders, Bills, and Payments Made implement the Three-Card layout and Vendor Name outside."""
+    def test_js_forms_purchase_module_layouts(self):
+        """Verify the Expense reference layout and existing purchase document layouts."""
         from pathlib import Path
         js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
         content = js_path.read_text(encoding='utf-8')
 
         # 1. Purchases -> Expenses
-        self.assertIn('.exp-three-cards-grid', content)
-        self.assertTrue('for="exp-vendor">Vendor Name</label>' in content or 'for="exp-vendor">Vendor / Payee</label>' in content)
-        self.assertIn('1. Vendor Details</h3>', content)
-        self.assertIn('2. Account Details</h3>', content)
-        self.assertIn('3. Expense Details</h3>', content)
-        self.assertIn('id="btn-exp-vendor-lookup"', content)
-        self.assertIn('placeholder="Enter expense number"', content)
-        self.assertNotIn('id="exp-series"', content)
-        self.assertNotIn('id="btn-exp-num-pref"', content)
-        self.assertIn('id="exp-sum-total"', content)
         expense_form = content[
             content.index('async function expenseForm('):
             content.index('async function bankAccountForm(')
         ]
+        self.assertIn('.exp-form-tabs', expense_form)
+        self.assertIn('id="exp-account"', expense_form)
+        self.assertIn('id="exp-paid-through"', expense_form)
+        self.assertIn('id="btn-exp-vendor-lookup"', expense_form)
+        self.assertIn('id="btn-exp-customer-lookup"', expense_form)
+        self.assertIn('name="tax_override_level"', expense_form)
+        self.assertIn('id="exp-sum-total"', expense_form)
+        self.assertIn('installExpenseDropdown', expense_form)
+        self.assertNotIn('.exp-three-cards-grid', expense_form)
+        self.assertNotIn('id="exp-account-search"', expense_form)
+        self.assertNotIn('id="exp-paid-search"', expense_form)
+        self.assertIn('Set your mileage preferences', expense_form)
+        self.assertIn('input[name="mileage_unit"]:checked', expense_form)
+        self.assertIn('Non-Taxable', expense_form)
+        self.assertIn('placeholder="Enter expense number"', expense_form)
+        self.assertNotIn('id="exp-series"', expense_form)
+        self.assertNotIn('id="btn-exp-num-pref"', expense_form)
         self.assertNotIn('openDocNumberPreferencesModal', expense_form)
 
         # 2. Purchases -> Purchase Orders (Standardized Quote-style cards without headings)

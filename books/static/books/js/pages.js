@@ -7169,11 +7169,6 @@ function printExpense(expense, pdfMode = true) {
   };
 }
 
-function openExpensePdf(expenseId) {
-  const popup = window.open(`/api/pdf-templates/expenses/${expenseId}/render/`, '_blank');
-  if (!popup) toast('Allow pop-ups to preview or print this expense as PDF.', 'err');
-}
-
 async function expensesPage(root, selectedId = null) {
   const replacement = root.cloneNode(false);
   root.replaceWith(replacement);
@@ -7251,15 +7246,15 @@ async function expensesPage(root, selectedId = null) {
   const sortLabel = sortFields.find(([key]) => ordering.replace(/^-/, '') === key)?.[1] || 'Date';
   const rows = response.results || [];
   const hasSelection = Boolean(selectedId && expense);
-  const listColumns = `<colgroup><col style="width:100px"><col style="width:180px"><col style="width:140px"><col style="width:170px"><col style="width:140px"><col style="width:160px"><col style="width:110px"><col style="width:120px"></colgroup>`;
+  const listColumns = `<colgroup><col style="width:100px"><col style="width:190px"><col style="width:160px"><col style="width:170px"><col style="width:140px"><col style="width:150px"><col style="width:115px"><col style="width:110px"></colgroup>`;
   const tableRows = rows.map(row => `<tr class="${String(row.id) === String(selectedId || '') ? 'active' : ''}" data-expense-row="${row.id}" tabindex="0">
     <td>${fd(row.date)}</td><td title="${esc(row.expense_account_name || '')}">${esc(row.expense_account_name || '—')}</td>
-    <td title="${esc(row.reference || '')}">${esc(row.reference || '—')}</td>
-    <td title="${esc(row.vendor_name || '')}">${esc(row.vendor_name || 'Direct Expense')}</td><td>${esc(row.paid_through || '—')}</td>
-    <td title="${esc(row.customer_name || '')}">${esc(row.customer_name || '—')}</td>
-    <td>${badge(row.invoice_id ? 'Invoiced' : row.is_reimbursed ? 'Reimbursed' : row.billable_to_customer ? 'Billable' : 'Paid', row.invoice_id || row.is_reimbursed || !row.billable_to_customer ? 'up' : '')}</td>
+    <td title="${esc(row.reference || '')}">${esc(row.reference || '—')}</td><td title="${esc(row.vendor_name || '')}">${esc(row.vendor_name || 'Direct Expense')}</td>
+    <td>${esc(row.paid_through || '—')}</td><td>${esc(row.customer_name || '—')}</td>
+    <td>${badge(row.invoice_id ? 'Invoiced' : row.is_reimbursed ? 'Reimbursed' : row.billable_to_customer ? 'Billable' : 'Non-Billable', row.invoice_id || row.is_reimbursed ? 'up' : '')}</td>
     <td class="r">${inr(row.total)}</td>
   </tr>`).join('');
+  const activeViewLabel = viewOptions.find(([value]) => value === viewKey)?.[1] || 'All Expenses';
   const resizeState = (() => {
     try { return JSON.parse(localStorage.getItem('expenseColumnWidths') || '{}'); } catch (_) { return {}; }
   })();
@@ -7267,9 +7262,12 @@ async function expensesPage(root, selectedId = null) {
     <style>
       .expense-page { color:var(--tx); }
       .expense-toolbar { display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0; }
-      .expense-tabs { display:flex;gap:6px;border-bottom:1px solid var(--bd);margin-bottom:12px; }
-      .expense-tabs a,.expense-tabs button { text-decoration:none;color:var(--mu);border:0;background:transparent;padding:10px 12px;font:inherit;cursor:pointer;border-bottom:2px solid transparent; }
+      .expense-tabs { display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--bd);margin-bottom:12px;overflow-x:auto;white-space:nowrap; }
+      .expense-tabs>a { flex:0 0 auto;text-decoration:none;color:var(--mu);padding:10px 12px;border-bottom:2px solid transparent; }
       .expense-tabs .active { color:var(--accent);border-bottom-color:var(--accent);font-weight:700; }
+      .expense-view-trigger { border:0;background:transparent;color:var(--tx);font:inherit;font-weight:700;padding:10px 12px;cursor:pointer; }
+      .expense-view-menu { min-width:220px; }
+      .expense-view-menu button { justify-content:space-between; }
       .expense-drop-wrap { position:relative;display:inline-flex; }
       .expense-drop-menu { position:absolute;display:none;right:0;top:calc(100% + 5px);min-width:205px;max-height:70vh;overflow:auto;z-index:140;background:var(--surface-glass-elevated,var(--bg-card));border:1px solid var(--bd);border-radius:11px;padding:6px;box-shadow:0 12px 32px rgba(15,23,42,.22); }
       .expense-drop-menu.open { display:block; }
@@ -7279,28 +7277,31 @@ async function expensesPage(root, selectedId = null) {
       .expense-submenu { display:none;position:absolute;right:calc(100% + 4px);top:0;min-width:190px;max-height:55vh;overflow:auto;background:var(--surface-glass-elevated,var(--bg-card));border:1px solid var(--bd);border-radius:9px;padding:5px;box-shadow:0 10px 26px rgba(15,23,42,.2); }
       .expense-menu-group:hover .expense-submenu,.expense-menu-group:focus-within .expense-submenu { display:block; }
       .expense-toolbar .in { min-width:190px; }
-      .expense-workspace { display:flex;height:calc(100vh - 270px);min-height:430px;max-height:none;overflow:visible;border:1px solid var(--bd);border-radius:14px;background:var(--glass,rgba(255,255,255,.55));box-shadow:var(--shadow-sm,0 8px 24px rgba(30,41,59,.06)); }
-      .expense-master { flex:0 0 ${hasSelection ? '37%' : '100%'};min-width:0;display:flex;flex-direction:column;border-right:${hasSelection ? '1px solid var(--bd)' : '0'}; }
+      .expense-workspace { display:flex;height:calc(100vh - 275px);min-height:430px;max-height:none;overflow:visible;border:1px solid var(--bd);border-radius:10px;background:var(--glass,rgba(255,255,255,.55));box-shadow:var(--shadow-sm,0 8px 24px rgba(30,41,59,.06)); }
+      .expense-master { flex:0 0 ${hasSelection ? '42%' : '100%'};min-width:0;display:flex;flex-direction:column;border-right:${hasSelection ? '1px solid var(--bd)' : '0'}; }
       .expense-master-tools { padding:10px;display:flex;gap:8px;border-bottom:1px solid var(--bd);align-items:center;flex-wrap:wrap; }
       .expense-master-scroll { flex:1;min-height:0;overflow:auto; }
-      .expense-master-scroll table { width:100%;min-width:950px;border-collapse:collapse;table-layout:fixed; }
+      .expense-master-scroll table { width:100%;min-width:960px;border-collapse:collapse;table-layout:fixed; }
       .expense-master-scroll th,.expense-master-scroll td { border-bottom:1px solid var(--bd);padding:10px 9px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px; }
       .expense-master-scroll th { position:sticky;top:0;background:var(--surface-glass-elevated,var(--bg-card));z-index:2;color:var(--mu);font-weight:700;resize:horizontal; }
       .expense-master-scroll td.r { text-align:right; }
       .expense-master-scroll tbody tr { cursor:pointer; }
       .expense-master-scroll tbody tr:hover,.expense-master-scroll tbody tr.active { background:var(--accent-soft,rgba(59,130,246,.09)); }
       .expense-detail { flex:1;min-width:0;display:flex;flex-direction:column;overflow:visible; }
-      .expense-detail-head { position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px;border-bottom:1px solid var(--bd);background:var(--surface-glass-elevated,var(--bg-card)); }
+      .expense-detail-head { position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border-bottom:1px solid var(--bd);background:var(--surface-glass-elevated,var(--bg-card)); }
       .expense-detail-head>div:first-child { flex:1;min-width:0; }
       .expense-detail-head h2 { font-size:14px;margin:0;overflow-wrap:anywhere; }
-      .expense-detail-head .act { flex-wrap:nowrap;gap:4px; }
+      .expense-detail-head .act { flex-wrap:nowrap;gap:4px;max-width:72%;overflow-x:auto; }
       .expense-detail-head .act .btn { padding:7px 8px;font-size:11px;white-space:nowrap; }
       .expense-preview-scroll { flex:1;overflow:auto;min-height:0;padding:16px; }
-      .expense-preview-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px; }
-      .expense-preview-card { border:1px solid var(--bd);background:var(--glass-soft,rgba(255,255,255,.28));border-radius:11px;padding:12px;min-width:0; }
+      .expense-preview-grid { display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:0 20px;align-items:start; }
+      .expense-preview-card { border:0;border-bottom:1px solid var(--bd);background:transparent;border-radius:0;padding:14px 4px;min-width:0; }
       .expense-preview-card h3 { margin:0 0 10px;font-size:13px; }
-      .expense-preview-kv { display:grid;grid-template-columns:minmax(100px,36%) 1fr;gap:7px 10px;font-size:12px; }
+      .expense-preview-kv { display:grid;grid-template-columns:minmax(110px,34%) minmax(0,1fr);gap:9px 14px;font-size:12px; }
       .expense-preview-kv span:nth-child(odd) { color:var(--mu); }
+      .expense-preview-attachments { grid-column:2;grid-row:1 / span 5;border-left:1px solid var(--bd);padding-left:16px; }
+      .expense-preview-receipt-drop { display:flex;flex-direction:column;align-items:center;gap:8px;padding:18px 10px;border:1px dashed var(--bd);border-radius:8px;text-align:center; }
+      .expense-preview-receipt-drop.dragover { border-color:var(--accent);background:var(--accent-soft,rgba(59,130,246,.08)); }
       .expense-preview-journal table { width:100%;border-collapse:collapse;font-size:12px; }
       .expense-preview-journal td,.expense-preview-journal th { padding:7px;border-bottom:1px solid var(--bd);text-align:left; }
       .expense-preview-journal .r { text-align:right; }
@@ -7308,19 +7309,25 @@ async function expensesPage(root, selectedId = null) {
       .expense-comment { border-bottom:1px solid var(--bd);padding:8px 0;font-size:12px; }
       .expense-comment small { color:var(--mu); }
       .expense-pdf-frame { display:block;width:100%;height:100%;min-height:620px;border:0;background:#fff;border-radius:8px; }
-      .expense-empty { margin:auto;text-align:center;max-width:420px;padding:32px; }
-      .expense-empty h2 { margin:0 0 8px; }
-      .expense-receipt-onboard { max-width:700px;margin:22px auto;padding:24px;text-align:center; }
+      .expense-empty { margin:auto;text-align:center;max-width:650px;padding:38px 28px; }
+      .expense-empty-icon { width:64px;height:64px;margin:0 auto 16px;display:grid;place-items:center;border-radius:50%;background:var(--accent-soft,rgba(59,130,246,.1));color:var(--accent);font-size:26px; }
+      .expense-empty h2 { margin:0 0 8px;font-size:21px; }
+      .expense-empty-flow { display:flex;justify-content:center;align-items:center;gap:10px;margin:24px auto;color:var(--mu);font-size:12px; }
+      .expense-empty-flow span { padding:8px 10px;border:1px solid var(--bd);border-radius:7px; }
+      .expense-empty-flow i { color:var(--accent); }
+      .expense-receipt-onboard { max-width:960px;margin:22px auto;padding:24px;text-align:center; }
       .expense-receipt-list { display:flex;flex-direction:column;gap:8px; }
       .expense-receipt-row { display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px;border:1px solid var(--bd);border-radius:10px;background:var(--glass-soft,rgba(255,255,255,.25)); }
       .expense-inbox-drop { padding:36px 16px;text-align:center;border:1px dashed var(--bd);border-radius:13px;background:var(--glass-soft,rgba(255,255,255,.3)); }
       .expense-inbox-drop.dragover { border-color:var(--accent);background:var(--accent-soft,rgba(59,130,246,.1)); }
-      @media(max-width:950px) { .expense-workspace { height:auto;min-height:580px;flex-direction:column; } .expense-master { flex-basis:auto;max-height:55vh;border-right:0;border-bottom:1px solid var(--bd); } .expense-detail { min-height:520px; } }
-      @media(max-width:600px) { .expense-preview-grid { grid-template-columns:1fr; } .expense-toolbar { align-items:stretch; } .expense-toolbar > * { flex:1; } .expense-detail-head { align-items:flex-start;flex-wrap:wrap; } .expense-detail-head .act { flex-wrap:wrap; } }
+      @media(max-width:950px) { .expense-preview-grid { grid-template-columns:minmax(0,1fr); } .expense-preview-attachments { grid-column:1;grid-row:auto;border-left:0;padding-left:4px; } }
+      @media(max-width:950px) { .expense-workspace { height:auto;min-height:580px;flex-direction:column; } .expense-master { flex-basis:auto;max-height:55vh;border-right:0;border-bottom:1px solid var(--bd); } .expense-detail { min-height:520px; } .expense-detail-head .act { max-width:100%; } }
+      @media(max-width:600px) { .expense-preview-grid { grid-template-columns:1fr; } .expense-toolbar { align-items:stretch; } .expense-toolbar > * { flex:1; } .expense-detail-head { align-items:flex-start;flex-wrap:wrap; } .expense-detail-head .act { max-width:100%;overflow-x:auto; } .expense-empty-flow { flex-direction:column; } }
       [data-theme="dark"] .expense-workspace { background:var(--glass,rgba(15,23,42,.55)); }
     </style>
     <div class="bc">Home / Purchases / Expenses</div>
     <div class="hd"><h1>Expenses</h1><div class="act">
+      <button class="btn" type="button" data-exp-action="import"><i class="fa-solid fa-file-import"></i> Import Expenses</button>
       <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="upload">Upload Expense ▾</button><div class="expense-drop-menu" data-exp-menu="upload">
         <button type="button" data-exp-action="attach-desktop">Attach From Desktop</button>
         <button type="button" data-exp-action="receipt-inbox">Open Receipts Inbox</button>
@@ -7341,7 +7348,12 @@ async function expensesPage(root, selectedId = null) {
     </div></div>
     <div class="expense-tabs">
       <a href="#/purchases/expenses/receipts" class="">Receipts Inbox</a>
-      <select class="btn" id="expense-view-select" aria-label="Expense view">${viewOptions.map(([value,label]) => `<option value="${esc(value)}" ${viewKey === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>
+      <div class="expense-drop-wrap"><button type="button" class="expense-view-trigger" data-exp-toggle="views" aria-label="Choose expense view">${esc(activeViewLabel)} <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+        <div class="expense-drop-menu expense-view-menu" data-exp-menu="views">
+          ${viewOptions.filter(([value]) => value !== 'new_view').map(([value,label]) => `<button type="button" data-exp-view="${esc(value)}">${esc(label)}${viewKey === value ? '<i class="fa-solid fa-check" aria-hidden="true"></i>' : ''}</button>`).join('')}
+          <button type="button" data-exp-action="new-view"><span>+ New View</span></button>
+        </div>
+      </div>
     </div>
     <div class="expense-toolbar">
       <form id="expense-search-form" style="display:flex;gap:8px;flex:1;max-width:520px;">
@@ -7355,7 +7367,7 @@ async function expensesPage(root, selectedId = null) {
         <div class="expense-master-tools"><span class="sub">${esc(viewOptions.find(([value]) => value === viewKey)?.[1] || 'All Expenses')}</span><span class="sub" style="margin-left:auto;">Page ${response.page || 1} of ${response.pages || 1}</span></div>
         <div class="expense-master-scroll" id="expense-master-scroll">
           ${rows.length ? `<table>${listColumns}<thead><tr><th>Date</th><th>Expense Account</th><th>Reference</th><th>Vendor Name</th><th>Paid Through</th><th>Customer Name</th><th>Status</th><th class="r">Amount</th></tr></thead><tbody>${tableRows}</tbody></table>`
-            : `<div class="expense-empty"><h2>${search || viewKey !== 'all' ? 'No matching expenses' : 'No expenses recorded yet'}</h2><p class="sub">${search || viewKey !== 'all' ? 'Try another search or view.' : 'Record an expense or import existing expense data from More actions.'}</p>${search || viewKey !== 'all' ? '' : '<button type="button" class="btn p" data-exp-action="new-expense">Record Expense</button>'}</div>`}
+            : `<div class="expense-empty">${search || viewKey !== 'all' ? '' : '<div class="expense-empty-icon"><i class="fa-solid fa-receipt" aria-hidden="true"></i></div>'}<h2>${search || viewKey !== 'all' ? 'No matching expenses' : 'Time to manage your expenses'}</h2><p class="sub">${search || viewKey !== 'all' ? 'Try another search or view.' : 'Record an expense as soon as it occurs, then review and track it here.'}</p>${search || viewKey !== 'all' ? '' : `<div class="expense-empty-flow"><span>Expense incurred</span><i class="fa-solid fa-arrow-right"></i><span>Record expense</span><i class="fa-solid fa-arrow-right"></i><span>Track and report</span></div><button type="button" class="btn p" data-exp-action="new-expense">Record Expense</button> <button type="button" class="btn" data-exp-action="import">Import Expenses</button>`}</div>`}
         </div>
         <div class="pager"><span class="sub">${response.count || 0} records</span><span class="act">
           <button class="btn" type="button" data-exp-page="${Math.max(1, (response.page || 1) - 1)}" ${response.page <= 1 ? 'disabled' : ''}>Previous</button>
@@ -7372,13 +7384,19 @@ async function expensesPage(root, selectedId = null) {
     page,
   });
   const closeMenus = except => root.querySelectorAll('.expense-drop-menu.open').forEach(menu => {
-    if (menu.dataset.expMenu !== except) menu.classList.remove('open');
+    if (menu.dataset.expMenu !== except) {
+      menu.classList.remove('open');
+      menu.style.position = '';
+      menu.style.top = '';
+      menu.style.left = '';
+      menu.style.right = '';
+    }
   });
   const renderDetail = (pdfMode = false) => {
     if (!detailPanel || !expense) return;
     detailPanel.innerHTML = `
       <div class="expense-detail-head">
-        <div><h2>Expense ${esc(expense.number)}</h2><span class="sub">${fd(expense.date)} · ${esc(expense.vendor_name || 'Direct Expense')}</span></div>
+        <div><h2>Expense Details</h2><span class="sub">${fd(expense.date)} · ${esc(expense.vendor_name || 'Direct Expense')}</span></div>
         <div class="act">
           <button class="btn" type="button" data-exp-action="edit">Edit</button>
           <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="print">PDF / Print ▾</button><div class="expense-drop-menu" data-exp-menu="print">
@@ -7387,7 +7405,8 @@ async function expensesPage(root, selectedId = null) {
           <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="detail-more" aria-label="More expense actions">⋮</button><div class="expense-drop-menu" data-exp-menu="detail-more">
             <button type="button" data-exp-action="clone">Clone</button><button type="button" data-exp-action="delete">Delete</button><button type="button" data-exp-action="journal">View Journal</button>
           </div></div>
-          <button class="btn" type="button" data-exp-action="close" aria-label="Close preview">Close</button>
+          <button class="btn" type="button" data-exp-action="comments" title="Comments" aria-label="Comments"><i class="fa-solid fa-comment-dots" aria-hidden="true"></i></button>
+          <button class="btn" type="button" data-exp-action="close" aria-label="Close preview">×</button>
         </div>
       </div>
       <div class="expense-preview-scroll">
@@ -7395,15 +7414,16 @@ async function expensesPage(root, selectedId = null) {
           <div><b style="font-size:20px;">${inr(expense.total)}</b><div class="sub">${expense.billable_to_customer ? 'Billable' : 'Non-Billable'}${expense.invoice_number ? ` · Invoiced ${esc(expense.invoice_number)}` : ''}</div></div>
           <label class="exp-checkbox"><input type="checkbox" data-exp-action="pdf-toggle" ${pdfMode ? 'checked' : ''}> Show PDF View</label>
         </div>
-        ${pdfMode ? `<iframe class="expense-pdf-frame" title="Expense PDF preview" src="/api/pdf-templates/expenses/${expense.id}/render/"></iframe>` : `
+        ${pdfMode ? `<iframe class="expense-pdf-frame" title="Expense PDF preview" srcdoc="${esc(expensePrintMarkup(expense, APP.org, true))}"></iframe>` : `
           <div class="expense-preview-grid">
             <section class="expense-preview-card"><h3>Expense Information</h3><div class="expense-preview-kv">
-              <span>Date</span><b>${fd(expense.date)}</b><span>Expense account</span><b>${esc(expense.expense_account_name || '—')}</b>
+              <span>Expense#</span><b>${esc(expense.number || '—')}</b><span>Date</span><b>${fd(expense.date)}</b><span>Expense account</span><b>${esc(expense.expense_account_name || '—')}</b>
               <span>Vendor</span><b>${esc(expense.vendor_name || 'Direct Expense')}</b><span>Paid through</span><b>${esc(expense.paid_through || '—')}</b>
               <span>Invoice number</span><b>${esc(expense.reference || '—')}</b><span>Expense type</span><b>${esc(expense.expense_type || 'services')}</b>
               <span>GST treatment</span><b>${esc(expense.gst_treatment || '—')}</b><span>Tax</span><b>${esc(expense.tax_name || `${expense.gst_rate || 0}%`)}</b>
               <span>GST amount</span><b>${inr(expense.tax_amount)}</b><span>Tax inclusive</span><b>${expense.tax_inclusive ? 'Yes' : 'No'}</b>
               <span>Reverse charge</span><b>${expense.reverse_charge ? 'Yes' : 'No'}</b><span>Source / destination</span><b>${esc(`${expense.source_of_supply || '—'} / ${expense.destination_of_supply || '—'}`)}</b>
+              <span>GSTIN / UIN</span><b>${esc(expense.party_details?.gstin || '—')}</b>
               <span>Branch</span><b>${esc(expense.business_location_name || expense.branch || expense.location || '—')}</b>
               <span>Customer</span><b>${esc(expense.customer_name || '—')}</b>
             </div></section>
@@ -7412,13 +7432,21 @@ async function expensesPage(root, selectedId = null) {
               <span>Total</span><b>${inr(expense.total)}</b><span>Tax deductible</span><b>${expense.is_tax_deductible ? 'Yes' : 'No'}</b>
               <span>Reporting tags</span><b>${esc(expense.reporting_tags || '—')}</b><span>Project</span><b>${esc(expense.project_name || '—')}</b>
             </div>${expense.notes ? `<p class="sub" style="white-space:pre-wrap;margin:12px 0 0;">${esc(expense.notes)}</p>` : ''}</section>
-            ${expense.expense_mode === 'mileage' ? `<section class="expense-preview-card"><h3>Mileage</h3><div class="expense-preview-kv"><span>Distance</span><b>${esc(expense.mileage?.distance || '—')} ${esc(expense.mileage?.unit || '')}</b><span>Rate</span><b>${esc(expense.mileage?.rate || '—')}</b><span>Route</span><b>${esc(`${expense.mileage?.origin || '—'} - ${expense.mileage?.destination || '—'}`)}</b><span>Vehicle</span><b>${esc(expense.mileage?.vehicle || '—')}</b></div></section>` : ''}
-            <section class="expense-preview-card"><h3>Receipts</h3><button class="btn" type="button" data-exp-action="upload-receipt">Attach Receipt</button><input type="file" data-exp-receipt-file accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" multiple hidden>${attachments.length ? `<div class="expense-receipt-list">${attachments.map(file => `<div class="expense-receipt-row"><a href="${esc(file.url || file.file_data || '#')}" target="_blank" rel="noopener">${esc(file.filename)}</a><span class="sub">${Math.ceil((file.file_size || 0) / 1024)} KB</span></div>`).join('')}</div>` : '<span class="sub">No receipts attached.</span>'}</section>
+            ${expense.expense_mode === 'mileage' ? `<section class="expense-preview-card"><h3>Mileage</h3><div class="expense-preview-kv"><span>Distance</span><b>${esc(expense.mileage?.distance || '—')} ${esc(expense.mileage?.unit || '')}</b><span>Rate</span><b>${esc(expense.mileage?.rate || '—')}</b><span>Route</span><b>${esc(`${expense.mileage?.origin || '—'} - ${expense.mileage?.destination || '—'}`)}</b><span>Vehicle</span><b>${esc(expense.mileage?.vehicle || '—')}</b><span>Employee</span><b>${esc(expense.mileage?.employee_name || '—')}</b></div></section>` : ''}
+            <section class="expense-preview-card expense-preview-attachments" id="expense-attachments-section"><h3>Receipts (${attachments.length})</h3>
+              <div class="expense-preview-receipt-drop" data-exp-receipt-drop>
+                <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i><strong>Drag or Drop your Receipts</strong>
+                <span class="sub">Maximum file size allowed is 20 MB</span>
+                <button class="btn" type="button" data-exp-action="upload-receipt">Upload your Files</button>
+                <input type="file" data-exp-receipt-file accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" multiple hidden>
+              </div>
+              ${attachments.length ? `<div class="expense-receipt-list">${attachments.map(file => `<div class="expense-receipt-row"><a href="${esc(file.url || file.file_data || '#')}" target="_blank" rel="noopener">${esc(file.filename)}</a><span class="sub">${Math.ceil((file.file_size || 0) / 1024)} KB</span></div>`).join('')}</div>` : '<span class="sub">No receipts attached.</span>'}
+            </section>
           </div>
           <section class="expense-preview-card expense-preview-journal" id="expense-journal-section" style="margin-top:12px;"><h3>Accounting Journal</h3>
             ${journals.length ? journals.map(journal => `<div class="sub" style="margin-bottom:6px;">${fd(journal.date)} · ${esc(journal.reference)} · ${esc(journal.description || '')}</div><table><thead><tr><th>Account</th><th>Description</th><th class="r">Debit</th><th class="r">Credit</th></tr></thead><tbody>${journal.items.map(item => `<tr><td>${esc(item.account_code)} · ${esc(item.account_name)}</td><td>${esc(item.description || '')}</td><td class="r">${inr(item.debit)}</td><td class="r">${inr(item.credit)}</td></tr>`).join('')}</tbody></table>`).join('') : '<span class="sub">No journal entry is available for this expense.</span>'}
           </section>
-          <section class="expense-preview-card expense-comments"><h3>Comments</h3>
+          <section class="expense-preview-card expense-comments" id="expense-comments-section"><h3>Comments</h3>
             <div>${comments.map(comment => `<div class="expense-comment"><b>${esc(comment.author)}</b> <small>${fd(comment.created_at?.slice?.(0,10) || '')}</small><div style="white-space:pre-wrap;margin-top:3px;">${esc(comment.body)}</div></div>`).join('') || '<span class="sub">No comments yet.</span>'}</div>
             <form id="expense-comment-form" style="display:flex;gap:8px;margin-top:10px;"><input class="in" name="body" maxlength="5000" placeholder="Add a comment" aria-label="Add a comment"><button class="btn p" type="submit">Comment</button></form>
           </section>`}
@@ -7494,12 +7522,30 @@ async function expensesPage(root, selectedId = null) {
     } catch (error) { toast(error.message || 'Could not add comment.', 'err'); }
   });
   root.addEventListener('click', async event => {
+    const viewButton = event.target.closest('[data-exp-view]');
+    if (viewButton) {
+      closeMenus();
+      location.hash = expenseWorkspaceUrl({ ...currentView(), view: viewButton.dataset.expView, page: 1 });
+      return;
+    }
     const toggle = event.target.closest('[data-exp-toggle]');
     if (toggle) {
       const menu = root.querySelector(`[data-exp-menu="${toggle.dataset.expToggle}"]`);
       const wasOpen = menu?.classList.contains('open');
       closeMenus();
-      if (menu && !wasOpen) menu.classList.add('open');
+      if (menu && !wasOpen) {
+        menu.classList.add('open');
+        const bounds = toggle.getBoundingClientRect();
+        const menuBounds = menu.getBoundingClientRect();
+        const top = bounds.bottom + menuBounds.height + 5 > window.innerHeight
+          ? Math.max(8, bounds.top - menuBounds.height - 5)
+          : bounds.bottom + 5;
+        const left = Math.max(8, Math.min(bounds.right - menuBounds.width, window.innerWidth - menuBounds.width - 8));
+        menu.style.position = 'fixed';
+        menu.style.top = `${top}px`;
+        menu.style.left = `${left}px`;
+        menu.style.right = 'auto';
+      }
       return;
     }
     const sort = event.target.closest('[data-exp-sort]');
@@ -7536,6 +7582,11 @@ async function expensesPage(root, selectedId = null) {
     }
     if (actionName === 'refresh') { expensesPage(root, selectedId); closeMenus(); return; }
     if (actionName === 'preferences') { expensePreferences(() => expensesPage(root, selectedId)); closeMenus(); return; }
+    if (actionName === 'new-view') {
+      createExpenseSavedView(currentView(), () => expensesPage(root, selectedId));
+      closeMenus();
+      return;
+    }
     if (actionName === 'custom-fields') { location.hash = '#/settings/custom-fields'; return; }
     if (actionName === 'reset-columns') {
       localStorage.removeItem('expenseColumnWidths');
@@ -7577,55 +7628,73 @@ async function expensesPage(root, selectedId = null) {
       $('#expense-journal-section', detailPanel)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
+    if (actionName === 'comments') {
+      $('#expense-comments-section', detailPanel)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('#expense-comment-form [name="body"]', detailPanel)?.focus();
+      return;
+    }
     if (actionName === 'upload-receipt') {
-      detailPanel.querySelector('[data-exp-receipt-file]')?.click();
+      detailPanel?.querySelector('[data-exp-receipt-file]')?.click();
       return;
     }
     if (actionName === 'close') {
       location.hash = expenseWorkspaceUrl(currentView());
       return;
     }
-    if (actionName === 'pdf') { openExpensePdf(expense.id); return; }
-    if (actionName === 'print') { openExpensePdf(expense.id); return; }
+    if (actionName === 'pdf') { printExpense(expense, true); return; }
+    if (actionName === 'print') { printExpense(expense, true); return; }
     if (actionName === 'print-non-pdf') { printExpense(expense, false); return; }
     if (actionName === 'preferences') { expensePreferences(); return; }
   });
-  root.addEventListener('change', event => {
-    if (event.target.id === 'expense-view-select') {
-      if (event.target.value === 'new_view') {
-        createExpenseSavedView(currentView(), () => expensesPage(root, selectedId));
-        event.target.value = viewKey;
-        return;
-      }
-      location.hash = expenseWorkspaceUrl({ ...currentView(), view: event.target.value, page: 1 });
-    } else if (event.target.matches('[data-exp-receipt-file]')) {
+  root.addEventListener('change', async event => {
+    if (event.target.matches('[data-exp-receipt-file]')) {
       const files = Array.from(event.target.files || []);
       if (!files.length) return;
-      (async () => {
-        let uploaded = 0;
-        try {
-          for (const file of files) {
-            if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} exceeds the 20 MB limit.`);
-            const data = new FormData();
-            data.append('entity_type', 'expense');
-            data.append('entity_id', String(expense.id));
-            data.append('file', file);
-            await api('attachments/', { method: 'POST', body: data });
-            uploaded += 1;
-          }
-          toast(`${files.length} receipt${files.length === 1 ? '' : 's'} attached`);
-          expensesPage(root, selectedId);
-        } catch (error) {
-          const errorMessage = error?.message || 'Receipt upload failed.';
-          const message = uploaded
-            ? `${uploaded} receipt${uploaded === 1 ? '' : 's'} attached before upload stopped: ${errorMessage}`
-            : errorMessage;
-          toast(message, 'err');
-          if (uploaded) expensesPage(root, selectedId);
+      const tooLarge = files.find(file => file.size > 20 * 1024 * 1024);
+      if (tooLarge) {
+        toast(`${tooLarge.name} exceeds the 20 MB limit.`, 'err');
+        return;
+      }
+      let uploaded = 0;
+      try {
+        for (const file of files) {
+          const data = new FormData();
+          data.append('entity_type', 'expense');
+          data.append('entity_id', String(selectedId));
+          data.append('file', file);
+          await api('attachments/', { method: 'POST', body: data });
+          uploaded += 1;
         }
-      })();
-    } else if (event.target.matches('[data-exp-action="pdf-toggle"]')) {
-      renderDetail(event.target.checked);
+      } catch (error) {
+        toast(uploaded ? `${uploaded} receipt${uploaded === 1 ? '' : 's'} uploaded, but another could not be uploaded: ${error.message}` : error.message || 'Receipt upload failed.', 'err');
+        if (uploaded) expensesPage(root, selectedId);
+        return;
+      }
+      toast(`${uploaded} receipt${uploaded === 1 ? '' : 's'} uploaded`);
+      expensesPage(root, selectedId);
+      return;
+    }
+    if (event.target.matches('[data-exp-action="pdf-toggle"]')) renderDetail(event.target.checked);
+  });
+  root.addEventListener('dragover', event => {
+    const drop = event.target.closest('[data-exp-receipt-drop]');
+    if (!drop) return;
+    event.preventDefault();
+    drop.classList.add('dragover');
+  });
+  root.addEventListener('dragleave', event => {
+    const drop = event.target.closest('[data-exp-receipt-drop]');
+    if (drop && !drop.contains(event.relatedTarget)) drop.classList.remove('dragover');
+  });
+  root.addEventListener('drop', event => {
+    const drop = event.target.closest('[data-exp-receipt-drop]');
+    if (!drop) return;
+    event.preventDefault();
+    drop.classList.remove('dragover');
+    const input = detailPanel?.querySelector('[data-exp-receipt-file]');
+    if (input && event.dataTransfer?.files?.length) {
+      input.files = event.dataTransfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
     }
   });
   root.addEventListener('keydown', event => {
@@ -7637,6 +7706,9 @@ async function expensesPage(root, selectedId = null) {
   root.addEventListener('pointerdown', event => {
     if (!event.target.closest('.expense-drop-wrap')) closeMenus();
   });
+  root.addEventListener('scroll', event => {
+    if (!event.target.closest?.('.expense-drop-menu, .expense-submenu')) closeMenus();
+  }, true);
   root.querySelectorAll('.expense-master-scroll th').forEach((header, index) => {
     if (resizeState[index]) header.style.width = `${Number(resizeState[index])}px`;
     header.addEventListener('pointerup', () => {
@@ -7710,31 +7782,34 @@ async function expenseReceiptsInbox(root) {
     <style>
       .expense-inbox-page { color:var(--tx); }
       .expense-inbox-head { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0 16px; }
-      .expense-inbox-tabs { display:flex;gap:8px;border-bottom:1px solid var(--bd);margin-bottom:16px; }
-      .expense-inbox-tabs a { text-decoration:none;color:var(--mu);padding:10px 12px;border-bottom:2px solid transparent; }
+      .expense-inbox-tabs { display:flex;gap:8px;border-bottom:1px solid var(--bd);margin-bottom:16px;overflow-x:auto; }
+      .expense-inbox-tabs a { flex:0 0 auto;text-decoration:none;color:var(--mu);padding:10px 12px;border-bottom:2px solid transparent; }
       .expense-inbox-tabs a.active { color:var(--accent);border-bottom-color:var(--accent);font-weight:700; }
-      .expense-inbox-drop { padding:34px 18px;text-align:center;border:1px dashed var(--bd);border-radius:14px;background:var(--glass-soft,rgba(255,255,255,.25)); }
+      .expense-inbox-drop { padding:34px 18px;text-align:center;border:1px dashed var(--bd);border-radius:8px;background:var(--glass-soft,rgba(255,255,255,.25)); }
       .expense-inbox-drop.dragover { border-color:var(--accent);background:var(--accent-soft,rgba(59,130,246,.1)); }
-      .expense-inbox-help { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0; }
-      .expense-inbox-help>div { padding:14px;border:1px solid var(--bd);border-radius:11px;background:var(--glass,rgba(255,255,255,.42)); }
-      .expense-inbox-row { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--bd);border-radius:10px;background:var(--glass,rgba(255,255,255,.42));margin:8px 0; }
+      .expense-inbox-help { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:20px 0;padding:16px 0;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd); }
+      .expense-inbox-help>div { padding:8px 4px; }
+      .expense-inbox-row { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 4px;border-bottom:1px solid var(--bd); }
       .expense-inbox-row strong { overflow-wrap:anywhere; }
+      .expense-inbox-banner { display:flex;align-items:center;justify-content:space-between;gap:14px;margin:12px 0;padding:16px;border:1px solid var(--bd);border-radius:8px;background:var(--glass-soft,rgba(255,255,255,.25)); }
+      .expense-inbox-onboard { max-width:860px;margin:22px auto;padding:24px;text-align:center;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd); }
       @media(max-width:700px){.expense-inbox-help{grid-template-columns:1fr}.expense-inbox-row{align-items:flex-start;flex-direction:column}}
     </style>
     <div class="expense-inbox-page">
       <div class="bc">Home / Purchases / Expenses / Receipts Inbox</div>
       <div class="expense-inbox-head"><div><h1 style="margin:0;">Receipts Inbox</h1><p class="sub">Review and attach receipts to expenses.</p></div>
-        <div class="act"><button class="btn" type="button" data-inbox-action="preferences">Preferences</button><a class="btn" href="#/purchases/expenses">All Expenses</a></div>
+        <div class="act"><button class="btn" type="button" data-inbox-action="preferences">Preferences</button></div>
       </div>
       <div class="expense-inbox-tabs"><a class="active" href="#/purchases/expenses/receipts">Receipts Inbox</a><a href="#/purchases/expenses">All Expenses</a></div>
       ${prefs.receipts_inbox_activated ? `
+        <div class="expense-inbox-banner"><div><b>Receipt capture</b><div class="sub">Uploads stay in your organization. Automatic scanning is unavailable until an OCR provider is configured.</div></div><button type="button" class="btn" data-inbox-action="scan">Auto Scan</button></div>
         <div class="expense-inbox-drop" id="expense-inbox-drop">
           <h2 style="margin:0 0 8px;">Upload receipts</h2><p class="sub">Drag files here, or choose receipts from your device.</p>
           <button type="button" class="btn p" data-inbox-action="upload">Choose Files to Upload</button>
           <input type="file" id="expense-inbox-file" accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" multiple hidden>
         </div>
         <div class="expense-inbox-help">
-          <div><b>Auto Scan</b><p class="sub">OCR is not configured in this installation. Receipts remain available for manual entry.</p><button class="btn" type="button" data-inbox-action="scan">Auto Scan</button></div>
+          <div><b>Auto Scan</b><p class="sub">OCR is not configured. Receipt details can be entered manually.</p></div>
           <div><b>Mail In</b><p class="sub">Email ingestion requires an organization mail provider configuration.</p><button class="btn" type="button" data-inbox-action="mail">Mail In</button></div>
           <div><b>Connect</b><p class="sub">Cloud-drive connections require an enabled provider integration.</p><button class="btn" type="button" data-inbox-action="connect">Connect</button></div>
         </div>
@@ -7742,9 +7817,9 @@ async function expenseReceiptsInbox(root) {
           ${receipts.length ? receipts.map(receipt => `<div class="expense-inbox-row">
             <div><strong>${esc(receipt.filename)}</strong><div class="sub">${Math.ceil((receipt.file_size || 0) / 1024)} KB · ${fd(receipt.created_at?.slice?.(0,10) || '')}</div></div>
             <div class="act"><a class="btn" href="${esc(receipt.url || receipt.file_data || '#')}" target="_blank" rel="noopener">View</a><button type="button" class="btn p" data-inbox-action="record" data-id="${receipt.id}">Record Expense</button><button type="button" class="btn dn" data-inbox-action="delete" data-id="${receipt.id}">Remove</button></div>
-          </div>`).join('') : '<div class="card"><div class="cb empty">No receipts uploaded yet.</div></div>'}
+          </div>`).join('') : '<div class="sub" style="padding:18px 4px;">No receipts uploaded yet.</div>'}
         </div>` : `
-        <div class="card expense-receipt-onboard">
+        <div class="expense-inbox-onboard">
           <i class="fa-solid fa-receipt" style="font-size:34px;color:var(--accent);"></i>
           <h2>Organize expense receipts</h2>
           <p class="sub">Activate the inbox to upload receipts for this organization. Files remain private to this organization and can be manually attached to an expense.</p>

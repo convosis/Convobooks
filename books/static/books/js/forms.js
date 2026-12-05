@@ -10912,7 +10912,7 @@ async function expenseForm(id, cloneData = null) {
   const [vendors, customers, accounts, projects, existing, businessLocations, bankAccounts, taxes, prefs, attachments, customFieldResponse] = await Promise.all([
     api('lookup/vendors/'),
     api('lookup/customers/'),
-    api('lookup/accounts/?posting=true'),
+    api('lookup/accounts/'),
     api('lookup/projects/'),
     id ? api(`expenses/${id}/`) : Promise.resolve(isClone ? cloneData : null),
     api('lookup/branches/'),
@@ -10929,23 +10929,32 @@ async function expenseForm(id, cloneData = null) {
     ? customFieldResponse
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
   const expLocations = Array.isArray(businessLocations) ? businessLocations : [];
+  let employees = [];
+  let employeeLookupError = '';
+  if (prefs?.associate_employees) {
+    try {
+      employees = await api('lookup/employees/');
+    } catch (error) {
+      if (error.status !== 403) throw error;
+      employeeLookupError = 'Employee list is unavailable with your current permissions; mileage will be assigned to your user.';
+    }
+  }
+  const currentUserId = APP.user?.id || APP.user?.user_id || '';
+  if (prefs?.associate_employees && currentUserId && !employees.some(employee => String(employee.id) === String(currentUserId))) {
+    employees.unshift({ id: currentUserId, name: APP.user.name || APP.user.username || 'Current User' });
+  }
+  const accountParents = new Set(accounts.map(account => String(account.parent_id || '')).filter(Boolean));
+  const postingAccounts = accounts.filter(account => !accountParents.has(String(account.id)));
+  const accountById = new Map(accounts.map(account => [String(account.id), account]));
   const initialExpenseVendor = vendors.find(v => String(v.id) === String(existing?.vendor_id || existing?.vendor || ''))
     || existing?.party_details;
   const expBusinessLocationId = defaultBusinessLocationId(expLocations, existing?.business_location_id, !id);
-  const expenseAccountGroups = [
-    { type: 'expense', label: 'Expense' },
-    { type: 'liability', label: 'Liability' },
-    { type: 'asset', label: 'Asset' },
-  ].map(group => ({
-    ...group,
-    accounts: accounts.filter(account => account.type === group.type),
-  }));
-  const eligibleExpenseAccounts = expenseAccountGroups.flatMap(group => group.accounts);
-  if (!eligibleExpenseAccounts.length && (requestedMode || existing?.expense_mode || 'single') !== 'mileage') {
-    throw new Error('Add an active expense, liability, or asset account in Chart of Accounts before recording an expense.');
+  const expAccounts = postingAccounts.filter(account => account.type === 'expense');
+  if (!expAccounts.length && (existing?.expense_mode || 'single') !== 'mileage') {
+    throw new Error('Add an active expense account in Chart of Accounts before recording an expense.');
   }
   const o = existing || {
-    date: APP.today, number: '', expense_account_id: eligibleExpenseAccounts[0]?.id || '', vendor_id: '',
+    date: APP.today, number: '', expense_account_id: expAccounts[0]?.id || '', vendor_id: '',
     customer_id: '', input_amount: '', amount: '', gst_rate: '0', tax_name: '',
     paid_through: 'Bank Account', bank_account_id: '', paid_through_account_id: '',
     reference: '', notes: '', branch: '', location: 'HO Kottayam', project_id: '',
@@ -10967,50 +10976,64 @@ async function expenseForm(id, cloneData = null) {
       ? `account:${o.paid_through_account_id}`
       : (o.paid_through || 'Bank Account');
   const taxOptions = (Array.isArray(taxes) ? taxes : [])
-    .map(tax => ({ name: tax.name, rate: Number(tax.rate || 0) }))
+    .map(tax => ({ name: tax.name, rate: Number(tax.rate || 0), type: tax.type || 'GST' }))
     .filter(tax => tax.name);
   if (!taxOptions.some(tax => tax.rate === 0)) taxOptions.unshift({ name: 'GST0', rate: 0 });
 
   const optionHtml = (items, selected, getLabel) => items.map(item =>
     `<option value="${esc(item.id)}" ${String(item.id) === String(selected || '') ? 'selected' : ''}>${esc(getLabel(item))}</option>`
   ).join('');
-  const expenseAccountOptions = selectedAccountId => expenseAccountGroups
-    .filter(group => group.accounts.length)
-    .map(group => `<optgroup label="${group.label}">${group.accounts.map(account => {
-      const parentPrefix = account.parent_id ? '  - ' : '';
-      const label = `${account.code ? account.code + ' - ' : ''}${parentPrefix}${account.name}`;
-      return `<option value="${account.id}" data-search="${esc(`${group.label} ${account.code} ${account.name}`.toLowerCase())}" ${String(account.id) === String(selectedAccountId || '') ? 'selected' : ''}>${esc(label)}</option>`;
-    }).join('')}</optgroup>`).join('');
-  const paymentAccountOptions = accounts
+  const expenseAccountOptions = expAccounts.map(account => {
+    const parent = accountById.get(String(account.parent_id || ''));
+    return `<option value="${account.id}" data-group="${esc(parent?.name || 'Expense')}" data-search="${esc(`${account.code || ''} ${account.name}`.toLowerCase())}" data-subtitle="${esc(account.code || '')}" ${String(account.id) === String(o.expense_account_id || o.expense_account || '') ? 'selected' : ''}>${esc(account.name)}</option>`;
+  }).join('');
+  const paymentAccountOptions = postingAccounts
     .filter(account => ['asset', 'liability', 'equity'].includes(account.type))
     .map(account => {
-      const parentPrefix = account.parent_id ? '  - ' : '';
-      const group = account.type === 'asset' ? 'Asset' : account.type === 'liability' ? 'Liability' : 'Equity';
-      return `<option value="account:${account.id}" data-search="${esc(`${group} ${account.code} ${account.name}`.toLowerCase())}" ${selectedPayment === `account:${account.id}` ? 'selected' : ''}>${esc(`${group} · ${account.code ? account.code + ' - ' : ''}${parentPrefix}${account.name}`)}</option>`;
+      const parent = accountById.get(String(account.parent_id || ''));
+      const group = parent?.name || (account.type === 'asset' ? 'Other Current Asset' : account.type === 'liability' ? 'Other Current Liability' : 'Equity');
+      return `<option value="account:${account.id}" data-group="${esc(group)}" data-search="${esc(`${group} ${account.code || ''} ${account.name}`.toLowerCase())}" data-subtitle="${esc(account.code || '')}" ${selectedPayment === `account:${account.id}` ? 'selected' : ''}>${esc(account.name)}</option>`;
     }).join('') + bankAccounts.map(bank => {
-      const label = bank.display_name || `${bank.name} - ${bank.bank_name || 'Bank'}`;
-      return `<option value="bank:${bank.id}" data-search="${esc(`bank ${label}`.toLowerCase())}" ${selectedPayment === `bank:${bank.id}` ? 'selected' : ''}>${esc(`Bank · ${label}`)}</option>`;
+      const label = bank.name || `${bank.bank_name || 'Bank'} account`;
+      return `<option value="bank:${bank.id}" data-group="Bank" data-search="${esc(`bank ${label} ${bank.bank_name || ''}`.toLowerCase())}" data-subtitle="${esc(bank.bank_name || 'Bank account')}" ${selectedPayment === `bank:${bank.id}` ? 'selected' : ''}>${esc(label)}</option>`;
     }).join('');
   const taxSelectHtml = (selectedName, selectedRate) => `
-    <option value="">No Tax</option>
-    ${taxOptions.map(tax => `<option value="${esc(tax.name)}" data-rate="${tax.rate}" ${String(selectedName || '') === tax.name || (!selectedName && Number(selectedRate || 0) === tax.rate) ? 'selected' : ''}>${esc(tax.name)} (${tax.rate}%)</option>`).join('')}`;
+    <option value="" data-selectable="true">Non-Taxable</option>
+    ${taxOptions.map(tax => `<option value="${esc(tax.name)}" data-group="${esc(tax.type === 'Tax Group' ? 'Tax Group' : 'Tax')}" data-rate="${tax.rate}" data-search="${esc(`${tax.name} ${tax.rate}`.toLowerCase())}" ${String(selectedName || '') === tax.name || (Boolean(selectedName) && Number(selectedRate || 0) === tax.rate) ? 'selected' : ''}>${esc(tax.name)} [${tax.rate}%]</option>`).join('')}`;
   const gstTreatments = [
-    ['business_regular', 'Registered Business - Regular'],
-    ['business_composition', 'Registered Business - Composition'],
-    ['unregistered', 'Unregistered Business'],
-    ['consumer', 'Consumer'],
-    ['overseas', 'Overseas'],
-    ['sez', 'Special Economic Zone'],
-    ['deemed_export', 'Deemed Export'],
-    ['non_gst_supply', 'Non-GST Supply'],
-    ['out_of_scope', 'Out of Scope'],
-    ['tax_deductor', 'Tax Deductor'],
-    ['sez_developer', 'SEZ Developer'],
-    ['input_service_distributor', 'Input Service Distributor'],
+    ['business_regular', 'Registered Business - Regular', 'Business that is registered under GST'],
+    ['business_composition', 'Registered Business - Composition', 'Business registered under the Composition Scheme in GST'],
+    ['unregistered', 'Unregistered Business', 'Business that has not been registered under GST'],
+    ['consumer', 'Consumer', 'A customer who is a regular consumer'],
+    ['overseas', 'Overseas', 'Persons with whom you do import or export of supplies outside India'],
+    ['sez', 'Special Economic Zone', 'Business unit located in an SEZ or an SEZ Developer'],
+    ['deemed_export', 'Deemed Export', 'Supply against an Advance Authorization or Export Promotion Capital Goods'],
+    ['non_gst_supply', 'Non-GST Supply', 'Transactions with supplies that do not attract GST'],
+    ['out_of_scope', 'Out of Scope', 'Transactions that do not come under the ambit of GST'],
+    ['tax_deductor', 'Tax Deductor', 'Departments of State/Central government, government agencies or local authorities'],
+    ['sez_developer', 'SEZ Developer', 'A person or organization that owns at least 26% equity in an SEZ'],
+    ['input_service_distributor', 'Input Service Distributor', 'An office that receives tax invoices for services used by the company in different states'],
   ];
-  const treatmentsHtml = gstTreatments.map(([value, label]) =>
-    `<option value="${value}" ${String(o.gst_treatment || 'business_regular') === value ? 'selected' : ''}>${label}</option>`
+  const treatmentsHtml = gstTreatments.map(([value, label, description]) =>
+    `<option value="${value}" data-description="${esc(description)}" data-search="${esc(`${label} ${description}`.toLowerCase())}" ${String(o.gst_treatment || 'business_regular') === value ? 'selected' : ''}>${esc(label)}</option>`
   ).join('');
+  const stateOptionsHtml = value => {
+    const current = String(value || '').trim();
+    const knownValues = GST_STATE_OPTIONS
+      .filter(([stateValue]) => stateValue)
+      .map(([stateValue, label]) => {
+        const plainName = label.replace(/^\[\d+\]\s*/, '');
+        const selected = current.toLowerCase() === stateValue.toLowerCase()
+          || current.toLowerCase() === plainName.toLowerCase();
+        return `<option value="${esc(plainName)}" data-search="${esc(`${plainName} ${stateValue}`.toLowerCase())}" ${selected ? 'selected' : ''}>${esc(stateValue)}</option>`;
+      });
+    const known = GST_STATE_OPTIONS.some(([stateValue, label]) =>
+      current.toLowerCase() === stateValue.toLowerCase()
+      || current.toLowerCase() === label.replace(/^\[\d+\]\s*/, '').toLowerCase()
+    );
+    if (current && !known) knownValues.unshift(`<option value="${esc(current)}" selected>${esc(current)}</option>`);
+    return `<option value="">Select state / province</option>${knownValues.join('')}`;
+  };
   const selectedMode = selectedExpenseMode === 'mileage' ? 'mileage' : 'expense';
   const receiptFiles = attachments || [];
   const existingLines = Array.isArray(o.line_items) ? o.line_items : [];
@@ -11018,9 +11041,11 @@ async function expenseForm(id, cloneData = null) {
 
   const lineRow = (line = {}) => `
     <tr class="exp-line-row">
-      <td><select class="in exp-line-account" aria-label="Expense account"><option value="">Select Account</option>${expenseAccountOptions(line.expense_account_id)}</select></td>
+      <td><select class="exp-line-account" aria-label="Expense account"><option value="">Select an account</option>${expAccounts.map(account =>
+        `<option value="${account.id}" data-group="${esc(accountById.get(String(account.parent_id || ''))?.name || 'Expense')}" data-subtitle="${esc(account.code || '')}" ${String(line.expense_account_id || '') === String(account.id) ? 'selected' : ''}>${esc(account.name)}</option>`
+      ).join('')}</select></td>
       <td><input class="in exp-line-description" value="${esc(line.description || '')}" maxlength="500" placeholder="Description"></td>
-      <td><select class="in exp-line-tax">${taxSelectHtml(line.tax_name, line.gst_rate)}</select></td>
+      <td><select class="exp-line-tax">${taxSelectHtml(line.tax_name, line.gst_rate)}</select></td>
       <td><input class="in exp-line-amount" type="number" step="0.01" min="0.01" value="${esc(line.input_amount ?? line.amount ?? '')}" placeholder="0.00"></td>
       <td><button class="btn exp-remove-line" type="button" aria-label="Remove line">×</button></td>
     </tr>`;
@@ -11035,52 +11060,73 @@ async function expenseForm(id, cloneData = null) {
     body: `
       <style>
         .exp-form { color:var(--tx); }
-        .exp-form-tabs { display:flex; gap:8px; border-bottom:1px solid var(--bd); margin:0 0 16px; }
-        .exp-form-tab { border:0; border-bottom:2px solid transparent; background:transparent; color:var(--mu); padding:10px 12px; cursor:pointer; font:inherit; font-weight:600; }
+        .expense-form-view .on-screen-form-body-wrap { max-width:none; padding-left:24px; padding-right:24px; }
+        .exp-form-tabs { display:flex; align-items:center; gap:22px; border-bottom:1px solid var(--bd); margin:0 0 14px; overflow-x:auto; }
+        .exp-form-tab { flex:0 0 auto; border:0; border-bottom:2px solid transparent; background:transparent; color:var(--mu); padding:12px 2px 10px; cursor:pointer; font:inherit; font-weight:600; white-space:nowrap; }
         .exp-form-tab.active { color:var(--accent); border-bottom-color:var(--accent); }
-        .exp-form-grid { display:grid; grid-template-columns:minmax(0, 1fr) minmax(250px, 30%); gap:18px; align-items:start; }
+        .exp-form-grid { display:grid; grid-template-columns:minmax(0,1fr) 228px; gap:28px; align-items:start; }
         .exp-form-main,.exp-form-aside { min-width:0; }
-        .exp-form-section { background:var(--glass,rgba(255,255,255,.62)); border:1px solid var(--bd); border-radius:14px; padding:16px; box-shadow:var(--shadow-sm,0 8px 24px rgba(30,41,59,.06)); margin-bottom:14px; }
-        .exp-form-section h3 { margin:0 0 14px; font-size:14px; font-weight:700; color:var(--tx); }
-        .exp-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 14px; }
-        .exp-field { min-width:0; display:flex; flex-direction:column; gap:5px; }
+        .exp-form-aside { border-left:1px solid var(--bd); padding-left:16px; }
+        .exp-form-section { margin:0 0 22px; }
+        .exp-form-section h3 { margin:0 0 8px; padding:0 0 8px; border-bottom:1px solid var(--bd); font-size:14px; font-weight:700; color:var(--tx); }
+        .exp-fields { display:grid; grid-template-columns:minmax(0,1fr); max-width:820px; }
+        .exp-field { min-width:0; display:grid; grid-template-columns:minmax(130px,190px) minmax(0,1fr); align-items:center; gap:12px; padding:7px 0; border-bottom:1px solid var(--bd); }
         .exp-field.full { grid-column:1/-1; }
         .exp-field label,.exp-label { font-size:12px; font-weight:600; color:var(--mu); }
-        .exp-form .in { width:100%; min-width:0; box-sizing:border-box; border-radius:9px; }
-        .exp-search-row { display:flex; gap:8px; align-items:center; }
-        .exp-search-row .in { flex:1; }
-        .exp-search { max-width:180px; }
-        .exp-radio-row { display:flex; flex-wrap:wrap; gap:14px; min-height:36px; align-items:center; }
+        .exp-field > label:not(.exp-checkbox) { margin:0; }
+        .exp-form .in,.exp-form select,.exp-form textarea { width:100%; min-width:0; box-sizing:border-box; border-radius:7px; }
+        .exp-search-row { display:flex; min-width:0; gap:8px; align-items:center; }
+        .exp-search-row > .exp-search-select { flex:1 1 auto; }
+        .exp-radio-row { display:flex; flex-wrap:wrap; gap:14px; min-height:34px; align-items:center; }
         .exp-radio-row label,.exp-checkbox { display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-size:12.5px; color:var(--tx); }
-        .exp-receipt-zone { min-height:180px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:9px; text-align:center; border:1px dashed var(--bd); border-radius:12px; padding:14px; background:var(--glass-soft,rgba(255,255,255,.32)); }
+        .exp-checkbox { grid-column:2; }
+        .exp-receipt-panel { border:0; padding:0; background:transparent; }
+        .exp-receipt-panel h3 { margin:0 0 12px; font-size:14px; }
+        .exp-receipt-zone { min-height:170px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:9px; text-align:center; border:1px dashed var(--bd); border-radius:8px; padding:12px; }
         .exp-receipt-zone.dragover { border-color:var(--accent); background:var(--accent-soft,rgba(59,130,246,.08)); }
-        .exp-total-box { display:flex; flex-direction:column; gap:8px; }
-        .exp-total-line { display:flex; justify-content:space-between; gap:12px; font-size:13px; }
-        .exp-total-line.final { padding-top:9px; border-top:1px solid var(--bd); font-weight:700; color:var(--accent); font-size:15px; }
         .exp-items-table { width:100%; border-collapse:collapse; }
-        .exp-items-table th,.exp-items-table td { padding:7px 5px; border-bottom:1px solid var(--bd); text-align:left; }
-        .exp-items-table th { color:var(--mu); font-size:11px; }
-        .exp-items-table .in { min-width:85px; }
+        .exp-items-table th,.exp-items-table td { padding:8px 6px; border-bottom:1px solid var(--bd); text-align:left; }
+        .exp-items-table th { color:var(--mu); font-size:11px; white-space:nowrap; }
+        .exp-items-table input,.exp-items-table select { min-width:95px; width:100%; box-sizing:border-box; }
         .exp-remove-line { min-width:32px; padding:4px 8px; }
-        .exp-supply-row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+        .exp-supply-row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
         .exp-form-hint { color:var(--mu); font-size:11px; }
         .exp-upload-list { width:100%; text-align:left; font-size:12px; }
         .exp-upload-list div { overflow-wrap:anywhere; padding:3px 0; }
-        [data-theme="dark"] .exp-form-section { background:var(--glass,rgba(15,23,42,.58)); }
-        @media (max-width:900px) { .exp-form-grid { grid-template-columns:1fr; } .exp-form-aside { order:2; } }
-        @media (max-width:600px) { .exp-fields,.exp-supply-row { grid-template-columns:1fr; } .exp-field.full { grid-column:auto; } .exp-items-table { min-width:680px; } .exp-line-scroll { overflow-x:auto; } }
+        .exp-search-select { position:relative; min-width:0; flex:1; }
+        .exp-native-select { position:absolute!important; width:1px!important; height:1px!important; padding:0!important; margin:-1px!important; overflow:hidden!important; clip:rect(0,0,0,0)!important; white-space:nowrap!important; border:0!important; }
+        .exp-select-trigger { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; min-height:36px; padding:7px 10px; border:1px solid var(--bd); border-radius:7px; background:var(--glass,rgba(255,255,255,.62)); color:var(--tx); text-align:left; font:inherit; cursor:pointer; }
+        .exp-select-trigger:focus-visible,.exp-select-search:focus-visible,.exp-select-option:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+        .exp-select-value { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .exp-select-arrow { flex:0 0 auto; color:var(--mu); }
+        .exp-select-menu { position:absolute; z-index:40; top:calc(100% + 4px); left:0; width:max(100%,280px); max-width:min(420px,calc(100vw - 32px)); max-height:330px; overflow:auto; padding:7px; border:1px solid var(--bd); border-radius:9px; background:var(--surface, var(--glass, #fff)); box-shadow:var(--shadow-md,0 12px 30px rgba(15,23,42,.18)); }
+        .exp-select-menu[hidden] { display:none; }
+        .exp-select-search { position:sticky; top:-7px; z-index:1; width:100%; box-sizing:border-box; margin:0 0 6px; padding:8px; border:1px solid var(--bd); border-radius:6px; background:var(--surface, var(--glass, #fff)); color:var(--tx); }
+        .exp-select-group { padding:8px 8px 4px; color:var(--mu); font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; }
+        .exp-select-option,.exp-select-new { display:flex; flex-direction:column; align-items:flex-start; width:100%; padding:8px; border:0; border-radius:6px; background:transparent; color:var(--tx); text-align:left; font:inherit; cursor:pointer; }
+        .exp-select-option:hover,.exp-select-option[aria-selected="true"],.exp-select-new:hover { background:var(--accent-soft,rgba(59,130,246,.08)); }
+        .exp-select-subtitle { color:var(--mu); font-size:10px; }
+        .exp-select-empty { padding:10px 8px; color:var(--mu); font-size:12px; }
+        .exp-select-new { margin-top:5px; border-top:1px solid var(--bd); border-radius:0 0 6px 6px; color:var(--accent); font-weight:600; }
+        .exp-item-tax-mode { display:flex; align-items:center; gap:14px; padding:8px 0; font-size:12px; }
+        .exp-itemized-total { display:flex; justify-content:flex-end; gap:14px; padding:12px 6px; border-top:1px solid var(--bd); font-weight:700; }
+        .exp-custom-fields .transaction-card-item { border:0!important; background:transparent!important; box-shadow:none!important; padding:7px 0!important; }
+        .exp-custom-fields .transaction-card-grid { display:block; max-width:820px; }
+        [data-theme="dark"] .exp-select-trigger,[data-theme="dark"] .exp-select-menu,[data-theme="dark"] .exp-select-search { background:var(--glass,rgba(15,23,42,.92)); }
+        @media(max-width:900px) { .exp-form-grid { grid-template-columns:minmax(0,1fr) 200px; gap:18px; } }
+        @media(max-width:680px) { .expense-form-view .on-screen-form-body-wrap { padding-left:14px; padding-right:14px; } .exp-form-grid { grid-template-columns:minmax(0,1fr); } .exp-form-aside { order:2; border-left:0; border-top:1px solid var(--bd); padding:16px 0 0; } .exp-field { grid-template-columns:minmax(100px,130px) minmax(0,1fr); gap:8px; } .exp-supply-row { grid-template-columns:1fr; } .exp-line-scroll { overflow-x:auto; } .exp-items-table { min-width:700px; } }
+        @media(max-width:440px) { .exp-field { grid-template-columns:1fr; align-items:start; gap:5px; } .exp-checkbox { grid-column:1; } .exp-radio-row { min-height:28px; } .exp-select-menu { width:calc(100vw - 32px); } }
       </style>
       <div class="exp-form">
         <div class="exp-form-tabs" role="tablist">
           <button type="button" class="exp-form-tab ${selectedMode === 'expense' ? 'active' : ''}" data-exp-mode="expense">Record Expense</button>
           <button type="button" class="exp-form-tab ${selectedMode === 'mileage' ? 'active' : ''}" data-exp-mode="mileage">Record Mileage</button>
-          <button type="button" class="btn" id="exp-preferences" style="margin-left:auto;">Preferences</button>
+          <button type="button" class="btn" id="exp-preferences" style="margin-left:auto;flex:0 0 auto;">Preferences</button>
         </div>
         <input type="hidden" name="expense_mode" id="exp-mode-input" value="${selectedExpenseMode}">
         <div class="exp-form-grid">
           <div class="exp-form-main">
             <section class="exp-form-section exp-record-section">
-              <h3>Expense Information</h3>
               <div class="exp-fields">
                 <div class="exp-field">
                   <label for="exp-date">Date <span class="dn">*</span></label>
@@ -11091,20 +11137,35 @@ async function expenseForm(id, cloneData = null) {
                   <input class="in" type="text" id="exp-number" name="number" value="${esc(isClone && !id ? '' : o.number || '')}" required maxlength="60" placeholder="Enter expense number" autocomplete="off">
                   <div class="er" data-err="number" role="alert"></div>
                 </div>
-                <div class="exp-field full">
-                  <label for="exp-account-search">Expense Account <span class="dn">*</span></label>
+                <div class="exp-field">
+                  <label for="exp-account">Expense Account <span class="dn">*</span></label>
                   <div class="exp-search-row">
-                    <input class="in exp-search" id="exp-account-search" type="search" placeholder="Search accounts..." aria-label="Search expense accounts">
                     <select class="in" id="exp-account" name="expense_account" required>
-                      <option value="">Select Expense Account</option>
-                      ${expenseAccountOptions(o.expense_account_id || o.expense_account)}
+                      <option value="">Select Expense Account</option>${expenseAccountOptions}
                       <option value="__new_account__">+ New Account</option>
                     </select>
                   </div>
                   <div class="er" data-err="expense_account" role="alert"></div>
                 </div>
                 <div class="exp-field">
-                  <label>Expense type</label>
+                  <label for="exp-itemize">Expense Details</label>
+                  <label class="exp-checkbox"><input type="checkbox" id="exp-itemize" ${selectedExpenseMode === 'itemized' ? 'checked' : ''}> Itemize this expense</label>
+                </div>
+                <div class="exp-field" id="exp-single-amount">
+                  <label for="exp-amount">Amount <span class="dn">*</span></label>
+                  <input class="in" type="number" id="exp-amount" name="amount" value="${esc(o.input_amount ?? o.amount ?? '')}" min="0.01" step="0.01" placeholder="0.00">
+                </div>
+                <div class="exp-field">
+                  <label for="exp-paid-through">Paid Through <span class="dn">*</span></label>
+                  <select class="in" id="exp-paid-through" name="paid_through">
+                    ${[['Bank Account', 'Bank Account', 'Bank'], ['Petty Cash', 'Petty Cash', 'Cash'], ['Credit Card', 'Credit Card', 'Credit Card']].map(([value,label,group]) =>
+                      `<option value="${value}" data-group="${group}" ${selectedPayment === value ? 'selected' : ''}>${label}</option>`
+                    ).join('')}${paymentAccountOptions}
+                  </select>
+                  <div class="er" data-err="paid_through_account_id" role="alert"></div>
+                </div>
+                <div class="exp-field">
+                  <label>Expense Type</label>
                   <div class="exp-radio-row">
                     <label><input type="radio" name="expense_type" value="goods" ${o.expense_type === 'goods' ? 'checked' : ''}> Goods</label>
                     <label><input type="radio" name="expense_type" value="services" ${o.expense_type !== 'goods' ? 'checked' : ''}> Services</label>
@@ -11114,110 +11175,63 @@ async function expenseForm(id, cloneData = null) {
                   <label for="exp-classification" id="exp-classification-label">${o.expense_type === 'goods' ? 'HSN Code' : 'SAC Code'}</label>
                   <input class="in" id="exp-classification" name="hsn_sac" value="${esc(o.hsn_sac || '')}" maxlength="20" placeholder="${o.expense_type === 'goods' ? 'Enter HSN code' : 'Enter SAC code'}">
                 </div>
-                <div class="exp-field full" id="exp-single-amount">
-                  <label for="exp-amount">Amount <span class="dn">*</span></label>
-                  <input class="in" type="number" id="exp-amount" name="amount" value="${esc(o.input_amount ?? o.amount ?? '')}" min="0.01" step="0.01" placeholder="0.00">
-                </div>
-                <div class="exp-field full">
-                  <label class="exp-checkbox"><input type="checkbox" id="exp-itemize" ${selectedExpenseMode === 'itemized' ? 'checked' : ''}> Itemize this expense</label>
-                </div>
-              </div>
-              <div class="exp-line-scroll" id="exp-itemized-wrap" style="${selectedExpenseMode === 'itemized' ? '' : 'display:none;'}">
-                <table class="exp-items-table">
-                  <thead><tr><th>Expense Account</th><th>Description</th><th>Tax</th><th>Amount</th><th></th></tr></thead>
-                  <tbody id="exp-line-items">${existingLines.length ? existingLines.map(lineRow).join('') : lineRow()}</tbody>
-                </table>
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
-                  <button class="btn" type="button" id="exp-add-line">+ Add New Row</button>
-                  <button class="btn" type="button" id="exp-back-single">Back to single expense view</button>
-                </div>
-              </div>
-            </section>
-
-            <section class="exp-form-section exp-record-section">
-              <h3>Payment and Tax</h3>
-              <div class="exp-fields">
-                <div class="exp-field full">
-                  <label for="exp-paid-search">Paid Through <span class="dn">*</span></label>
+                <div class="exp-field">
+                  <label for="exp-vendor">Vendor</label>
                   <div class="exp-search-row">
-                    <input class="in exp-search" id="exp-paid-search" type="search" placeholder="Search accounts..." aria-label="Search payment accounts">
-                    <select class="in" id="exp-paid-through" name="paid_through">
-                      ${[['Bank Account', 'Bank Account'], ['Petty Cash', 'Petty Cash'], ['Credit Card', 'Credit Card']].map(([value,label]) =>
-                        `<option value="${value}" ${selectedPayment === value ? 'selected' : ''}>${label}</option>`
-                      ).join('')}
-                      ${paymentAccountOptions}
+                    <select class="in" id="exp-vendor" name="vendor">
+                      <option value="">Direct Expense</option>
+                      ${vendors.map(vendor => `<option value="${vendor.id}" data-group="Vendors" data-search="${esc(`${vendor.name || ''} ${vendor.company || ''} ${vendor.gstin || ''}`.toLowerCase())}" data-subtitle="${esc(vendor.company || vendor.gstin || '')}" ${String(o.vendor_id || o.vendor || '') === String(vendor.id) ? 'selected' : ''}>${esc(vendor.name || '')}</option>`).join('')}
+                      <option value="__new_vendor__">+ New Vendor</option>
                     </select>
+                    <button class="btn" type="button" id="btn-exp-vendor-lookup" title="Search vendors" aria-label="Search vendors"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>
                   </div>
-                  <div class="er" data-err="paid_through_account_id" role="alert"></div>
+                  <div class="exp-form-hint" id="exp-vendor-gst-treatment">GST Treatment: ${esc(vendorGstTreatmentLabel(initialExpenseVendor))}</div>
                 </div>
                 <div class="exp-field">
                   <label for="exp-gst-treatment">GST Treatment</label>
                   <select class="in" id="exp-gst-treatment" name="gst_treatment">${treatmentsHtml}</select>
                 </div>
                 <div class="exp-field">
+                  <label for="exp-source">Source of Supply</label>
+                  <select class="in" id="exp-source" name="source_of_supply">${stateOptionsHtml(o.source_of_supply || initialExpenseVendor?.state || APP.org.state || '')}</select>
+                </div>
+                <div class="exp-field">
+                  <label for="exp-destination">Destination of Supply</label>
+                  <select class="in" id="exp-destination" name="destination_of_supply">${stateOptionsHtml(o.destination_of_supply || APP.org.state || '')}</select>
+                </div>
+                <div class="exp-field">
+                  <label class="exp-checkbox"><input type="checkbox" name="reverse_charge" ${o.reverse_charge ? 'checked' : ''}> Reverse Charge</label>
+                  <span></span>
+                </div>
+                <div class="exp-field">
+                  <label class="exp-checkbox"><input type="checkbox" name="tax_eligible" ${o.tax_eligible !== false ? 'checked' : ''}> Eligible for Input Tax Credit</label>
+                  <span></span>
+                </div>
+                <div class="exp-field exp-transaction-tax">
                   <label for="exp-tax">Tax</label>
                   <select class="in" id="exp-tax" name="tax_name">${taxSelectHtml(o.tax_name, o.gst_rate)}</select>
                   <input type="hidden" id="exp-gst-rate" name="gst_rate" value="${Number(o.gst_rate || 0)}">
                 </div>
-                <div class="exp-field full exp-supply-row">
-                  <div class="exp-field">
-                    <label for="exp-source">Source of Supply</label>
-                    <input class="in" id="exp-source" name="source_of_supply" value="${esc(o.source_of_supply || initialExpenseVendor?.state || APP.org.state || '')}" maxlength="80">
-                  </div>
-                  <div class="exp-field">
-                    <label for="exp-destination">Destination of Supply</label>
-                    <input class="in" id="exp-destination" name="destination_of_supply" value="${esc(o.destination_of_supply || APP.org.state || '')}" maxlength="80">
-                  </div>
-                </div>
                 <div class="exp-field">
-                  <label class="exp-checkbox"><input type="checkbox" name="reverse_charge" ${o.reverse_charge ? 'checked' : ''}> Reverse Charge</label>
-                </div>
-                <div class="exp-field">
-                  <label class="exp-checkbox"><input type="checkbox" name="tax_eligible" ${o.tax_eligible !== false ? 'checked' : ''}> Eligible for Input Tax Credit</label>
-                </div>
-                <div class="exp-field full">
-                  <span class="exp-label">Amount Is</span>
+                  <label>Amount Is</label>
                   <div class="exp-radio-row">
                     <label><input type="radio" name="tax_inclusive" value="false" ${!o.tax_inclusive ? 'checked' : ''}> Tax Exclusive</label>
                     <label><input type="radio" name="tax_inclusive" value="true" ${o.tax_inclusive ? 'checked' : ''}> Tax Inclusive</label>
                   </div>
                 </div>
                 <div class="exp-field">
-                  <label for="exp-reference">Invoice Number</label>
+                  <label for="exp-reference">Invoice#</label>
                   <input class="in" id="exp-reference" name="reference" value="${esc(o.reference || '')}" maxlength="80" placeholder="Supplier invoice number">
                   <div class="er" data-err="reference" role="alert"></div>
                 </div>
                 <div class="exp-field">
-                  <label for="exp-location">Branch / Location</label>
-                  ${businessLocationSelectHtml(expLocations, expBusinessLocationId, 'exp-business-location')}
-                </div>
-              </div>
-            </section>
-
-            <section class="exp-form-section exp-record-section">
-              <h3>Additional Information</h3>
-              <div class="exp-fields">
-                <div class="exp-field">
-                  <label for="exp-vendor">Vendor</label>
-                  <div class="exp-search-row">
-                    <input class="in exp-search" id="exp-vendor-search" type="search" placeholder="Search vendors..." aria-label="Search vendors">
-                    <select class="in" id="exp-vendor" name="vendor">
-                      <option value="">Direct Expense</option>
-                      ${optionHtml(vendors, o.vendor_id || o.vendor, vendor => vendor.name)}
-                      <option value="__new_vendor__">+ New Vendor</option>
-                    </select>
-                    <button class="btn" type="button" id="btn-exp-vendor-lookup" title="Add vendor" aria-label="Add vendor">+</button>
-                  </div>
-                  <div class="exp-form-hint" id="exp-vendor-gst-treatment">GST Treatment: ${esc(vendorGstTreatmentLabel(initialExpenseVendor))}</div>
-                </div>
-                <div class="exp-field">
                   <label for="exp-customer">Customer Name</label>
                   <div class="exp-search-row">
-                    <input class="in exp-search" id="exp-customer-search" type="search" placeholder="Search customers..." aria-label="Search customers">
                     <select class="in" id="exp-customer" name="customer_id">
                       <option value="">Select Customer</option>
-                      ${optionHtml(customers, o.customer_id || '', customer => customer.name)}
+                      ${customers.map(customer => `<option value="${customer.id}" data-group="Customers" data-search="${esc(`${customer.name || ''} ${customer.company || ''} ${customer.email || ''}`.toLowerCase())}" data-subtitle="${esc(customer.company || customer.email || '')}" ${String(o.customer_id || '') === String(customer.id) ? 'selected' : ''}>${esc(customer.name || '')}</option>`).join('')}
                     </select>
+                    <button class="btn" type="button" id="btn-exp-customer-lookup" title="Search customers" aria-label="Search customers"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>
                   </div>
                   <label class="exp-checkbox"><input type="checkbox" id="exp-billable" name="billable_to_customer" ${o.billable_to_customer ? 'checked' : ''}> Billable to Customer</label>
                 </div>
@@ -11230,33 +11244,60 @@ async function expenseForm(id, cloneData = null) {
                   </select>
                 </div>
                 <div class="exp-field">
+                  <label for="exp-business-location">Branch / Location</label>
+                  ${businessLocationSelectHtml(expLocations, expBusinessLocationId, 'exp-business-location')}
+                </div>
+                <div class="exp-field">
                   <label for="exp-reporting-tags">Reporting Tags</label>
                   <input class="in" id="exp-reporting-tags" name="reporting_tags" value="${esc(o.reporting_tags || '')}" maxlength="255" placeholder="Add reporting tags">
                 </div>
                 <div class="exp-field">
                   <label class="exp-checkbox"><input type="checkbox" name="is_tax_deductible" ${o.is_tax_deductible !== false ? 'checked' : ''}> Tax deductible</label>
+                  <span></span>
                 </div>
-                <div class="exp-field full">
+                <div class="exp-field">
                   <label for="exp-notes">Notes</label>
-                  <textarea class="in" id="exp-notes" name="notes" rows="3" maxlength="1000" placeholder="Notes or business purpose">${esc(o.notes || '')}</textarea>
+                  <textarea class="in" id="exp-notes" name="notes" rows="2" maxlength="1000" placeholder="Notes or business purpose">${esc(o.notes || '')}</textarea>
                 </div>
               </div>
-            </section>
-
-            <section class="exp-form-section exp-record-section">
-              <h3>Custom Fields</h3>
-              <div class="transaction-card-grid">
-                ${renderCustomFieldsCardContent(expCustomFields, o, 'Expenses', 'expense')}
+              <div class="exp-line-scroll" id="exp-itemized-wrap" style="${selectedExpenseMode === 'itemized' ? '' : 'display:none;'}">
+                <div class="exp-item-tax-mode" role="group" aria-label="Tax override level">
+                  <span>Apply Tax Override</span>
+                  <label><input type="radio" name="tax_override_level" value="transaction" ${o.tax_override_level === 'transaction' ? 'checked' : ''}> At Transaction Level</label>
+                  <label><input type="radio" name="tax_override_level" value="line" ${o.tax_override_level !== 'transaction' ? 'checked' : ''}> At Line Item Level</label>
+                </div>
+                <table class="exp-items-table">
+                  <thead><tr><th>Expense Account</th><th>Notes</th><th>Tax</th><th>Amount (₹)</th><th></th></tr></thead>
+                  <tbody id="exp-line-items">${existingLines.length ? existingLines.map(lineRow).join('') : lineRow()}</tbody>
+                </table>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:8px;">
+                  <button class="btn" type="button" id="exp-add-line">+ Add New Row</button>
+                  <button class="btn" type="button" id="exp-back-single">Back to single expense view</button>
+                </div>
+                <div class="exp-itemized-total"><span>Expense Total (₹)</span><b id="exp-itemized-total">${inr(o.total || o.amount || 0)}</b></div>
               </div>
+              <section class="exp-form-section exp-custom-fields exp-record-section">
+                <h3>Custom Fields</h3>
+                ${renderCustomFieldsCardContent(expCustomFields, o, 'Expenses', 'expense')}
+              </section>
             </section>
 
             <section class="exp-form-section exp-mileage-section" style="display:none;">
-              <h3>Record Mileage</h3>
               <div class="exp-fields">
                 <div class="exp-field">
-                  <label for="exp-mileage-date">Travel Date <span class="dn">*</span></label>
+                  <label for="exp-mileage-date">Date <span class="dn">*</span></label>
                   <input class="in" type="date" id="exp-mileage-date" value="${esc(existingMileage.travel_date || expenseDate)}">
                 </div>
+                ${prefs?.associate_employees ? `<div class="exp-field">
+                  <label for="exp-mileage-employee">Employee</label>
+                  <div>
+                    <select class="in" id="exp-mileage-employee">
+                      <option value="">Select Employee</option>
+                      ${employees.map(employee => `<option value="${employee.id}" ${String(existingMileage.employee_id || currentUserId) === String(employee.id) ? 'selected' : ''}>${esc(employee.name || employee.full_name || employee.username || '')}</option>`).join('')}
+                    </select>
+                    ${employeeLookupError ? `<small class="exp-form-hint" role="status">${esc(employeeLookupError)}</small>` : ''}
+                  </div>
+                </div>` : ''}
                 <div class="exp-field">
                   <label for="exp-mileage-distance">Distance <span class="dn">*</span></label>
                   <div class="exp-search-row"><input class="in" type="number" id="exp-mileage-distance" step="0.001" min="0.001" value="${esc(existingMileage.distance || '')}" placeholder="0.00">
@@ -11266,11 +11307,12 @@ async function expenseForm(id, cloneData = null) {
                 <div class="exp-field"><label for="exp-mileage-destination">To</label><input class="in" id="exp-mileage-destination" value="${esc(existingMileage.destination || '')}" maxlength="160"></div>
                 <div class="exp-field"><label for="exp-mileage-vehicle">Vehicle</label><input class="in" id="exp-mileage-vehicle" value="${esc(existingMileage.vehicle || '')}" maxlength="80"></div>
                 <div class="exp-field"><label>Effective Rate</label><div class="in" id="exp-mileage-rate" aria-live="polite">Configured in Preferences</div></div>
+                <div class="exp-field"><label>Amount</label><div class="in" id="exp-mileage-amount" aria-live="polite">${inr(0)}</div></div>
               </div>
             </section>
           </div>
-          <aside class="exp-form-aside">
-            <section class="exp-form-section">
+          <aside class="exp-form-aside exp-record-section">
+            <section class="exp-receipt-panel">
               <h3>Receipts</h3>
               <div class="exp-receipt-zone" id="exp-receipt-zone">
                 <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
@@ -11284,16 +11326,12 @@ async function expenseForm(id, cloneData = null) {
                 <div class="exp-form-hint">Files up to 20 MB: PDF, image, spreadsheet, or document.</div>
               </div>
             </section>
-            <section class="exp-form-section">
-              <h3>Expense Summary</h3>
-              <div class="exp-total-box">
-                <div class="exp-total-line"><span>Amount</span><b id="exp-sum-amount">${inr(o.input_amount ?? o.amount ?? 0)}</b></div>
-                <div class="exp-total-line"><span>Tax</span><b id="exp-sum-tax">${inr(o.tax_amount || 0)}</b></div>
-                <div class="exp-total-line final"><span>Total</span><b id="exp-sum-total">${inr(o.total || 0)}</b></div>
-              </div>
-              <div class="exp-form-hint" style="margin-top:10px;">Final tax and posting are validated by the organization settings.</div>
-            </section>
           </aside>
+        </div>
+        <div hidden>
+          <span id="exp-sum-amount">${inr(o.input_amount ?? o.amount ?? 0)}</span>
+          <span id="exp-sum-tax">${inr(o.tax_amount || 0)}</span>
+          <span id="exp-sum-total">${inr(o.total || 0)}</span>
         </div>
       </div>`,
     onSubmit: async (d, action, form) => {
@@ -11303,6 +11341,9 @@ async function expenseForm(id, cloneData = null) {
       d.expense_mode = $('#exp-mode-input', form)?.value || 'single';
       d.expense_type = form.querySelector('[name="expense_type"]:checked')?.value || 'services';
       d.tax_inclusive = form.querySelector('[name="tax_inclusive"]:checked')?.value === 'true';
+      const selectedTax = $('#exp-tax', form)?.selectedOptions[0];
+      const taxOverrideLevel = form.querySelector('[name="tax_override_level"]:checked')?.value || 'line';
+      d.tax_name = selectedTax?.value || '';
       d.reverse_charge = Boolean(d.reverse_charge);
       d.tax_eligible = Boolean(d.tax_eligible);
       d.is_tax_deductible = Boolean(d.is_tax_deductible);
@@ -11330,6 +11371,7 @@ async function expenseForm(id, cloneData = null) {
           origin: $('#exp-mileage-origin', form)?.value || '',
           destination: $('#exp-mileage-destination', form)?.value || '',
           vehicle: $('#exp-mileage-vehicle', form)?.value || '',
+          employee_id: $('#exp-mileage-employee', form)?.value || currentUserId || null,
         };
         d.date = d.mileage.travel_date;
         d.expense_account = id && selectedExpenseMode === 'mileage'
@@ -11339,8 +11381,10 @@ async function expenseForm(id, cloneData = null) {
         d.line_items = $$('.exp-line-row', form).map(row => ({
           expense_account_id: Number($('.exp-line-account', row)?.value || 0),
           description: $('.exp-line-description', row)?.value || '',
-          tax_name: $('.exp-line-tax', row)?.value || '',
-          gst_rate: Number($('.exp-line-tax option:checked', row)?.dataset.rate || 0),
+          tax_name: taxOverrideLevel === 'transaction' ? d.tax_name : ($('.exp-line-tax', row)?.value || ''),
+          gst_rate: taxOverrideLevel === 'transaction'
+            ? Number(selectedTax?.dataset.rate || 0)
+            : Number($('.exp-line-tax option:checked', row)?.dataset.rate || 0),
           amount: Number($('.exp-line-amount', row)?.value || 0),
         }));
         if (!d.line_items.length || d.line_items.some(line => !line.expense_account_id || !(line.amount > 0))) {
@@ -11353,9 +11397,11 @@ async function expenseForm(id, cloneData = null) {
         d.amount = Number(d.amount || 0);
         if (!(d.amount > 0)) throw new ApiErr(400, { amount: 'Enter an amount greater than zero.' }, 'Please enter a valid expense amount.');
       }
-      const selectedTax = $('#exp-tax', form)?.selectedOptions[0];
-      d.tax_name = selectedTax?.value || '';
-      if (d.expense_mode === 'itemized') d.tax_name = '';
+      d.gst_rate = d.expense_mode === 'itemized' && taxOverrideLevel !== 'transaction'
+        ? 0
+        : Number(selectedTax?.dataset.rate || 0);
+      if (d.expense_mode === 'itemized' && taxOverrideLevel !== 'transaction') d.tax_name = '';
+      delete d.tax_override_level;
       if (d.expense_mode !== 'mileage') {
         d.expense_account = d.expense_account ? Number(d.expense_account) : null;
       }
@@ -11397,31 +11443,225 @@ async function expenseForm(id, cloneData = null) {
       if (action === 'save_another') window.setTimeout(() => expenseForm(), 50);
     },
     onReady: (form, modal) => {
+      modal?.el?.classList.add('expense-form-view');
       initCustomFieldHelp(form, 'expense');
       bindBusinessLocationSelection(form, '#exp-business-location', expLocations, '#exp-location');
 
-      const filterSelect = (searchSelector, selectSelector) => {
-        const search = $(searchSelector, form);
-        const select = $(selectSelector, form);
-        if (!search || !select) return;
-        const options = Array.from(select.options);
-        search.addEventListener('input', () => {
+      const dropdowns = new Map();
+      const installExpenseDropdown = (select, config = {}) => {
+        if (!select || dropdowns.has(select)) return dropdowns.get(select);
+        const wrapper = document.createElement('div');
+        wrapper.className = 'exp-search-select';
+        select.parentNode.insertBefore(wrapper, select);
+        wrapper.appendChild(select);
+        select.classList.add('exp-native-select');
+        select.tabIndex = -1;
+        select.setAttribute('aria-hidden', 'true');
+
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'exp-select-trigger';
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        const value = document.createElement('span');
+        value.className = 'exp-select-value';
+        const arrow = document.createElement('span');
+        arrow.className = 'exp-select-arrow';
+        arrow.innerHTML = '<i class="fa-solid fa-chevron-down" aria-hidden="true"></i>';
+        trigger.append(value, arrow);
+
+        const menu = document.createElement('div');
+        menu.className = 'exp-select-menu';
+        menu.hidden = true;
+        const search = document.createElement('input');
+        search.type = 'search';
+        search.className = 'exp-select-search';
+        search.setAttribute('aria-label', config.searchLabel || `Search ${select.getAttribute('aria-label') || select.labels?.[0]?.textContent || 'options'}`);
+        const list = document.createElement('div');
+        list.setAttribute('role', 'listbox');
+        menu.append(search, list);
+        wrapper.insertBefore(trigger, select);
+        wrapper.appendChild(menu);
+
+        const close = () => {
+          menu.hidden = true;
+          trigger.setAttribute('aria-expanded', 'false');
+        };
+        const renderOptions = () => {
           const query = search.value.trim().toLowerCase();
-          const selectedValue = select.value;
-          options.forEach(option => {
-            if (!option.value || option.value.startsWith('__')) {
-              option.hidden = false;
-              return;
-            }
-            option.hidden = Boolean(query && !`${option.dataset.search || option.textContent}`.toLowerCase().includes(query));
+          const items = Array.from(select.options).filter(option =>
+            (option.value !== '' || option.dataset.selectable === 'true' || config.includeBlank)
+            && !option.value.startsWith('__')
+            && `${option.dataset.search || ''} ${option.textContent} ${option.dataset.subtitle || ''} ${option.dataset.description || ''}`.toLowerCase().includes(query)
+          );
+          const groups = new Map();
+          items.forEach(option => {
+            const group = option.dataset.group || '';
+            if (!groups.has(group)) groups.set(group, []);
+            groups.get(group).push(option);
           });
-          if (options.some(option => option.value === selectedValue && !option.hidden)) select.value = selectedValue;
+          let html = '';
+          groups.forEach((groupOptions, group) => {
+            if (group) html += `<div class="exp-select-group">${esc(group)}</div>`;
+            html += groupOptions.map(option => `
+              <button type="button" class="exp-select-option" role="option" data-value="${esc(option.value)}" aria-selected="${option.selected ? 'true' : 'false'}">
+                <span>${esc(option.textContent.trim())}</span>
+                ${option.dataset.subtitle || option.dataset.description ? `<span class="exp-select-subtitle">${esc(option.dataset.subtitle || option.dataset.description)}</span>` : ''}
+              </button>`).join('');
+          });
+          if (!items.length) html = '<div class="exp-select-empty">No matching options</div>';
+          list.innerHTML = html;
+          const newOption = Array.from(select.options).find(option => option.value.startsWith('__new_'));
+          if (newOption) {
+            const label = config.newLabel || newOption.textContent.trim().replace(/^\+\s*/, '');
+            list.insertAdjacentHTML('beforeend', `<button type="button" class="exp-select-new" data-value="${esc(newOption.value)}">+ ${esc(label)}</button>`);
+          } else if (typeof config.onNew === 'function') {
+            list.insertAdjacentHTML('beforeend', `<button type="button" class="exp-select-new" data-new-action="true">+ ${esc(config.newLabel || 'Add new')}</button>`);
+          }
+        };
+        const refresh = () => {
+          const selected = select.selectedOptions[0];
+          value.textContent = selected && selected.value && !selected.value.startsWith('__')
+            ? selected.textContent.trim()
+            : config.placeholder || selected?.textContent.trim() || 'Select';
+          trigger.setAttribute('aria-label', `${config.label || 'Select'}: ${value.textContent}`);
+          trigger.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+          renderOptions();
+        };
+        const open = () => {
+          menu.hidden = false;
+          trigger.setAttribute('aria-expanded', 'true');
+          search.value = '';
+          renderOptions();
+          search.focus();
+        };
+        trigger.addEventListener('click', () => menu.hidden ? open() : close());
+        search.addEventListener('input', renderOptions);
+        search.addEventListener('keydown', event => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            list.querySelector('.exp-select-option')?.click();
+          } else if (event.key === 'Escape') {
+            close();
+            trigger.focus();
+          }
+        });
+        list.addEventListener('click', event => {
+          const optionButton = event.target.closest('[data-value]');
+          if (!optionButton) {
+            if (event.target.closest('[data-new-action]')) config.onNew?.(select);
+            close();
+            return;
+          }
+          select.value = optionButton.dataset.value;
+          select.dispatchEvent(new Event('input', { bubbles: true }));
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          close();
+        });
+        select.addEventListener('change', refresh);
+        wrapper.addEventListener('keydown', event => {
+          if (event.key === 'Escape') {
+            close();
+            trigger.focus();
+          } else if (event.key === 'ArrowDown' && menu.hidden) {
+            event.preventDefault();
+            open();
+          }
+        });
+        const dropdown = { wrapper, trigger, menu, refresh, open, close };
+        dropdowns.set(select, dropdown);
+        refresh();
+        return dropdown;
+      };
+
+      const openExpenseTaxCreator = async () => {
+        if (typeof window.openAddTaxModal !== 'function') {
+          toast('Tax setup is unavailable. Open Settings → Taxes to add a tax.', 'error');
+          return;
+        }
+        window.openAddTaxModal(async () => {
+          try {
+            const refreshedTaxes = await api('lookup/expense-taxes/');
+            const taxRows = Array.isArray(refreshedTaxes) ? refreshedTaxes : refreshedTaxes?.results;
+            if (!Array.isArray(taxRows)) throw new Error('The updated tax list was not returned by the server.');
+            taxOptions.splice(0, taxOptions.length, ...taxRows.map(tax => ({
+              name: tax.name,
+              rate: Number(tax.rate || 0),
+              type: tax.type || 'GST',
+            })));
+            form.querySelectorAll('#exp-tax,.exp-line-tax').forEach(select => {
+              const selectedName = select.value;
+              const selectedRate = Number(select.selectedOptions[0]?.dataset.rate || 0);
+              select.innerHTML = taxSelectHtml(selectedName, selectedRate);
+              select.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+            form.querySelectorAll('#exp-tax,.exp-line-tax').forEach(select => dropdowns.get(select)?.refresh());
+          } catch (error) {
+            toast(`Tax was saved, but the list could not be refreshed: ${error.message}`, 'error');
+          }
         });
       };
-      filterSelect('#exp-account-search', '#exp-account');
-      filterSelect('#exp-paid-search', '#exp-paid-through');
-      filterSelect('#exp-vendor-search', '#exp-vendor');
-      filterSelect('#exp-customer-search', '#exp-customer');
+      const openExpenseAccountCreator = select => accountForm(null, account => {
+        if (!account?.id) return;
+        accounts.push(account);
+        accountById.set(String(account.id), account);
+        expAccounts.push(account);
+        const group = accountById.get(String(account.parent_id || ''))?.name || 'Expense';
+        const targets = [$('#exp-account', form), ...$$('.exp-line-account', form)];
+        targets.filter(Boolean).forEach(target => {
+          const option = new Option(account.name, account.id);
+          option.dataset.group = group;
+          option.dataset.search = `${account.code || ''} ${account.name}`.toLowerCase();
+          option.dataset.subtitle = account.code || '';
+          target.add(option);
+          if (target === select) target.value = String(account.id);
+          dropdowns.get(target)?.refresh();
+        });
+      });
+
+      const initializeDropdowns = (root = form) => {
+        const configure = (select, options = {}) => installExpenseDropdown(select, options);
+        const mainAccount = root.querySelector('#exp-account');
+        if (mainAccount) configure(mainAccount, { label: 'Expense account', placeholder: 'Select Expense Account', newLabel: 'New Account' });
+        const paidThrough = root.querySelector('#exp-paid-through');
+        if (paidThrough) configure(paidThrough, { label: 'Paid through', placeholder: 'Select account' });
+        const vendor = root.querySelector('#exp-vendor');
+        if (vendor) configure(vendor, { label: 'Vendor', placeholder: 'Direct Expense', newLabel: 'New Vendor', includeBlank: true });
+        const customer = root.querySelector('#exp-customer');
+        if (customer) configure(customer, { label: 'Customer', placeholder: 'Select Customer', includeBlank: true });
+        const treatment = root.querySelector('#exp-gst-treatment');
+        if (treatment) configure(treatment, { label: 'GST treatment', placeholder: 'Select GST treatment' });
+        const tax = root.querySelector('#exp-tax');
+        if (tax) configure(tax, { label: 'Tax', placeholder: 'Non-Taxable', newLabel: 'New Tax', onNew: openExpenseTaxCreator, includeBlank: true });
+        ['#exp-source', '#exp-destination', '#exp-project', '#exp-mileage-employee'].forEach(selector => {
+          const select = root.querySelector(selector);
+          if (select) configure(select, { label: select.labels?.[0]?.textContent || 'Select', placeholder: select.options[0]?.textContent || 'Select', includeBlank: true });
+        });
+        root.querySelectorAll('.exp-line-account').forEach(select => configure(select, {
+          label: 'Expense account',
+          placeholder: 'Select an account',
+          newLabel: 'New Account',
+          onNew: () => openExpenseAccountCreator(select),
+        }));
+        root.querySelectorAll('.exp-line-tax').forEach(select => configure(select, {
+          label: 'Tax',
+          placeholder: 'Non-Taxable',
+          newLabel: 'New Tax',
+          onNew: openExpenseTaxCreator,
+          includeBlank: true,
+        }));
+      };
+      initializeDropdowns();
+      modal?.el?.addEventListener('pointerdown', event => {
+        dropdowns.forEach(dropdown => {
+          if (!dropdown.wrapper.contains(event.target)) dropdown.close();
+        });
+      });
+      ['#btn-exp-vendor-lookup', '#btn-exp-customer-lookup'].forEach((selector, index) => {
+        $(selector, form)?.addEventListener('click', () => {
+          const select = $(index === 0 ? '#exp-vendor' : '#exp-customer', form);
+          dropdowns.get(select)?.open();
+        });
+      });
 
       const setMode = mode => {
         $('#exp-mode-input', form).value = mode;
@@ -11433,6 +11673,8 @@ async function expenseForm(id, cloneData = null) {
         $('#exp-single-amount', form).style.display = isItemized ? 'none' : '';
         $('#exp-itemized-wrap', form).style.display = isItemized ? '' : 'none';
         $('#exp-account', form).required = mode !== 'mileage' && !isItemized;
+        const transactionTax = form.querySelector('[name="tax_override_level"]:checked')?.value === 'transaction';
+        $('.exp-transaction-tax', form).style.display = isItemized && !transactionTax ? 'none' : '';
       };
       $$('.exp-form-tab', form).forEach(tab => tab.addEventListener('click', () => {
         if (tab.dataset.expMode === 'mileage') setMode('mileage');
@@ -11446,12 +11688,18 @@ async function expenseForm(id, cloneData = null) {
         if (select.id === 'exp-tax') $('#exp-gst-rate', form).value = String(rate);
       };
       $('#exp-tax', form)?.addEventListener('change', event => { updateTaxRate(event.target); calcSummary(); });
+      form.querySelectorAll('[name="tax_override_level"]').forEach(radio => radio.addEventListener('change', () => {
+        const isTransactionLevel = form.querySelector('[name="tax_override_level"]:checked')?.value === 'transaction';
+        $('.exp-transaction-tax', form).style.display = isTransactionLevel ? '' : 'none';
+        calcSummary();
+      }));
       $('#exp-gst-treatment', form)?.addEventListener('change', event => {
         const nonTaxable = ['business_composition', 'unregistered', 'consumer', 'non_gst_supply', 'out_of_scope'].includes(event.target.value);
         if (nonTaxable && !form.querySelector('[name="reverse_charge"]').checked) {
           $('#exp-tax', form).value = '';
           $('#exp-gst-rate', form).value = '0';
           form.querySelector('[name="tax_eligible"]').checked = false;
+          dropdowns.get($('#exp-tax', form))?.refresh();
         }
         calcSummary();
       });
@@ -11480,9 +11728,13 @@ async function expenseForm(id, cloneData = null) {
           if (rateLabel) rateLabel.textContent = rate ? `${rate.toFixed(4)} per ${unit}` : 'Set an effective rate in Preferences';
         } else if (mode === 'itemized') {
           const inclusive = form.querySelector('[name="tax_inclusive"]:checked')?.value === 'true';
+          const transactionLevel = form.querySelector('[name="tax_override_level"]:checked')?.value === 'transaction';
+          const transactionRate = Number($('#exp-tax', form)?.selectedOptions[0]?.dataset.rate || 0);
           $$('.exp-line-row', form).forEach(row => {
             const entered = Number($('.exp-line-amount', row)?.value || 0);
-            const lineRate = Number($('.exp-line-tax option:checked', row)?.dataset.rate || 0);
+            const lineRate = transactionLevel
+              ? transactionRate
+              : Number($('.exp-line-tax option:checked', row)?.dataset.rate || 0);
             const lineTax = inclusive && lineRate ? entered - entered / (1 + lineRate / 100) : entered * lineRate / 100;
             amount += inclusive && lineRate ? entered - lineTax : entered;
             tax += lineTax;
@@ -11499,13 +11751,19 @@ async function expenseForm(id, cloneData = null) {
         $('#exp-sum-amount', form).textContent = inr(amount);
         $('#exp-sum-tax', form).textContent = inr(tax);
         $('#exp-sum-total', form).textContent = inr(total);
+        const itemizedTotal = $('#exp-itemized-total', form);
+        if (itemizedTotal) itemizedTotal.textContent = inr(total);
+        const mileageAmount = $('#exp-mileage-amount', form);
+        if (mileageAmount) mileageAmount.textContent = inr(amount);
       };
       form.addEventListener('input', calcSummary);
       form.addEventListener('change', calcSummary);
 
       const addLine = line => {
         $('#exp-line-items', form).insertAdjacentHTML('beforeend', lineRow(line));
-        $('#exp-line-items', form).lastElementChild?.querySelectorAll('input,select').forEach(input => {
+        const row = $('#exp-line-items', form).lastElementChild;
+        initializeDropdowns(row);
+        row?.querySelectorAll('input,select').forEach(input => {
           input.addEventListener('input', calcSummary);
           input.addEventListener('change', calcSummary);
         });
@@ -11526,32 +11784,47 @@ async function expenseForm(id, cloneData = null) {
           calcSummary();
         }
       });
-      $('#exp-add-line', form).addEventListener('click', () => addLine({
-        expense_account_id: $('#exp-account', form)?.value || eligibleExpenseAccounts[0]?.id,
-      }));
+      $('#exp-add-line', form).addEventListener('click', () => addLine({ expense_account_id: expAccounts[0]?.id }));
 
       const setVendor = vendor => {
         const treatment = $('#exp-vendor-gst-treatment', form);
         treatment.textContent = vendor ? `GST Treatment: ${vendorGstTreatmentLabel(vendor)}` : 'GST Treatment: Not specified';
         if (vendor) {
-          if (!$('#exp-source', form).value) $('#exp-source', form).value = vendor.state || '';
-          if (vendor.gst_treatment) $('#exp-gst-treatment', form).value = vendor.gst_treatment;
+          if (!$('#exp-source', form).value && vendor.state) {
+            const stateSelect = $('#exp-source', form);
+            const stateValue = Array.from(stateSelect.options).find(option =>
+              option.value.toLowerCase() === String(vendor.state).toLowerCase()
+              || option.textContent.replace(/^\[\d+\]\s*/, '').toLowerCase() === String(vendor.state).toLowerCase()
+            )?.value;
+            stateSelect.value = stateValue || vendor.state;
+            dropdowns.get(stateSelect)?.refresh();
+          }
+          if (vendor.gst_treatment) {
+            const treatmentSelect = $('#exp-gst-treatment', form);
+            treatmentSelect.value = vendor.gst_treatment;
+            treatmentSelect.dispatchEvent(new Event('change', { bubbles: true }));
+          }
         }
       };
       $('#exp-vendor', form)?.addEventListener('change', event => {
         if (event.target.value === '__new_vendor__') {
+          event.target.value = '';
+          dropdowns.get(event.target)?.refresh();
           partyForm('vendors', null, vendor => {
             if (!vendor?.id) return;
             vendors.push(vendor);
             const option = new Option(vendor.name, vendor.id, true, true);
+            option.dataset.group = 'Vendors';
+            option.dataset.search = `${vendor.name || ''} ${vendor.company || ''} ${vendor.gstin || ''}`.toLowerCase();
+            option.dataset.subtitle = vendor.company || vendor.gstin || '';
             event.target.add(option, event.target.querySelector('option[value="__new_vendor__"]'));
+            dropdowns.get(event.target)?.refresh();
             setVendor(vendor);
           });
         } else {
           setVendor(vendors.find(vendor => String(vendor.id) === String(event.target.value)) || null);
         }
       });
-      $('#btn-exp-vendor-lookup', form)?.addEventListener('click', () => $('#exp-vendor', form)?.focus());
       $('#exp-project', form)?.addEventListener('change', async event => {
         if (event.target.value !== '__new_project__') return;
         await projectModal(null, project => {
@@ -11562,25 +11835,11 @@ async function expenseForm(id, cloneData = null) {
         });
       });
       $('#exp-account', form)?.addEventListener('change', () => {
-        if ($('#exp-account', form).value !== '__new_account__') return;
-        accountForm(null, account => {
-          if (!account?.id) return;
-          const accountType = account.type || account.account_type;
-          const accountGroup = expenseAccountGroups.find(group => group.type === accountType);
-          if (!accountGroup) {
-            toast('Choose an expense, liability, or asset account for this transaction.', 'err');
-            return;
-          }
-          accountGroup.accounts.push(account);
-          const accountSelect = $('#exp-account', form);
-          accountSelect.innerHTML = `<option value="">Select Expense Account</option>${expenseAccountOptions(account.id)}<option value="__new_account__">+ New Account</option>`;
-          accountSelect.value = String(account.id);
-          $$('.exp-line-account', form).forEach(select => {
-            const selectedAccountId = select.value;
-            select.innerHTML = `<option value="">Select Account</option>${expenseAccountOptions(selectedAccountId)}`;
-            select.value = selectedAccountId;
-          });
-        });
+        const select = $('#exp-account', form);
+        if (select.value !== '__new_account__') return;
+        select.value = '';
+        dropdowns.get(select)?.refresh();
+        openExpenseAccountCreator(select);
       });
 
       const receiptInput = $('#exp-receipt-file', form);
@@ -11636,41 +11895,45 @@ async function expensePreferences(onSaved, dialog = false) {
     submit: 'Save Preferences',
     body: `
       <style>
-        .exp-preferences { display:grid; gap:14px; color:var(--tx); }
-        .exp-preferences-section { border:1px solid var(--bd); background:var(--glass,rgba(255,255,255,.55)); border-radius:12px; padding:14px; }
-        .exp-preferences-section h3 { margin:0 0 12px; font-size:14px; }
+        .exp-preferences { display:grid; gap:0; color:var(--tx); }
+        .exp-preferences-section { border:0; border-top:1px solid var(--bd); background:transparent; border-radius:0; padding:16px 4px; }
+        .exp-preferences-section:last-child { border-bottom:1px solid var(--bd); }
+        .exp-preferences-section h3 { margin:0 0 14px; font-size:14px; }
         .exp-preferences .in { width:100%; box-sizing:border-box; }
         .exp-preferences label { display:flex; gap:8px; align-items:center; font-size:13px; }
         .exp-preferences-hint { color:var(--mu); font-size:12px; line-height:1.45; }
-        [data-theme="dark"] .exp-preferences-section { background:var(--glass,rgba(15,23,42,.58)); }
-        @media(max-width:600px) { .exp-mileage-rate-row { grid-template-columns:1fr 1fr !important; } }
+        .exp-preferences-section>label[for] { max-width:820px; }
+        .exp-preferences-section>select { max-width:820px; }
+        .exp-mileage-rate-head { display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin-top:12px;padding:8px 0;border-bottom:1px solid var(--bd);color:var(--mu);font-size:10px;font-weight:700;text-transform:uppercase; }
+        @media(max-width:600px) { .exp-mileage-rate-row,.exp-mileage-rate-head { grid-template-columns:1fr 1fr !important; } }
       </style>
       <div class="exp-preferences">
+        <section class="exp-preferences-section">
+          <h3>Set your mileage preferences</h3>
+          <label><input type="checkbox" name="associate_employees" ${prefs.associate_employees ? 'checked' : ''}> Associate employees to expenses</label>
+          <label for="exp-pref-mileage-account" style="display:block;margin:14px 0 6px;">Default Mileage Category</label>
+          <select class="in" id="exp-pref-mileage-account" name="mileage_expense_account_id">
+            <option value="">Select an expense account</option>
+            ${expenseAccounts.map(account => `<option value="${account.id}" ${String(prefs.mileage_expense_account_id || '') === String(account.id) ? 'selected' : ''}>${esc(`${account.code ? account.code + ' - ' : ''}${account.name}`)}</option>`).join('')}
+          </select>
+          <div style="display:flex;align-items:center;gap:14px;margin:12px 0;">
+            <span style="font-size:13px;font-weight:600;">Default Unit</span>
+            <label><input type="radio" name="mileage_unit" value="km" ${prefs.mileage_unit !== 'mi' ? 'checked' : ''}> Km</label>
+            <label><input type="radio" name="mileage_unit" value="mi" ${prefs.mileage_unit === 'mi' ? 'checked' : ''}> Mile</label>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;">
+            <b style="font-size:13px;">Mileage Rates</b>
+            <button type="button" class="btn" id="exp-add-mileage-rate">+ Add Rate</button>
+          </div>
+          <div class="exp-mileage-rate-head"><span>Start Date</span><span>Unit</span><span>Mileage Rate</span><span></span></div>
+          <div id="exp-mileage-rates">${(prefs.mileage_rates || []).map(rateRow).join('')}</div>
+          <p class="exp-preferences-hint">Rates are selected by distance unit and effective date. Historical rates remain available for previously recorded expenses.</p>
+        </section>
         <section class="exp-preferences-section">
           <h3>Receipts Inbox</h3>
           <label><input type="checkbox" name="receipts_inbox_activated" ${prefs.receipts_inbox_activated ? 'checked' : ''}> Activate Receipts Inbox</label>
           <p class="exp-preferences-hint">Uploaded receipts are stored within this organization. Receipt data is not sent to an OCR provider unless one is configured separately.</p>
           <label><input type="checkbox" name="consent_accepted"> I accept the receipt storage and data-sharing terms.</label>
-          <label style="margin-top:10px;"><input type="checkbox" name="associate_employees" ${prefs.associate_employees ? 'checked' : ''}> Associate expenses with employees</label>
-        </section>
-        <section class="exp-preferences-section">
-          <h3>Mileage</h3>
-          <label for="exp-pref-mileage-account" style="display:block;margin-bottom:6px;">Mileage Expense Account</label>
-          <select class="in" id="exp-pref-mileage-account" name="mileage_expense_account_id">
-            <option value="">Select an expense account</option>
-            ${expenseAccounts.map(account => `<option value="${account.id}" ${String(prefs.mileage_expense_account_id || '') === String(account.id) ? 'selected' : ''}>${esc(`${account.code ? account.code + ' - ' : ''}${account.name}`)}</option>`).join('')}
-          </select>
-          <label for="exp-pref-mileage-unit" style="display:block;margin:10px 0 6px;">Default Distance Unit</label>
-          <select class="in" id="exp-pref-mileage-unit" name="mileage_unit">
-            <option value="km" ${prefs.mileage_unit === 'km' ? 'selected' : ''}>Kilometres (km)</option>
-            <option value="mi" ${prefs.mileage_unit === 'mi' ? 'selected' : ''}>Miles (mi)</option>
-          </select>
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;">
-            <b style="font-size:13px;">Mileage Rate History</b>
-            <button type="button" class="btn" id="exp-add-mileage-rate">+ Add Rate</button>
-          </div>
-          <div id="exp-mileage-rates">${(prefs.mileage_rates || []).map(rateRow).join('')}</div>
-          <p class="exp-preferences-hint">Rates are selected by distance unit and effective date. Historical rates remain available for previously recorded expenses.</p>
         </section>
       </div>`,
     onClose: () => {
@@ -11678,7 +11941,8 @@ async function expensePreferences(onSaved, dialog = false) {
     },
     onReady: form => {
       $('#exp-add-mileage-rate', form)?.addEventListener('click', () => {
-        $('#exp-mileage-rates', form).insertAdjacentHTML('beforeend', rateRow({ effective_date: APP.today, unit: prefs.mileage_unit || 'km' }));
+        const unit = form.querySelector('input[name="mileage_unit"]:checked')?.value || prefs.mileage_unit || 'km';
+        $('#exp-mileage-rates', form).insertAdjacentHTML('beforeend', rateRow({ effective_date: APP.today, unit }));
       });
       $('#exp-mileage-rates', form)?.addEventListener('click', event => {
         const button = event.target.closest('.exp-remove-mileage-rate');
