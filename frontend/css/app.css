@@ -4972,3 +4972,503 @@ body.in-settings .pg {
     padding: 8px;
   }
 }
+
+.pdf-template-workspace {
+  display: grid;
+  grid-template-columns: minmax(205px, 250px) minmax(0, 1fr);
+  min-height: min(760px, calc(100dvh - 180px));
+  overflow: hidden;
+  border: 1px solid var(--bd-glass);
+  border-radius: 12px;
+  background: var(--surface-glass);
+}
+
+.pdf-template-module-sidebar {
+  min-width: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--bd-glass);
+  background: var(--surface-glass-subtle);
+}
+
+.pdf-template-module-sidebar h2 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--bd-glass-subtle);
+  background: var(--surface-glass-solid);
+  font-size: 17px;
+}
+
+.pdf-template-module-sidebar nav {
+  display: grid;
+  gap: 2px;
+  padding: 10px;
+}
+
+.pdf-template-module-sidebar nav button {
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tx);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pdf-template-module-sidebar nav button:hover,
+.pdf-template-module-sidebar nav button.is-selected {
+  background: var(--surface-glass-subtle);
+  color: var(--accent);
+}
+
+.pdf-template-module-sidebar nav button.is-selected {
+  font-weight: 700;
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.pdf-template-module-content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.pdf-template-module-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--bd-glass-subtle);
+  background: var(--surface-glass);
+}
+
+.pdf-template-module-header h1 {
+  font-size: 19px;
+}
+
+.pdf-template-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pdf-template-header-actions .btn,
+.pdf-template-header-actions .btn-primary {
+  min-height: 36px;
+  white-space: nowrap;
+}
+
+.pdf-template-export-name {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+}
+
+.pdf-template-filter-row {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--bd-glass-subtle);
+}
+
+.pdf-template-search {
+  display: flex;
+  width: min(360px, 100%);
+  min-height: 38px;
+  align-items: center;
+  gap: 9px;
+  padding: 0 11px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 8px;
+  background: var(--surface-glass-solid);
+  color: var(--tx-muted);
+}
+
+.pdf-template-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tx);
+}
+
+.pdf-template-status-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.pdf-template-status-filter select {
+  min-height: 36px;
+  padding: 5px 28px 5px 10px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 7px;
+  background: var(--surface-glass-solid);
+  color: var(--tx);
+}
+
+.pdf-template-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px;
+}
+
+.pdf-template-gallery-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: visible;
+  padding: 0;
+  border-color: var(--bd-glass);
+  background: var(--surface-glass-solid);
+  transition: box-shadow .15s ease, transform .15s ease;
+}
+
+.pdf-template-gallery-card:hover {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .12);
+  transform: translateY(-1px);
+}
+
+.pdf-template-saved-thumbnail {
+  position: relative;
+  display: grid;
+  min-height: 270px;
+  place-items: center;
+  overflow: hidden;
+  padding: 12px;
+  border-radius: 11px 11px 0 0;
+  background: var(--surface-glass-subtle);
+}
+
+.pdf-template-saved-thumbnail canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 250px;
+  background: #fff;
+  box-shadow: 0 2px 9px rgba(15, 23, 42, .16);
+}
+
+.pdf-template-saved-thumbnail span {
+  position: absolute;
+  bottom: 8px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: var(--surface-glass-solid);
+  color: var(--tx-muted);
+  font-size: 10px;
+}
+
+.pdf-template-saved-thumbnail.is-error span {
+  color: var(--bad);
+}
+
+.pdf-template-gallery-card .pdf-template-card-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+
+.pdf-template-gallery-card .pdf-template-card-title {
+  justify-content: flex-start;
+  gap: 7px;
+}
+
+.pdf-template-gallery-card .pdf-template-card-title h3 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-template-status-badge {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, .12);
+  color: var(--ok);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pdf-template-status-badge.is-inactive {
+  background: rgba(100, 116, 139, .14);
+  color: var(--tx-muted);
+}
+
+.pdf-template-gallery-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.pdf-template-gallery-actions .btn-primary,
+.pdf-template-gallery-actions .btn {
+  min-height: 34px;
+}
+
+.pdf-template-action-menu {
+  position: relative;
+}
+
+.pdf-template-settings-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 5px);
+  z-index: 30;
+  display: grid;
+  width: max-content;
+  min-width: 190px;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 9px;
+  background: var(--surface-glass-solid);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .18);
+}
+
+.pdf-template-settings-menu[hidden] {
+  display: none;
+}
+
+.pdf-template-settings-menu button {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tx);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pdf-template-settings-menu button:hover {
+  background: var(--surface-glass-subtle);
+}
+
+.pdf-template-settings-menu button.is-danger {
+  color: var(--bad);
+}
+
+.pdf-template-empty-state {
+  display: grid;
+  grid-column: 1 / -1;
+  min-height: 220px;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  color: var(--tx-muted);
+  text-align: center;
+}
+
+.pdf-template-empty-state strong {
+  color: var(--tx);
+  font-size: 16px;
+}
+
+.pdf-template-chooser-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.pdf-template-chooser-header > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.pdf-template-chooser-header h1 {
+  font-size: 20px;
+}
+
+.pdf-template-chooser-header p {
+  flex-basis: 100%;
+  margin: -4px 0 0 108px;
+  color: var(--tx-muted);
+}
+
+.pdf-template-chooser {
+  margin-top: 0;
+}
+
+.pdf-export-filename-dialog {
+  display: grid;
+  width: min(540px, 100%);
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 12px;
+  background: var(--surface-glass-solid);
+  color: var(--tx);
+  box-shadow: 0 20px 70px rgba(0, 0, 0, .3);
+}
+
+.pdf-export-filename-dialog header,
+.pdf-export-filename-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pdf-export-filename-dialog h2 {
+  font-size: 18px;
+}
+
+.pdf-export-filename-dialog label {
+  display: grid;
+  gap: 6px;
+  color: var(--tx-muted);
+  font-size: 12px;
+}
+
+.pdf-export-filename-dialog select {
+  min-height: 36px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 7px;
+  background: var(--surface-glass-solid);
+  color: var(--tx);
+}
+
+.pdf-export-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.pdf-export-presets span {
+  flex-basis: 100%;
+  color: var(--tx-muted);
+  font-size: 12px;
+}
+
+.pdf-export-presets button {
+  padding: 5px 8px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 6px;
+  background: var(--surface-glass-subtle);
+  color: var(--tx);
+  cursor: pointer;
+}
+
+.pdf-export-filename-preview {
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--surface-glass-subtle);
+  overflow-wrap: anywhere;
+}
+
+.pdf-export-filename-dialog footer {
+  justify-content: flex-end;
+}
+
+@media (max-width: 850px) {
+  .pdf-template-workspace {
+    grid-template-columns: 180px minmax(0, 1fr);
+    min-height: calc(100dvh - 150px);
+  }
+  .pdf-template-module-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .pdf-template-header-actions {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 620px) {
+  .pdf-template-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    overflow: visible;
+  }
+  .pdf-template-module-sidebar {
+    max-height: 190px;
+    border-right: 0;
+    border-bottom: 1px solid var(--bd-glass);
+  }
+  .pdf-template-module-sidebar nav {
+    display: flex;
+    width: max-content;
+    min-width: 100%;
+    overflow-x: auto;
+  }
+  .pdf-template-module-sidebar nav button {
+    flex: 0 0 auto;
+  }
+  .pdf-template-filter-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .pdf-template-search {
+    width: 100%;
+  }
+  .pdf-template-gallery {
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    padding: 12px;
+  }
+  .pdf-template-chooser-header,
+  .pdf-template-chooser-header > div {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .pdf-template-chooser-header p {
+    margin: 0;
+  }
+}
+
+.pdf-template-background-upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 16px;
+}
+
+.pdf-template-background-upload span {
+  color: var(--tx-muted);
+  font-size: 12px;
+}
+
+.pdf-template-payment-stub {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 9px;
+}
+
+.pdf-template-payment-stub legend {
+  padding: 0 6px;
+  font-weight: 700;
+}
+
+.pdf-template-payment-stub label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

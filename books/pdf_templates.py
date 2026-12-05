@@ -273,9 +273,14 @@ def default_configuration():
         'table_border_color': '#cbd5e1',
         'alternate_row_background': '#f8fafc',
         'page_background': '#ffffff',
+        'page_background_image': '',
+        'page_background_image_mode': 'cover',
         'page_border_enabled': False,
         'page_border_color': '#e2e8f0',
         'header_alignment': 'left',
+        'header_font_size': 10,
+        'header_bold': False,
+        'header_page_mode': 'all',
         'show_logo': True,
         'logo_source': 'organization',
         'logo_data': '',
@@ -295,7 +300,14 @@ def default_configuration():
         'header_text': '',
         'footer_text': 'Thank you for your business.',
         'footer_style': 'line',
+        'footer_font_size': 8,
+        'footer_alignment': 'left',
         'footer_page_number': True,
+        'footer_page_number_format': 'page',
+        'address_format': 'multiline',
+        'payment_stub_enabled': False,
+        'payment_stub_title': 'Payment Stub',
+        'payment_stub_note': 'Please include this stub with your payment.',
         'document_title': '',
         'layout_variant': 'standard',
         'watermark_text': '',
@@ -449,6 +461,55 @@ def validate_configuration(value):
     if alignment not in ('left', 'center', 'right'):
         raise ValidationError('Header alignment must be left, center, or right.')
     config['header_alignment'] = alignment
+    header_page_mode = value.get('header_page_mode', config['header_page_mode'])
+    if header_page_mode not in ('all', 'first', 'except_first'):
+        raise ValidationError('Choose a supported header page display option.')
+    config['header_page_mode'] = header_page_mode
+    for key, minimum, maximum, message in (
+        ('header_font_size', 8, 24, 'Header font size must be between 8 and 24 points.'),
+        ('footer_font_size', 6, 14, 'Footer font size must be between 6 and 14 points.'),
+    ):
+        try:
+            size = int(value.get(key, config[key]))
+        except (TypeError, ValueError):
+            raise ValidationError(message)
+        if not minimum <= size <= maximum:
+            raise ValidationError(message)
+        config[key] = size
+    header_bold = value.get('header_bold', config['header_bold'])
+    if not isinstance(header_bold, bool):
+        raise ValidationError('Header bold setting must be true or false.')
+    config['header_bold'] = header_bold
+    footer_alignment = value.get('footer_alignment', config['footer_alignment'])
+    if footer_alignment not in ('left', 'center', 'right'):
+        raise ValidationError('Footer alignment must be left, center, or right.')
+    config['footer_alignment'] = footer_alignment
+    page_number_format = value.get('footer_page_number_format', config['footer_page_number_format'])
+    if page_number_format not in ('page', 'number', 'fraction', 'page_of_total', 'document_page_of_total'):
+        raise ValidationError('Choose a supported page number format.')
+    config['footer_page_number_format'] = page_number_format
+    address_format = value.get('address_format', config['address_format'])
+    if address_format not in ('multiline', 'single_line', 'compact'):
+        raise ValidationError('Choose a supported address format.')
+    config['address_format'] = address_format
+    for key in ('payment_stub_enabled',):
+        setting = value.get(key, config[key])
+        if not isinstance(setting, bool):
+            raise ValidationError('Payment stub setting must be true or false.')
+        config[key] = setting
+    for key, max_length in (('payment_stub_title', 80), ('payment_stub_note', 240)):
+        text = value.get(key, config[key])
+        if not isinstance(text, str):
+            raise ValidationError(f'{key.replace("_", " ").title()} must be text.')
+        config[key] = text.strip()[:max_length]
+    background_image = value.get('page_background_image', '')
+    if not isinstance(background_image, str):
+        raise ValidationError('Page background image must be image data.')
+    config['page_background_image'] = _validate_background_image_data(background_image) if background_image else ''
+    background_mode = value.get('page_background_image_mode', config['page_background_image_mode'])
+    if background_mode not in ('cover', 'contain', 'stretch'):
+        raise ValidationError('Choose a supported background image fit.')
+    config['page_background_image_mode'] = background_mode
     logo_position = value.get('logo_position', config['logo_position'])
     if logo_position not in (
         'left', 'right', 'center',
@@ -671,6 +732,36 @@ def _validate_logo_data(value):
     return value
 
 
+def _validate_background_image_data(value):
+    match = re.fullmatch(
+        r'data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})',
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        raise ValidationError('Upload a PNG, JPEG, or WebP page background image.')
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise ValidationError('The page background image is not valid base64 data.') from error
+    if not raw or len(raw) > 2 * 1024 * 1024:
+        raise ValidationError('Page background images must be 2 MB or smaller.')
+    try:
+        from PIL import Image as PILImage
+        with PILImage.open(io.BytesIO(raw)) as image:
+            expected_format = {'png': 'PNG', 'jpeg': 'JPEG', 'webp': 'WEBP'}[match.group(1).lower()]
+            if image.format != expected_format:
+                raise ValidationError('The page background content does not match its image type.')
+            if image.width * image.height > 20_000_000:
+                raise ValidationError('Page background image dimensions are too large.')
+            image.verify()
+    except ValidationError:
+        raise
+    except (OSError, ValueError, SyntaxError) as error:
+        raise ValidationError('The page background is not a valid image.') from error
+    return value
+
+
 def apply_theme_configuration(template_configuration, theme_configuration):
     template = validate_configuration(template_configuration or {})
     theme = validate_configuration({**default_configuration(), **(theme_configuration or {})})
@@ -729,6 +820,69 @@ def _pdf_font(name, language='en'):
         pdfmetrics.registerFont(TTFont('ConvosisVera', regular_path))
         pdfmetrics.registerFont(TTFont('ConvosisVera-Bold', bold_path))
     return 'ConvosisVera', 'ConvosisVera-Bold'
+
+
+def _numbered_canvas_class(canvas_base):
+    class NumberedCanvas(canvas_base):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._saved_page_states = []
+            self.page_number_drawer = None
+
+        def showPage(self):
+            self._saved_page_states.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            page_states = self._saved_page_states
+            page_states.append(dict(self.__dict__))
+            page_count = len(page_states)
+            for page_number, state in enumerate(page_states, 1):
+                self.__dict__.update(state)
+                if self.page_number_drawer:
+                    self.page_number_drawer(self, page_number, page_count)
+                canvas_base.showPage(self)
+            canvas_base.save(self)
+
+    return NumberedCanvas
+
+
+def _format_page_number(config, kind, document_number, page_number, page_count):
+    page_label = _label(config['language'], 'Page')
+    if config['footer_page_number_format'] == 'number':
+        return str(page_number)
+    if config['footer_page_number_format'] == 'fraction':
+        return f'{page_number}/{page_count}'
+    if config['footer_page_number_format'] == 'page_of_total':
+        return f'{page_label} {page_number} of {page_count}'
+    if config['footer_page_number_format'] == 'document_page_of_total':
+        document_label = _label(config['language'], MODULE_LABELS[kind])
+        return f'{document_label} {document_number} - {page_label} {page_number} of {page_count}'
+    return f'{page_label} {page_number}'
+
+
+def _draw_page_background_image(canvas, image_reader, page_width, page_height, mode):
+    if not image_reader:
+        return
+    image_width, image_height = image_reader.getSize()
+    if mode == 'stretch':
+        draw_width, draw_height = page_width, page_height
+    else:
+        width_scale = page_width / image_width
+        height_scale = page_height / image_height
+        scale = min(width_scale, height_scale) if mode == 'contain' else max(width_scale, height_scale)
+        draw_width, draw_height = image_width * scale, image_height * scale
+    x = (page_width - draw_width) / 2
+    y = (page_height - draw_height) / 2
+    canvas.saveState()
+    clip = canvas.beginPath()
+    clip.rect(0, 0, page_width, page_height)
+    canvas.clipPath(clip, stroke=0, fill=0)
+    canvas.drawImage(
+        image_reader, x, y, width=draw_width, height=draw_height,
+        preserveAspectRatio=False, mask='auto',
+    )
+    canvas.restoreState()
 
 
 def _label(language, text):
@@ -934,7 +1088,8 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
     shaping = config['language'] != 'en'
     styles = getSampleStyleSheet()
     output = io.BytesIO()
-    pdf = Canvas(output, pagesize=page_size, pageCompression=1)
+    numbered_canvas = _numbered_canvas_class(Canvas)
+    pdf = numbered_canvas(output, pagesize=page_size, pageCompression=1)
     number = getattr(doc, 'number', '') or getattr(doc, 'profile_name', str(doc.pk))
     title = config['document_title'].replace(
         '{document}', _label(config['language'], MODULE_LABELS[kind]),
@@ -946,11 +1101,22 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
     background = colors.HexColor(config['page_background'])
     border = colors.HexColor(config['page_border_color'])
     alignments = {'left': TA_LEFT, 'center': TA_CENTER, 'right': TA_RIGHT}
+    background_image_reader = None
+    if config['page_background_image']:
+        try:
+            image_bytes = base64.b64decode(config['page_background_image'].split(',', 1)[1], validate=True)
+            background_image_reader = ImageReader(io.BytesIO(image_bytes))
+        except (ValueError, OSError, binascii.Error):
+            raise ValidationError('The configured page background is not a valid image.')
 
     def page_chrome():
         pdf.saveState()
         pdf.setFillColor(background)
         pdf.rect(0, 0, page_width, page_height, stroke=0, fill=1)
+        _draw_page_background_image(
+            pdf, background_image_reader, page_width, page_height,
+            config['page_background_image_mode'],
+        )
         if config['page_border_enabled']:
             pdf.setStrokeColor(border)
             pdf.setLineWidth(0.7)
@@ -969,11 +1135,15 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
         return ParagraphStyle(
             f'Canvas{key}',
             parent=styles['BodyText'],
-            fontName=bold_font if element['bold'] else regular_font,
-            fontSize=element['font_size'],
-            leading=element['font_size'] + 2,
-            textColor=colors.HexColor(element['color']),
-            alignment=alignments[element['alignment']],
+            fontName=(
+                (bold_font if config['header_bold'] else regular_font)
+                if key == 'header_text' else
+                (bold_font if element['bold'] else regular_font)
+            ),
+            fontSize=config['header_font_size'] if key == 'header_text' else element['font_size'],
+            leading=(config['header_font_size'] if key == 'header_text' else element['font_size']) + 2,
+            textColor=colors.HexColor(config['header_text_color'] if key == 'header_text' else element['color']),
+            alignment=alignments[config['header_alignment'] if key == 'header_text' else element['alignment']],
             spaceAfter=0,
             shaping=shaping,
         )
@@ -1036,11 +1206,15 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                     f"GSTIN: {business_location.gstin}" if getattr(business_location, 'gstin', '') else '',
                 ])
             draw_text('company_details', '\n'.join(item for item in company_details if item))
-        draw_text('header_text', config['header_text'])
+        header_page = pdf.getPageNumber()
+        if (
+            config['header_page_mode'] == 'all'
+            or (config['header_page_mode'] == 'first' and header_page == 1)
+            or (config['header_page_mode'] == 'except_first' and header_page > 1)
+        ):
+            draw_text('header_text', config['header_text'])
         if config['footer_text']:
             draw_text('footer_text', config['footer_text'])
-        if config['footer_page_number']:
-            draw_text('page_number', f'{_label(config["language"], "Page")} {pdf.getPageNumber()}')
 
     party = getattr(doc, 'customer', None) or getattr(doc, 'vendor', None)
     is_customer = getattr(doc, 'customer_id', None) is not None
@@ -1056,8 +1230,14 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                 'postal_code', 'country',
             )
             parts = [str(value.get(field) or '').strip() for field in fields]
-            return '\n'.join(dict.fromkeys(part for part in parts if part)) or str(fallback or '').strip()
-        return str(value or fallback or '').strip()
+            text = '\n'.join(dict.fromkeys(part for part in parts if part)) or str(fallback or '').strip()
+        else:
+            text = str(value or fallback or '').strip()
+        if config['address_format'] == 'single_line':
+            return ', '.join(part.strip() for part in text.splitlines() if part.strip())
+        if config['address_format'] == 'compact':
+            return ' · '.join(part.strip() for part in text.splitlines() if part.strip())
+        return text
 
     billing_address = address_text(billing_address, getattr(party, 'billing_address', ''))
     shipping_address = address_text(shipping_address, getattr(party, 'shipping_address', ''))
@@ -1348,6 +1528,55 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
             getattr(doc, 'signed_by', ''),
         ])))
 
+    if config['payment_stub_enabled'] and kind in ('invoices', 'bills'):
+        pdf.showPage()
+        page_chrome()
+        draw_header_and_footer()
+        left = config['margins']['left'] * mm
+        width = page_width - (config['margins']['left'] + config['margins']['right']) * mm
+        stub_bottom = 35 * mm
+        stub_height = 24 * mm
+        pdf.saveState()
+        pdf.setStrokeColor(border)
+        pdf.roundRect(left, stub_bottom, width, stub_height, 2 * mm, stroke=1, fill=0)
+        pdf.setFont(bold_font, 9)
+        pdf.setFillColor(colors.HexColor(config['heading_color']))
+        pdf.drawString(left + 3 * mm, stub_bottom + stub_height - 5 * mm, config['payment_stub_title'])
+        pdf.setFont(regular_font, 8)
+        pdf.setFillColor(colors.HexColor(config['body_color']))
+        party_label = getattr(party, 'name', '') if party else ''
+        pdf.drawString(left + 3 * mm, stub_bottom + 10 * mm, f'{number}  |  {party_label}'[:100])
+        due_amount = getattr(doc, 'balance_due', getattr(doc, 'total', 0))
+        pdf.drawRightString(
+            left + width - 3 * mm, stub_bottom + 10 * mm,
+            f'Amount due: {_money(due_amount, (getattr(organization, "base_currency", "") or "INR").upper())}',
+        )
+        pdf.setFillColor(colors.HexColor('#64748b'))
+        pdf.setFont(regular_font, 7)
+        pdf.drawString(left + 3 * mm, stub_bottom + 4 * mm, config['payment_stub_note'][:120])
+        pdf.restoreState()
+
+    def draw_page_number(canvas, page_number, page_count):
+        element = elements['page_number']
+        if not config['footer_page_number'] or not element['visible']:
+            return
+        x = element['x'] * page_width
+        y_top = element['y'] * page_height
+        width = element['width'] * page_width
+        height = element['height'] * page_height
+        text = Paragraph(
+            _plain(_format_page_number(config, kind, number, page_number, page_count)),
+            paragraph_style('page_number'),
+        )
+        _wrapped_width, wrapped_height = text.wrap(width, height)
+        canvas.saveState()
+        clip = canvas.beginPath()
+        clip.rect(x, page_height - y_top - height, width, height)
+        canvas.clipPath(clip, stroke=0, fill=0)
+        text.drawOn(canvas, x, page_height - y_top - min(height, wrapped_height))
+        canvas.restoreState()
+
+    pdf.page_number_drawer = draw_page_number
     pdf.save()
     return output.getvalue()
 
@@ -1358,6 +1587,8 @@ def render_document_pdf(doc, kind, organization, template):
     from reportlab.lib.pagesizes import A4, A5, LEGAL, LETTER, landscape, portrait
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen.canvas import Canvas
     from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     config = validate_configuration(template.configuration or {})
@@ -1435,6 +1666,13 @@ def render_document_pdf(doc, kind, organization, template):
     company_details_style = ParagraphStyle(
         'PdfTemplateCompanyDetails', parent=small_style,
         textColor=header_text_color,
+    )
+    custom_header_style = ParagraphStyle(
+        'PdfTemplateCustomHeader', parent=company_details_style,
+        fontName=bold_font if config['header_bold'] else regular_font,
+        fontSize=config['header_font_size'],
+        leading=config['header_font_size'] + 2,
+        alignment={'left': TA_LEFT, 'center': TA_CENTER, 'right': TA_RIGHT}[config['header_alignment']],
     )
     convosis_title_style = ParagraphStyle(
         'PdfTemplateConvosisTitle', parent=heading_style,
@@ -1706,8 +1944,6 @@ def render_document_pdf(doc, kind, organization, template):
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
             ]))
             sections['company'].append(header_table)
-            if config['header_text']:
-                sections['company'].append(paragraph(config['header_text'], company_details_style))
 
     if convosis_layout and config['visibility']['document'] and not config['visibility']['company']:
         detail_rows = [
@@ -1768,8 +2004,14 @@ def render_document_pdf(doc, kind, organization, template):
                 )
                 parts = [str(value.get(field) or '').strip() for field in fields]
                 address = '\n'.join(dict.fromkeys(part for part in parts if part))
-                return address or str(fallback or '').strip()
-            return str(value or fallback or '').strip()
+                text = address or str(fallback or '').strip()
+            else:
+                text = str(value or fallback or '').strip()
+            if config['address_format'] == 'single_line':
+                return ', '.join(part.strip() for part in text.splitlines() if part.strip())
+            if config['address_format'] == 'compact':
+                return ' · '.join(part.strip() for part in text.splitlines() if part.strip())
+            return text
 
         billing_address = address_text(
             getattr(doc, 'billing_address_data', {}) or {},
@@ -2129,12 +2371,48 @@ def render_document_pdf(doc, kind, organization, template):
         if config['visibility'].get(section, True):
             story.extend(sections.get(section, []))
 
+    if config['payment_stub_enabled'] and kind in ('invoices', 'bills'):
+        party = getattr(doc, 'customer', None) or getattr(doc, 'vendor', None)
+        party = getattr(doc, 'customer', None) or getattr(doc, 'vendor', None)
+        amount_due = getattr(doc, 'balance_due', getattr(doc, 'total', 0))
+        stub_header = Paragraph(_plain(config['payment_stub_title']), heading_style)
+        stub_details = [
+            [paragraph(f'{label}: {value}', small_style)]
+            for label, value in (
+                ('Document', getattr(doc, 'number', '')),
+                ('Name', getattr(party, 'name', '') if party else ''),
+                ('Amount due', _money(amount_due, currency)),
+                ('Note', config['payment_stub_note']),
+            )
+        ]
+        stub_table = Table([[stub_header], *stub_details], colWidths=[document.width])
+        stub_table.setStyle(TableStyle([
+            ('BOX', (0, 0), (-1, -1), 0.6, table_border_color),
+            ('BACKGROUND', (0, 0), (-1, 0), header_background),
+            ('LEFTPADDING', (0, 0), (-1, -1), 8),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+            ('TOPPADDING', (0, 0), (-1, -1), 5),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ]))
+        story.extend([Spacer(1, section_spacing), stub_table])
+
     footer_text = config['footer_text'].replace('{website}', organization.website or '').replace('{organization}', organization.name or '')
+    background_image_reader = None
+    if config['page_background_image']:
+        try:
+            image_bytes = base64.b64decode(config['page_background_image'].split(',', 1)[1], validate=True)
+            background_image_reader = ImageReader(io.BytesIO(image_bytes))
+        except (ValueError, OSError, binascii.Error):
+            raise ValidationError('The configured page background is not a valid image.')
 
     def draw_footer(canvas, _doc):
         canvas.saveState()
         canvas.setFillColor(page_background)
         canvas.rect(0, 0, page_size[0], page_size[1], stroke=0, fill=1)
+        _draw_page_background_image(
+            canvas, background_image_reader, page_size[0], page_size[1],
+            config['page_background_image_mode'],
+        )
         if convosis_layout and config['watermark_text']:
             canvas.saveState()
             canvas.setFillColor(colors.Color(0.55, 0.65, 0.78, alpha=0.12))
@@ -2147,6 +2425,19 @@ def render_document_pdf(doc, kind, organization, template):
             canvas.setStrokeColor(page_border_color)
             canvas.setLineWidth(0.7)
             canvas.rect(5 * mm, 5 * mm, page_size[0] - 10 * mm, page_size[1] - 10 * mm, stroke=1, fill=0)
+        show_header = (
+            config['header_page_mode'] == 'all'
+            or (config['header_page_mode'] == 'first' and _doc.page == 1)
+            or (config['header_page_mode'] == 'except_first' and _doc.page > 1)
+        )
+        if config['header_text'] and show_header:
+            header = Paragraph(_plain(config['header_text']), custom_header_style)
+            header_width = page_size[0] - _doc.leftMargin - _doc.rightMargin
+            _wrapped_width, header_height = header.wrap(header_width, 10 * mm)
+            header.drawOn(
+                canvas, _doc.leftMargin,
+                page_size[1] - 5 * mm - header_height,
+            )
         if config['footer_style'] == 'band':
             canvas.setFillColor(header_background)
             canvas.rect(0, 0, page_size[0], 15 * mm, stroke=0, fill=1)
@@ -2157,22 +2448,43 @@ def render_document_pdf(doc, kind, organization, template):
                 canvas.setLineWidth(0.5)
                 canvas.line(_doc.leftMargin, 13 * mm, page_size[0] - _doc.rightMargin, 13 * mm)
             canvas.setFillColor(colors.HexColor('#64748b'))
-        canvas.setFont(regular_font, 8)
+        canvas.setFont(regular_font, config['footer_font_size'])
         if footer_text:
-            canvas.drawString(
-                _doc.leftMargin,
-                8 * mm,
-                _label(language, footer_text)[:120],
-                shaping=script_shaping,
-            )
-        if config['footer_page_number']:
-            canvas.drawRightString(
-                page_size[0] - _doc.rightMargin,
-                8 * mm,
-                f'{_label(language, "Page")} {canvas.getPageNumber()}',
-                shaping=script_shaping,
-            )
+            footer_label = _label(language, footer_text)[:240]
+            footer_x = {
+                'left': _doc.leftMargin,
+                'center': page_size[0] / 2,
+                'right': page_size[0] - _doc.rightMargin,
+            }[config['footer_alignment']]
+            footer_draw = {
+                'left': canvas.drawString,
+                'center': canvas.drawCentredString,
+                'right': canvas.drawRightString,
+            }[config['footer_alignment']]
+            footer_draw(footer_x, 8 * mm, footer_label, shaping=script_shaping)
         canvas.restoreState()
+
+    NumberedCanvas = _numbered_canvas_class(Canvas)
+
+    def canvas_maker(*args, **kwargs):
+        rendered_canvas = NumberedCanvas(*args, **kwargs)
+
+        def draw_page_number(canvas, page_number, page_count):
+            if not config['footer_page_number']:
+                return
+            canvas.saveState()
+            canvas.setFillColor(colors.HexColor('#64748b'))
+            canvas.setFont(regular_font, config['footer_font_size'])
+            canvas.drawRightString(
+                page_size[0] - margins['right'] * mm,
+                8 * mm,
+                _format_page_number(config, kind, number, page_number, page_count),
+                shaping=script_shaping,
+            )
+            canvas.restoreState()
+
+        rendered_canvas.page_number_drawer = draw_page_number
+        return rendered_canvas
 
     if config['logo_placement_mode'] == 'free' and logo_reader:
         def draw_free_logo():
@@ -2191,7 +2503,10 @@ def render_document_pdf(doc, kind, organization, template):
 
         document.afterPage = draw_free_logo
 
-    document.build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
+    document.build(
+        story, onFirstPage=draw_footer, onLaterPages=draw_footer,
+        canvasmaker=canvas_maker,
+    )
     return output.getvalue()
 
 

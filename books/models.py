@@ -3202,7 +3202,9 @@ class PDFTemplate(models.Model):
         related_name='templates',
     )
     is_default = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
     is_system = models.BooleanField(default=False)
+    version = models.PositiveIntegerField(default=1)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -3216,6 +3218,10 @@ class PDFTemplate(models.Model):
                 fields=['organization', 'module_type'],
                 condition=Q(is_default=True),
                 name='uniq_default_pdf_template_org_module',
+            ),
+            models.CheckConstraint(
+                condition=Q(is_default=False) | Q(is_active=True),
+                name='pdf_template_default_must_be_active',
             ),
         ]
 
