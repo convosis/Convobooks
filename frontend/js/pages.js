@@ -4295,9 +4295,9 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const attCount = (d.attachments ? d.attachments.length : (d.attachment_count || 0));
 
     detailBox.innerHTML = `
-      <div class="doc-detail-bar">
+      <div class="doc-detail-bar${inv ? ' invoice-preview-toolbar' : ''}">
         <div class="doc-detail-title-grp">
-          <h1 class="doc-detail-title">${esc(d.number || d.profile_name || 'Document')}</h1>
+          ${inv ? '' : `<h1 class="doc-detail-title">${esc(d.number || d.profile_name || 'Document')}</h1>`}
           <div class="doc-detail-actions">
             ${inv ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
@@ -4525,13 +4525,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         </div>
       </div>
       ${(inv && (d.status === 'Overdue' || num(d.balance) > 0)) ? `
-        <div class="whats-next-banner" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:12px 18px;margin:16px 24px 8px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#1e3a8a;">
-            <span style="font-size:16px;">✨</span>
-            <span><b>WHAT'S NEXT?</b> Payment is overdue. Send a payment reminder or record payment.</span>
-          </div>
-          <button class="btn p" type="button" data-act="pay" style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;white-space:nowrap;cursor:pointer;">Record Payment</button>
-        </div>
         <div style="margin:0 24px 16px;font-size:12px;color:#475569;display:flex;align-items:center;gap:6px;">
           <i class="fa-regular fa-file-lines" style="color:#64748b;"></i>
           <span>Get paid faster by <a href="#/settings" style="color:#2563eb;text-decoration:none;">setting up payment gateways</a> or <a href="#/banking" style="color:#2563eb;text-decoration:none;">Display a UPI QR code</a>.</span>
