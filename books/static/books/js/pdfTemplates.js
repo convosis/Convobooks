@@ -32,7 +32,9 @@ const PDF_TEMPLATE_SECTIONS = [
   ['custom_fields', 'Custom Fields'],
   ['notes', 'Notes'],
   ['terms', 'Terms & Conditions'],
-  ['signature', 'Signature']
+  ['signature', 'Signature'],
+  ['tracking', 'Advanced Tracking Details'],
+  ['annexure', 'Annexure']
 ];
 
 const PDF_TEMPLATE_COLUMNS = [
@@ -143,6 +145,23 @@ const PDF_TEMPLATE_DEFAULT_CONFIG = {
   payment_stub_enabled: false,
   payment_stub_title: 'Payment Stub',
   payment_stub_note: 'Please include this stub with your payment.',
+  advanced_tracking_enabled: false,
+  tracking_label: 'Inventory Tracking Details',
+  batch_details_enabled: false,
+  batch_fields: {
+    batch_reference: { visible: true, label: 'Batch Reference #' },
+    manufacturer_batch: { visible: true, label: 'Manufacturer Batch #' },
+    manufactured_date: { visible: true, label: 'Manufactured Date' },
+    expiry_date: { visible: true, label: 'Expiry Date' },
+    quantity: { visible: true, label: 'Batch Qty' }
+  },
+  serial_details_enabled: false,
+  serial_label: 'Serial Number',
+  serial_view: 'auto',
+  annexure_enabled: false,
+  annexure_content: '',
+  annexure_pdf_data: '',
+  annexure_pdf_filename: '',
   document_title: '',
   layout_variant: 'standard',
   watermark_text: '',
@@ -538,6 +557,7 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
   let showThemeGallery = false;
   const themeThumbnailCache = new Map();
   const savedTemplateThumbnailCache = new Map();
+  const moduleDocumentsCache = new Map();
   const themeRecentKey = 'pdf-template-recent-themes';
 
   function displayDate(value) {
@@ -959,7 +979,20 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
   }
 
   async function loadSavedTemplateThumbnail(template, holder, canvas) {
-    const cacheKey = `${template.id}:${template.version || template.updated_at || ''}`;
+    let task;
+    let pdf;
+    let documentId;
+    try {
+      const documents = await loadDocuments(template.module_type);
+      const documentRecord = documents.find(item => item.id || item.pk);
+      if (!documentRecord) throw new Error('No saved transaction is available for this preview.');
+      documentId = documentRecord.id || documentRecord.pk;
+    } catch (error) {
+      holder.classList.add('is-error');
+      holder.querySelector('span').textContent = error.message || 'Unable to load a saved transaction.';
+      return;
+    }
+    const cacheKey = `${template.id}:${template.version || template.updated_at || ''}:${documentId}`;
     const cached = savedTemplateThumbnailCache.get(cacheKey);
     if (cached) {
       const image = new Image();
@@ -972,11 +1005,10 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
       image.src = cached;
       return;
     }
-    let task;
-    let pdf;
     try {
-      const response = await fetch(`/api/pdf-templates/${template.id}/sample-preview/`, {
-        credentials: 'same-origin'
+      const response = await fetch(pdfTemplateRenderUrl(template.module_type, documentId, template.id), {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/pdf' }
       });
       if (!response.ok || !(response.headers.get('content-type') || '').toLowerCase().includes('application/pdf')) {
         throw new Error('Template preview unavailable.');
@@ -1332,12 +1364,19 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
   }
 
   async function loadDocuments(module) {
+    if (moduleDocumentsCache.has(module)) return moduleDocumentsCache.get(module);
     const endpoint = module === 'customer-statements' ? 'customers' : module;
     const query = module === 'customer-statements'
       ? '?page_size=100'
       : '?page_size=100&ordering=-date';
-    const response = await api(`${endpoint}/${query}`);
-    return Array.isArray(response) ? response : (response.results || []);
+    const request = api(`${endpoint}/${query}`)
+      .then(response => Array.isArray(response) ? response : (response.results || []))
+      .catch(error => {
+        moduleDocumentsCache.delete(module);
+        throw error;
+      });
+    moduleDocumentsCache.set(module, request);
+    return request;
   }
 
   function readConfiguration() {
@@ -1423,6 +1462,25 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
       payment_stub_enabled: container.querySelector('#pdfTemplatePaymentStubEnabled').checked,
       payment_stub_title: container.querySelector('#pdfTemplatePaymentStubTitle').value,
       payment_stub_note: container.querySelector('#pdfTemplatePaymentStubNote').value,
+      advanced_tracking_enabled: container.querySelector('#pdfTemplateTrackingEnabled').checked,
+      tracking_label: container.querySelector('#pdfTemplateTrackingLabel').value,
+      batch_details_enabled: container.querySelector('#pdfTemplateBatchEnabled').checked,
+      batch_fields: Object.fromEntries(
+        Array.from(container.querySelectorAll('[data-batch-field-visible]')).map(input => [
+          input.dataset.batchFieldVisible,
+          {
+            visible: input.checked,
+            label: container.querySelector(`[data-batch-field-label="${input.dataset.batchFieldVisible}"]`).value
+          }
+        ])
+      ),
+      serial_details_enabled: container.querySelector('#pdfTemplateSerialEnabled').checked,
+      serial_label: container.querySelector('#pdfTemplateSerialLabel').value,
+      serial_view: container.querySelector('#pdfTemplateSerialView').value,
+      annexure_enabled: container.querySelector('#pdfTemplateAnnexureEnabled').checked,
+      annexure_content: container.querySelector('#pdfTemplateAnnexureContent').value,
+      annexure_pdf_data: container.querySelector('#pdfTemplateAnnexurePdfData').value,
+      annexure_pdf_filename: container.querySelector('#pdfTemplateAnnexurePdfFilename').value,
       document_title: container.querySelector('#pdfTemplateDocumentTitle').value,
       layout_variant: container.querySelector('#pdfTemplateLayoutVariant')?.value || 'standard',
       watermark_text: container.querySelector('#pdfTemplateWatermark')?.value || '',
@@ -2243,6 +2301,19 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
         <label>Layout Mode<select class="form-control" id="pdfTemplateLayoutMode"><option value="flow" ${config.layout_mode === 'flow' ? 'selected' : ''}>Classic flow layout</option><option value="canvas" ${config.layout_mode === 'canvas' ? 'selected' : ''}>Free-position canvas</option></select></label>
         <label class="pdf-template-default-toggle"><input type="checkbox" id="pdfTemplateDefault" ${editor.is_default ? 'checked' : ''}> Set as module default</label>
       </div>
+      <nav class="pdf-template-editor-nav" aria-label="Template editor sections">
+        ${[
+          ['General', '#pdfTemplateName'],
+          ['Header & Footer', '#pdfTemplateHeader'],
+          ['Transaction Details', '#pdfTemplateDocumentTitle'],
+          ['Table', '#pdfTemplateColumns'],
+          ['Total', '[data-total-visible]'],
+          ['Other Details', '#pdfTemplateCustomText'],
+          ['Advanced Tracking', '#pdfTemplateTracking'],
+          ['Annexure', '#pdfTemplateAnnexure'],
+          ['Preview', '#pdfTemplateDocument']
+        ].map(([label, target], index) => `<button type="button" class="${index === 0 ? 'is-active' : ''}" data-editor-jump="${target}">${label}</button>`).join('')}
+      </nav>
       <div class="pdf-template-editor-grid">
         <section class="pdf-template-editor-panel">
           <h2>Elements</h2>
@@ -2405,6 +2476,36 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
             <label>Stub Title<input class="form-control" id="pdfTemplatePaymentStubTitle" maxlength="80" value="${esc(config.payment_stub_title)}"></label>
             <label>Stub Note<input class="form-control" id="pdfTemplatePaymentStubNote" maxlength="240" value="${esc(config.payment_stub_note)}"></label>
           </fieldset>
+          <fieldset class="pdf-template-payment-stub" id="pdfTemplateTracking">
+            <legend>Advanced Tracking Details</legend>
+            <label><input type="checkbox" id="pdfTemplateTrackingEnabled" ${config.advanced_tracking_enabled ? 'checked' : ''}> Include batch and serial details on a separate invoice page</label>
+            <label class="pdf-template-field-block">Section Label<input class="form-control" id="pdfTemplateTrackingLabel" maxlength="80" value="${esc(config.tracking_label)}"></label>
+            <label><input type="checkbox" id="pdfTemplateBatchEnabled" ${config.batch_details_enabled ? 'checked' : ''}> Batch Details</label>
+            <div class="pdf-template-tracking-fields">
+              ${Object.entries(config.batch_fields).map(([key, field]) => `<div class="pdf-template-column-row"><input type="checkbox" data-batch-field-visible="${key}" ${field.visible ? 'checked' : ''}><input class="form-control" data-batch-field-label="${key}" value="${esc(field.label)}" aria-label="${esc(field.label)} label"></div>`).join('')}
+            </div>
+            <label><input type="checkbox" id="pdfTemplateSerialEnabled" ${config.serial_details_enabled ? 'checked' : ''}> Serial Number Details</label>
+            <div class="pdf-template-property-grid">
+              <label class="pdf-template-field-block">Serial Number Label<input class="form-control" id="pdfTemplateSerialLabel" maxlength="60" value="${esc(config.serial_label)}"></label>
+              <label>Serial Number View<select class="form-control" id="pdfTemplateSerialView">${[['auto', 'Auto'], ['grid', 'Grid'], ['table', 'Table']].map(([value, label]) => `<option value="${value}" ${config.serial_view === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+            </div>
+          </fieldset>
+          <fieldset class="pdf-template-payment-stub" id="pdfTemplateAnnexure">
+            <legend>Annexure</legend>
+            <label><input type="checkbox" id="pdfTemplateAnnexureEnabled" ${config.annexure_enabled ? 'checked' : ''}> Include annexure in generated documents</label>
+            <label class="pdf-template-field-block">Annexure Content<textarea class="form-control" id="pdfTemplateAnnexureContent" maxlength="10000" rows="5">${esc(config.annexure_content)}</textarea></label>
+            <div class="pdf-template-annexure-placeholder-row">
+              <select class="form-control" id="pdfTemplateAnnexurePlaceholder">${[['{organization}', 'Organization'], ['{website}', 'Website'], ['{document}', 'Document Type'], ['{number}', 'Document Number'], ['{date}', 'Date'], ['{due_date}', 'Due Date'], ['{customer}', 'Customer'], ['{email}', 'Email'], ['{phone}', 'Phone']].map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+              <button type="button" class="btn" id="pdfTemplateInsertAnnexurePlaceholder">Insert Placeholder</button>
+            </div>
+            <label class="pdf-template-field-block">Upload Annexure as Document<input class="form-control" type="file" id="pdfTemplateAnnexureFile" accept="application/pdf,.pdf"></label>
+            <input type="hidden" id="pdfTemplateAnnexurePdfData" value="${esc(config.annexure_pdf_data)}">
+            <input type="hidden" id="pdfTemplateAnnexurePdfFilename" value="${esc(config.annexure_pdf_filename)}">
+            <div class="pdf-template-annexure-file-row">
+              <span id="pdfTemplateAnnexureFileStatus">${esc(config.annexure_pdf_filename || 'No annexure PDF attached')}</span>
+              <button type="button" class="btn" id="pdfTemplateRemoveAnnexureFile" ${config.annexure_pdf_data ? '' : 'hidden'}>Remove PDF</button>
+            </div>
+          </fieldset>
           <label>Custom Text<textarea class="form-control" id="pdfTemplateCustomText" maxlength="2000" rows="3">${esc(config.custom_text)}</textarea></label>
           <h3>Totals</h3>
           <div class="pdf-template-sort-list">
@@ -2422,9 +2523,72 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
       </div>
     `;
 
+    const annexureFileInput = container.querySelector('#pdfTemplateAnnexureFile');
+    const annexureFileData = container.querySelector('#pdfTemplateAnnexurePdfData');
+    const annexureFileName = container.querySelector('#pdfTemplateAnnexurePdfFilename');
+    const annexureFileStatus = container.querySelector('#pdfTemplateAnnexureFileStatus');
+    const removeAnnexureFile = container.querySelector('#pdfTemplateRemoveAnnexureFile');
+    container.querySelector('#pdfTemplateInsertAnnexurePlaceholder').addEventListener('click', () => {
+      const textarea = container.querySelector('#pdfTemplateAnnexureContent');
+      const placeholder = container.querySelector('#pdfTemplateAnnexurePlaceholder').value;
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      textarea.setRangeText(placeholder, start, end, 'end');
+      textarea.focus();
+    });
+    annexureFileInput.addEventListener('change', () => {
+      const file = annexureFileInput.files && annexureFileInput.files[0];
+      if (!file) return;
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        toast('Upload an annexure document in PDF format.', 'error');
+        annexureFileInput.value = '';
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        toast('Annexure PDFs must be 5 MB or smaller.', 'error');
+        annexureFileInput.value = '';
+        return;
+      }
+      const saveButton = container.querySelector('#pdfTemplateSave');
+      saveButton.disabled = true;
+      const reader = new FileReader();
+      reader.onerror = () => {
+        saveButton.disabled = false;
+        toast('Could not read the annexure PDF.', 'error');
+      };
+      reader.onload = () => {
+        saveButton.disabled = false;
+        if (typeof reader.result !== 'string') {
+          toast('Could not read the annexure PDF.', 'error');
+          return;
+        }
+        annexureFileData.value = reader.result;
+        annexureFileName.value = file.name;
+        annexureFileStatus.textContent = file.name;
+        removeAnnexureFile.hidden = false;
+      };
+      reader.readAsDataURL(file);
+    });
+    removeAnnexureFile.addEventListener('click', () => {
+      annexureFileData.value = '';
+      annexureFileName.value = '';
+      annexureFileInput.value = '';
+      annexureFileStatus.textContent = 'No annexure PDF attached';
+      removeAnnexureFile.hidden = true;
+    });
     wireLogoEditor();
     wireCanvasEditor();
     const fontSearch = container.querySelector('#pdfTemplateFontSearch');
+    container.querySelectorAll('[data-editor-jump]').forEach(button => {
+      button.addEventListener('click', () => {
+        const target = container.querySelector(button.dataset.editorJump);
+        if (!target) return;
+        container.querySelectorAll('[data-editor-jump]').forEach(item => item.classList.remove('is-active'));
+        button.classList.add('is-active');
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (target.matches('input, select, textarea')) target.focus({ preventScroll: true });
+      });
+    });
     const fontSelect = container.querySelector('#pdfTemplateFont');
     fontSearch.addEventListener('input', () => {
       const query = fontSearch.value.trim().toLowerCase();

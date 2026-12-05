@@ -32,7 +32,9 @@ const PDF_TEMPLATE_SECTIONS = [
   ['custom_fields', 'Custom Fields'],
   ['notes', 'Notes'],
   ['terms', 'Terms & Conditions'],
-  ['signature', 'Signature']
+  ['signature', 'Signature'],
+  ['tracking', 'Advanced Tracking Details'],
+  ['annexure', 'Annexure']
 ];
 
 const PDF_TEMPLATE_COLUMNS = [
@@ -108,14 +110,9 @@ const PDF_TEMPLATE_DEFAULT_CONFIG = {
   table_border_color: '#cbd5e1',
   alternate_row_background: '#f8fafc',
   page_background: '#ffffff',
-  page_background_image: '',
-  page_background_image_mode: 'cover',
   page_border_enabled: false,
   page_border_color: '#e2e8f0',
   header_alignment: 'left',
-  header_font_size: 10,
-  header_bold: false,
-  header_page_mode: 'all',
   show_logo: true,
   logo_source: 'organization',
   logo_data: '',
@@ -135,14 +132,24 @@ const PDF_TEMPLATE_DEFAULT_CONFIG = {
   header_text: '',
   footer_text: 'Thank you for your business.',
   footer_style: 'line',
-  footer_font_size: 8,
-  footer_alignment: 'left',
   footer_page_number: true,
-  footer_page_number_format: 'page',
-  address_format: 'multiline',
-  payment_stub_enabled: false,
-  payment_stub_title: 'Payment Stub',
-  payment_stub_note: 'Please include this stub with your payment.',
+  advanced_tracking_enabled: false,
+  tracking_label: 'Inventory Tracking Details',
+  batch_details_enabled: false,
+  batch_fields: {
+    batch_reference: { visible: true, label: 'Batch Reference #' },
+    manufacturer_batch: { visible: true, label: 'Manufacturer Batch #' },
+    manufactured_date: { visible: true, label: 'Manufactured Date' },
+    expiry_date: { visible: true, label: 'Expiry Date' },
+    quantity: { visible: true, label: 'Batch Qty' }
+  },
+  serial_details_enabled: false,
+  serial_label: 'Serial Number',
+  serial_view: 'auto',
+  annexure_enabled: false,
+  annexure_content: '',
+  annexure_pdf_data: '',
+  annexure_pdf_filename: '',
   document_title: '',
   layout_variant: 'standard',
   watermark_text: '',
@@ -519,7 +526,12 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
   let templates = [];
   let themes = [];
   let editor = null;
+  let selectedModule = 'invoices';
+  let templateStatus = 'all';
+  let templateSearch = '';
   let previewDocuments = [];
+  const moduleDocumentsCache = new Map();
+  let templateThumbnailSequence = 0;
   let inlinePreviewController = null;
   let inlinePreviewRequest = 0;
   let inlinePreviewTimer = null;
@@ -532,12 +544,7 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
   let canvasRedoStack = [];
   let selectedCanvasElement = 'document_title';
   let editorDirty = false;
-  let selectedModule = localStorage.getItem('pdf-template-selected-module') || 'invoices';
-  let templateStatusFilter = 'all';
-  let templateSearch = '';
-  let showThemeGallery = false;
   const themeThumbnailCache = new Map();
-  const savedTemplateThumbnailCache = new Map();
   const themeRecentKey = 'pdf-template-recent-themes';
 
   function displayDate(value) {
@@ -549,41 +556,44 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
   async function loadTemplates() {
     const response = await api('/pdf-templates/');
     templates = response.templates || [];
-    const themeResponse = await api('/pdf-template-themes/');
-    themes = themeResponse.themes || [];
   }
 
-  async function fetchTemplateDetail(id) {
-    const response = await api(`/pdf-templates/${id}/`);
-    return response.template;
+  async function loadThemes(module) {
+    const response = await api(`/pdf-template-themes/?module=${encodeURIComponent(module)}`);
+    themes = response.themes || [];
+    return themes;
   }
 
   function templateCard(template) {
+    const color = template.configuration?.primary_color || '#1a56db';
+    const searchText = `${template.name} ${template.description || ''}`.toLowerCase();
     return `
-      <article class="pdf-template-card pdf-template-gallery-card">
-        <div class="pdf-template-saved-thumbnail" data-template-thumbnail="${template.id}">
-          <canvas aria-label="${esc(template.name)} PDF layout thumbnail"></canvas>
-          <span>Loading template preview…</span>
+      <article class="pdf-template-card" data-template-card="${template.id}" data-template-name="${esc(searchText)}">
+        <div class="pdf-template-card-preview" style="--template-color:${esc(color)}">
+          <canvas data-template-preview="${template.id}" aria-label="${esc(template.name)} PDF preview"></canvas>
+          <span class="pdf-template-preview-status">Preparing preview…</span>
         </div>
         <div class="pdf-template-card-content">
           <div class="pdf-template-card-title">
             <h3>${esc(template.name)}</h3>
             ${template.is_default ? '<span class="pdf-template-default-badge">Default</span>' : ''}
-            ${!template.is_active ? '<span class="pdf-template-status-badge is-inactive">Inactive</span>' : '<span class="pdf-template-status-badge">Active</span>'}
+            ${template.is_active ? '<span class="pdf-template-active-badge">Active</span>' : '<span class="pdf-template-inactive-badge">Inactive</span>'}
           </div>
-          <div class="pdf-template-gallery-actions">
-            <button type="button" class="btn-primary" data-template-action="edit" data-template-id="${template.id}">Edit</button>
-            <div class="pdf-template-action-menu">
-              <button type="button" class="btn pdf-template-settings-toggle" data-template-menu-toggle="${template.id}" aria-label="Template settings" aria-expanded="false">⚙ <span>Settings</span> ▾</button>
-              <div class="pdf-template-settings-menu" data-template-menu="${template.id}" hidden>
-                <button type="button" data-template-action="preview" data-template-id="${template.id}">Preview</button>
-                <button type="button" data-template-action="use-for" data-template-id="${template.id}">Use This Template For…</button>
-                <button type="button" data-template-action="duplicate" data-template-id="${template.id}">Clone</button>
-                ${!template.is_default && template.is_active ? `<button type="button" data-template-action="default" data-template-id="${template.id}">Set as default</button>` : ''}
-                <button type="button" data-template-action="active" data-template-id="${template.id}">${template.is_active ? 'Deactivate' : 'Activate'}</button>
-                <button type="button" data-template-action="rename" data-template-id="${template.id}">Rename</button>
-                ${!template.is_system ? `<button type="button" class="is-danger" data-template-action="delete" data-template-id="${template.id}">Delete</button>` : ''}
+        </div>
+        <div class="pdf-template-card-actions">
+          <button type="button" class="btn" data-template-action="edit" data-template-id="${template.id}">Edit</button>
+          <div class="pdf-template-card-menu-wrap">
+            <button type="button" class="btn pdf-template-settings-button" data-template-menu-toggle="${template.id}" aria-label="Template settings" aria-expanded="false">⚙ <span aria-hidden="true">⌄</span></button>
+            <div class="pdf-template-card-menu" data-template-menu="${template.id}" hidden>
+              <button type="button" data-template-action="preview" data-template-id="${template.id}">Preview</button>
+              <button type="button" data-use-template-toggle="${template.id}" aria-expanded="false">Use This Template For <span aria-hidden="true">›</span></button>
+              <div class="pdf-template-use-menu" data-use-template-menu="${template.id}" hidden>
+                ${PDF_TEMPLATE_MODULES.filter(item => item.key !== template.module_type).map(item => `<button type="button" data-template-action="use" data-template-id="${template.id}" data-target-module="${item.key}">${esc(item.label)}</button>`).join('')}
               </div>
+              <button type="button" data-template-action="duplicate" data-template-id="${template.id}">Clone</button>
+              ${!template.is_default && template.is_active ? `<button type="button" data-template-action="default" data-template-id="${template.id}">Set as Default</button>` : ''}
+              ${!template.is_system ? `<button type="button" data-template-action="status" data-template-id="${template.id}">${template.is_active ? 'Deactivate' : 'Activate'}</button>` : ''}
+              ${!template.is_system ? `<button type="button" class="danger" data-template-action="delete" data-template-id="${template.id}">Delete</button>` : ''}
             </div>
           </div>
         </div>
@@ -958,377 +968,450 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
     });
   }
 
-  async function loadSavedTemplateThumbnail(template, holder, canvas) {
-    const cacheKey = `${template.id}:${template.version || template.updated_at || ''}`;
-    const cached = savedTemplateThumbnailCache.get(cacheKey);
-    if (cached) {
-      const image = new Image();
-      image.onload = () => {
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
-        canvas.getContext('2d').drawImage(image, 0, 0);
-        holder.querySelector('span').textContent = 'PDF preview';
-      };
-      image.src = cached;
-      return;
+  async function getModuleDocuments(module) {
+    if (!moduleDocumentsCache.has(module)) {
+      moduleDocumentsCache.set(module, loadDocuments(module));
     }
-    let task;
-    let pdf;
     try {
-      const response = await fetch(`/api/pdf-templates/${template.id}/sample-preview/`, {
-        credentials: 'same-origin'
-      });
-      if (!response.ok || !(response.headers.get('content-type') || '').toLowerCase().includes('application/pdf')) {
-        throw new Error('Template preview unavailable.');
-      }
-      const bytes = await response.arrayBuffer();
-      if (new TextDecoder().decode(bytes.slice(0, 5)) !== '%PDF-') throw new Error('Invalid template preview.');
-      const pdfjs = await loadPdfJs();
-      task = pdfjs.getDocument({
-        data: new Uint8Array(bytes),
-        cMapUrl: '/static/books/vendor/pdfjs/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: '/static/books/vendor/pdfjs/standard_fonts/',
-        wasmUrl: '/static/books/vendor/pdfjs/wasm/',
-        isEvalSupported: false
-      });
-      pdf = await task.promise;
-      const page = await pdf.getPage(1);
-      const base = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: Math.min(290 / base.width, 245 / base.height) });
-      const ratio = window.devicePixelRatio || 1;
-      canvas.width = Math.ceil(viewport.width * ratio);
-      canvas.height = Math.ceil(viewport.height * ratio);
-      canvas.style.width = `${Math.ceil(viewport.width)}px`;
-      canvas.style.height = `${Math.ceil(viewport.height)}px`;
-      const context = canvas.getContext('2d', { alpha: false });
-      context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      await page.render({ canvasContext: context, viewport }).promise;
-      savedTemplateThumbnailCache.set(cacheKey, canvas.toDataURL('image/png'));
-      holder.querySelector('span').textContent = 'PDF preview';
+      const documents = await moduleDocumentsCache.get(module);
+      return documents;
     } catch (error) {
-      holder.classList.add('is-error');
-      holder.querySelector('span').textContent = error.message || 'Preview unavailable.';
-    } finally {
-      await safeDisposePdfDocument(pdf, task);
+      moduleDocumentsCache.delete(module);
+      throw error;
     }
   }
 
-  function renderSavedTemplateGallery() {
-    const grid = container.querySelector('#pdfTemplateGallery');
-    if (!grid) return;
-    const filtered = templates.filter(template =>
-      template.module_type === selectedModule
-      && (templateStatusFilter === 'all'
-        || (templateStatusFilter === 'active' ? template.is_active !== false : template.is_active === false))
-      && (!templateSearch || `${template.name} ${template.description || ''}`.toLowerCase().includes(templateSearch))
-    );
-    if (!filtered.length) {
-      grid.innerHTML = `<div class="pdf-template-empty-state"><strong>No templates found</strong><span>${templateSearch || templateStatusFilter !== 'all' ? 'Try another search or status filter.' : 'Create a template from a PDF layout to get started.'}</span></div>`;
-      return;
+  async function renderTemplateThumbnails(module) {
+    const requestId = ++templateThumbnailSequence;
+    const cards = Array.from(container.querySelectorAll('[data-template-preview]'));
+    if (!cards.length) return;
+    try {
+      const documents = await getModuleDocuments(module);
+      if (requestId !== templateThumbnailSequence) return;
+      const documentRecord = documents.find(item => item.id || item.pk);
+      if (!documentRecord) {
+        cards.forEach(canvas => {
+          canvas.nextElementSibling.textContent = 'Preview unavailable until a saved transaction exists.';
+        });
+        return;
+      }
+      const documentId = documentRecord.id || documentRecord.pk;
+      const pdfjs = await loadPdfJs();
+      await Promise.all(cards.map(async canvas => {
+        const status = canvas.nextElementSibling;
+        const templateId = canvas.dataset.templatePreview;
+        let task = null;
+        let pdf = null;
+        try {
+          const response = await fetch(pdfTemplateRenderUrl(module, documentId, templateId), {
+            credentials: 'same-origin',
+            headers: { Accept: 'application/pdf' }
+          });
+          if (!response.ok || !(response.headers.get('content-type') || '').toLowerCase().includes('application/pdf')) {
+            throw new Error(`Preview request failed (${response.status}).`);
+          }
+          const bytes = await response.arrayBuffer();
+          if (new TextDecoder().decode(bytes.slice(0, 5)) !== '%PDF-') {
+            throw new Error('The preview response is not a valid PDF.');
+          }
+          if (requestId !== templateThumbnailSequence) return;
+          task = pdfjs.getDocument({
+            data: new Uint8Array(bytes),
+            cMapUrl: '/static/books/vendor/pdfjs/cmaps/',
+            cMapPacked: true,
+            standardFontDataUrl: '/static/books/vendor/pdfjs/standard_fonts/',
+            wasmUrl: '/static/books/vendor/pdfjs/wasm/',
+            isEvalSupported: false
+          });
+          pdf = await task.promise;
+          const page = await pdf.getPage(1);
+          const base = page.getViewport({ scale: 1 });
+          const scale = Math.min(1.15, Math.max(.25, (canvas.clientWidth - 12) / base.width));
+          const viewport = page.getViewport({ scale });
+          const pixelRatio = window.devicePixelRatio || 1;
+          canvas.width = Math.ceil(viewport.width * pixelRatio);
+          canvas.height = Math.ceil(viewport.height * pixelRatio);
+          canvas.style.width = `${Math.ceil(viewport.width)}px`;
+          canvas.style.height = `${Math.ceil(viewport.height)}px`;
+          const context = canvas.getContext('2d', { alpha: false });
+          context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+          await page.render({ canvasContext: context, viewport }).promise;
+          status.classList.add('is-hidden');
+        } catch (error) {
+          if (requestId === templateThumbnailSequence) {
+            status.textContent = `Preview unavailable: ${error.message || 'PDF could not be rendered.'}`;
+            status.classList.add('is-error');
+          }
+        } finally {
+          if (pdf || task) await safeDisposePdfDocument(pdf, task);
+        }
+      }));
+    } catch (error) {
+      if (requestId === templateThumbnailSequence) {
+        cards.forEach(canvas => {
+          canvas.nextElementSibling.textContent = `Preview unavailable: ${error.message || 'Transactions could not be loaded.'}`;
+          canvas.nextElementSibling.classList.add('is-error');
+        });
+      }
     }
-    grid.innerHTML = filtered.map(templateCard).join('');
-    grid.querySelectorAll('[data-template-menu-toggle]').forEach(button => {
+  }
+
+  function openExportFilenameDialog(module) {
+    const moduleLabel = PDF_TEMPLATE_MODULES.find(item => item.key === module)?.label || module;
+    const isVendorModule = ['purchase-orders', 'bills', 'payments-made', 'vendor-credits'].includes(module);
+    const placeholders = [
+      ['{document}', 'Document Type'],
+      ['{number}', 'Document Number'],
+      ['{date}', 'Document Date'],
+      ['{due_date}', 'Due Date'],
+      [isVendorModule ? '{vendor}' : '{customer}', isVendorModule ? 'Vendor Name' : 'Customer Name'],
+      ['{organization}', 'Organization Name'],
+      ['{salesperson}', 'Salesperson']
+    ];
+    if (module === 'customer-statements') {
+      placeholders.push(['{start_date}', 'Statement Start Date'], ['{end_date}', 'Statement End Date']);
+    }
+    const overlay = document.createElement('div');
+    overlay.className = 'pdf-template-preview-overlay pdf-template-file-name-overlay';
+    overlay.innerHTML = `
+      <section class="pdf-template-file-name-dialog" role="dialog" aria-modal="true" aria-labelledby="pdfTemplateFileNameTitle">
+        <header><h2 id="pdfTemplateFileNameTitle">Configure Export File Name</h2><button type="button" data-file-name-close aria-label="Close">×</button></header>
+        <form>
+          <label for="pdfTemplateFileName">File Name*</label>
+          <input class="form-control" id="pdfTemplateFileName" name="pattern" maxlength="240" required>
+          <div class="pdf-template-file-name-row">
+            <label>Pre-defined Formats
+              <select class="form-control" id="pdfTemplateFileNamePreset">
+                <option value="">Select a predefined format</option>
+                <option value="{document}-{number}">{document}-{number}</option>
+                <option value="{document}-{number}-{customer}">{document}-{number}-{customer}</option>
+                <option value="{number}">{number}</option>
+                <option value="{document}-{number}-{date}">{document}-{number}-{date}</option>
+              </select>
+            </label>
+            <details class="pdf-template-placeholder-menu">
+              <summary>Insert Placeholders</summary>
+              <div>${placeholders.map(([value, label]) => `<button type="button" data-file-placeholder="${value}">${esc(label)}</button>`).join('')}</div>
+            </details>
+          </div>
+          <p class="pdf-template-file-name-help">The configured name is used when downloading a ${esc(moduleLabel)} PDF. The extension is added automatically.</p>
+          <p class="pdf-template-file-name-error" role="status" hidden></p>
+          <footer><button type="button" class="btn" data-file-name-close>Cancel</button><button type="submit" class="btn-primary">Save</button></footer>
+        </form>
+      </section>
+    `;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector('#pdfTemplateFileName');
+    const errorBox = overlay.querySelector('.pdf-template-file-name-error');
+    const close = () => overlay.remove();
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay || event.target.closest('[data-file-name-close]')) close();
+    });
+    overlay.querySelector('#pdfTemplateFileNamePreset').addEventListener('change', event => {
+      if (event.target.value) input.value = event.target.value;
+    });
+    overlay.querySelectorAll('[data-file-placeholder]').forEach(button => {
+      button.addEventListener('click', () => {
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? input.value.length;
+        input.value = `${input.value.slice(0, start)}${button.dataset.filePlaceholder}${input.value.slice(end)}`;
+        input.focus();
+        input.setSelectionRange(start + button.dataset.filePlaceholder.length, start + button.dataset.filePlaceholder.length);
+      });
+    });
+    overlay.querySelector('form').addEventListener('submit', async event => {
+      event.preventDefault();
+      errorBox.hidden = true;
+      const saveButton = overlay.querySelector('button[type="submit"]');
+      saveButton.disabled = true;
+      try {
+        await api('/pdf-templates/export-filename/', {
+          method: 'PUT',
+          body: { module_type: module, pattern: input.value.trim() }
+        });
+        close();
+        toast('Export file name saved.', 'success');
+      } catch (error) {
+        errorBox.textContent = error.message || 'Unable to save the export file name.';
+        errorBox.hidden = false;
+      } finally {
+        if (saveButton.isConnected) saveButton.disabled = false;
+      }
+    });
+    api(`/pdf-templates/export-filename/?module=${encodeURIComponent(module)}`)
+      .then(result => { if (input.isConnected) input.value = result.pattern || '{document}-{number}'; })
+      .catch(error => {
+        errorBox.textContent = error.message || 'Unable to load the current file name format.';
+        errorBox.hidden = false;
+      });
+  }
+
+  async function openTemplateChooser() {
+    try {
+      const availableThemes = await loadThemes(selectedModule);
+      const categories = [
+        ['all', 'All'],
+        ['professional', 'Professional'],
+        ['modern', 'Modern'],
+        ['accounting', 'Accounting'],
+        ['premium', 'Premium'],
+        ['simple', 'Simple']
+      ];
+      const overlay = document.createElement('div');
+      overlay.className = 'pdf-template-chooser-overlay';
+      overlay.innerHTML = `
+        <section class="pdf-template-chooser" role="dialog" aria-modal="true" aria-labelledby="pdfTemplateChooserTitle">
+          <header><h2 id="pdfTemplateChooserTitle">Choose a Template</h2><button type="button" data-chooser-close aria-label="Close">×</button></header>
+          <nav class="pdf-template-chooser-tabs" aria-label="Template categories"></nav>
+          <div class="pdf-template-chooser-content"></div>
+        </section>
+      `;
+      document.body.appendChild(overlay);
+      const content = overlay.querySelector('.pdf-template-chooser-content');
+      const tabs = overlay.querySelector('.pdf-template-chooser-tabs');
+      let selectedCategory = 'all';
+      const visibleThemes = category => category === 'all'
+        ? availableThemes
+        : availableThemes.filter(theme => theme.category === category);
+      const renderThemes = () => {
+        tabs.innerHTML = categories.map(([key, label]) => {
+          const count = visibleThemes(key).length;
+          return count ? `<button type="button" class="${key === selectedCategory ? 'is-active' : ''}" data-chooser-category="${key}">${label} (${count})</button>` : '';
+        }).join('');
+        const group = visibleThemes(selectedCategory);
+        content.innerHTML = group.length ? group.map(theme => `
+          <button type="button" class="pdf-template-chooser-card" data-choose-theme="${theme.id}">
+            <span class="pdf-template-chooser-preview"><iframe loading="lazy" tabindex="-1" src="/api/pdf-template-themes/${theme.id}/preview/?module=${encodeURIComponent(selectedModule)}#toolbar=0&navpanes=0" title="${esc(theme.name)} preview"></iframe></span>
+            <span>${esc(theme.name)}</span>
+          </button>
+        `).join('') : '<p class="pdf-template-chooser-empty">No templates are available in this category.</p>';
+      };
+      renderThemes();
+      const close = () => overlay.remove();
+      overlay.addEventListener('click', async event => {
+        if (event.target === overlay || event.target.closest('[data-chooser-close]')) {
+          close();
+          return;
+        }
+        const categoryButton = event.target.closest('[data-chooser-category]');
+        if (categoryButton) {
+          selectedCategory = categoryButton.dataset.chooserCategory;
+          renderThemes();
+          return;
+        }
+        const chooseButton = event.target.closest('[data-choose-theme]');
+        if (!chooseButton) return;
+        const theme = availableThemes.find(item => String(item.id) === chooseButton.dataset.chooseTheme);
+        if (!theme) return;
+        close();
+        editor = {
+          id: null,
+          name: theme.name,
+          description: theme.description || '',
+          module_type: selectedModule,
+          theme_id: theme.id,
+          is_default: false,
+          is_active: true,
+          configuration: pdfTemplateConfig({
+            ...PDF_TEMPLATE_DEFAULT_CONFIG,
+            ...theme.configuration,
+            layout_mode: 'flow'
+          })
+        };
+        await renderEditor();
+      });
+    } catch (error) {
+      toast(error.message || 'Unable to load available templates.', 'error');
+    }
+  }
+
+  function renderList() {
+    const moduleLabel = PDF_TEMPLATE_MODULES.find(item => item.key === selectedModule)?.label || selectedModule;
+    const moduleTemplates = templates.filter(template => {
+      if (template.module_type !== selectedModule) return false;
+      if (templateStatus === 'active' && !template.is_active) return false;
+      if (templateStatus === 'inactive' && template.is_active) return false;
+      return !templateSearch || template.name.toLowerCase().includes(templateSearch);
+    });
+    container.innerHTML = `
+      <div class="pdf-templates-page">
+        <aside class="pdf-template-category-nav" aria-label="Template categories">
+          <h2>Templates</h2>
+          <nav>${PDF_TEMPLATE_MODULES.map(item => `<button type="button" class="${item.key === selectedModule ? 'is-active' : ''}" data-template-module="${item.key}">${esc(item.label)}</button>`).join('')}</nav>
+        </aside>
+        <section class="pdf-template-workspace">
+          <header class="pdf-template-list-header">
+            <h1>${esc(moduleLabel)} Templates</h1>
+            <div class="pdf-template-list-actions">
+              <button type="button" class="pdf-template-export-name" id="pdfTemplateConfigureFileName"><i class="fa-solid fa-gear" aria-hidden="true"></i> Configure Export File Name</button>
+              <button type="button" class="btn-primary" id="pdfTemplateCreate">＋ New</button>
+              <button type="button" class="btn" id="pdfTemplateCustomizeLayout">Customize Layout</button>
+            </div>
+          </header>
+          <div class="pdf-template-list-filters">
+            <label class="pdf-template-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="pdfTemplateSearch" type="search" value="${esc(templateSearch)}" placeholder="Enter the Template Name" aria-label="Search templates"></label>
+            <label class="pdf-template-status-filter">Status:
+              <select id="pdfTemplateStatus" aria-label="Filter template status">
+                <option value="all" ${templateStatus === 'all' ? 'selected' : ''}>All</option>
+                <option value="active" ${templateStatus === 'active' ? 'selected' : ''}>Active</option>
+                <option value="inactive" ${templateStatus === 'inactive' ? 'selected' : ''}>Inactive</option>
+              </select>
+            </label>
+          </div>
+          <div class="pdf-template-list">
+            ${moduleTemplates.map(templateCard).join('')}
+            <div class="pdf-template-list-empty" data-template-empty ${moduleTemplates.length ? 'hidden' : ''}>No templates match this search and status.</div>
+          </div>
+        </section>
+      </div>
+    `;
+    container.querySelectorAll('[data-template-module]').forEach(button => {
+      button.addEventListener('click', () => {
+        selectedModule = button.dataset.templateModule;
+        moduleDocumentsCache.delete(selectedModule);
+        renderList();
+      });
+    });
+    const searchInput = container.querySelector('#pdfTemplateSearch');
+    searchInput.addEventListener('input', () => {
+      templateSearch = searchInput.value.trim().toLowerCase();
+      let visibleCount = 0;
+      container.querySelectorAll('[data-template-card]').forEach(card => {
+        const visible = card.dataset.templateName.includes(templateSearch);
+        card.hidden = !visible;
+        if (visible) visibleCount++;
+      });
+      container.querySelector('[data-template-empty]').hidden = visibleCount > 0;
+    });
+    container.querySelector('#pdfTemplateStatus').addEventListener('change', event => {
+      templateStatus = event.target.value;
+      renderList();
+    });
+    container.querySelector('#pdfTemplateConfigureFileName').addEventListener('click', () => openExportFilenameDialog(selectedModule));
+    container.querySelector('#pdfTemplateCreate').addEventListener('click', openTemplateChooser);
+    container.querySelector('#pdfTemplateCustomizeLayout').addEventListener('click', async () => {
+      const template = templates.find(item => item.module_type === selectedModule && item.is_default && item.is_active)
+        || templates.find(item => item.module_type === selectedModule && item.is_active);
+      if (!template) {
+        toast('No active template is available for this module.', 'error');
+        return;
+      }
+      try {
+        const detail = await api(`/pdf-templates/${template.id}/`);
+        editor = {
+          ...detail.template,
+          configuration: pdfTemplateConfig(detail.template.configuration)
+        };
+        await renderEditor();
+      } catch (error) {
+        toast(error.message || 'Unable to load the selected PDF template.', 'error');
+      }
+    });
+    container.querySelectorAll('[data-template-menu-toggle]').forEach(button => {
       button.addEventListener('click', event => {
         event.stopPropagation();
-        const menu = grid.querySelector(`[data-template-menu="${button.dataset.templateMenuToggle}"]`);
+        const menu = container.querySelector(`[data-template-menu="${button.dataset.templateMenuToggle}"]`);
         const open = menu.hidden;
-        grid.querySelectorAll('[data-template-menu]').forEach(item => { item.hidden = true; });
-        grid.querySelectorAll('[data-template-menu-toggle]').forEach(item => item.setAttribute('aria-expanded', 'false'));
+        container.querySelectorAll('[data-template-menu]').forEach(item => { item.hidden = true; });
+        container.querySelectorAll('[data-template-menu-toggle]').forEach(item => item.setAttribute('aria-expanded', 'false'));
         menu.hidden = !open;
         button.setAttribute('aria-expanded', String(open));
       });
     });
-    if (typeof IntersectionObserver !== 'function') {
-      grid.querySelectorAll('[data-template-thumbnail]').forEach(holder => {
-        const template = filtered.find(item => String(item.id) === holder.dataset.templateThumbnail);
-        if (template) loadSavedTemplateThumbnail(template, holder, holder.querySelector('canvas'));
-      });
-      return;
-    }
-    const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (!entry.isIntersecting) return;
-        observer.unobserve(entry.target);
-        const template = filtered.find(item => String(item.id) === entry.target.dataset.templateThumbnail);
-        if (template) loadSavedTemplateThumbnail(template, entry.target, entry.target.querySelector('canvas'));
-      });
-    }, { rootMargin: '180px' });
-    grid.querySelectorAll('[data-template-thumbnail]').forEach(holder => observer.observe(holder));
-  }
-
-  function renderList() {
-    if (showThemeGallery) {
-      container.innerHTML = `
-        <div class="pdf-template-chooser-header">
-          <div><button type="button" class="btn" id="pdfThemeBack">← Templates</button><h1>Choose a Template</h1><p>Choose an original PDF layout, preview it, then create a module-specific template.</p></div>
-          <button type="button" class="btn" id="pdfThemeCreate">Create Custom Style</button>
-        </div>
-        <section class="pdf-theme-gallery pdf-template-chooser">
-          <div class="pdf-theme-filters">
-            <label>Search<input class="form-control" id="pdfThemeSearch" type="search" placeholder="Search template styles"></label>
-            <label>Category<select class="form-control" id="pdfThemeCategory"><option value="">All categories</option>${PDF_TEMPLATE_CATEGORIES.map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select></label>
-            <label>Document type<select class="form-control" id="pdfThemeModule">${PDF_TEMPLATE_MODULES.map(item => `<option value="${item.key}" ${item.key === selectedModule ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}</select></label>
-            <label>Sort<select class="form-control" id="pdfThemeSort"><option value="recommended">Recommended</option><option value="recent">Recently viewed</option><option value="name">Name</option></select></label>
-            <label class="pdf-theme-recommended-filter"><input type="checkbox" id="pdfThemeRecommendedOnly"> Recommended only</label>
-          </div>
-          <div class="pdf-theme-gallery-grid" id="pdfThemeGalleryGrid"></div>
-        </section>`;
-      container.querySelector('#pdfThemeBack').addEventListener('click', () => {
-        showThemeGallery = false;
-        renderList();
-      });
-      container.querySelector('#pdfThemeCreate').addEventListener('click', createCustomTheme);
-      ['#pdfThemeSearch', '#pdfThemeCategory', '#pdfThemeModule', '#pdfThemeSort', '#pdfThemeRecommendedOnly'].forEach(selector => {
-        container.querySelector(selector).addEventListener('input', renderThemeGallery);
-        container.querySelector(selector).addEventListener('change', () => {
-          if (selector === '#pdfThemeModule') selectedModule = container.querySelector(selector).value;
-          renderThemeGallery();
-        });
-      });
-      renderThemeGallery();
-      return;
-    }
-
-    const moduleLabel = PDF_TEMPLATE_MODULES.find(item => item.key === selectedModule)?.label || 'Templates';
-    container.innerHTML = `
-      <div class="pdf-template-workspace">
-        <aside class="pdf-template-module-sidebar" aria-label="Template categories">
-          <h2>Templates</h2>
-          <nav>${PDF_TEMPLATE_MODULES.map(item => `<button type="button" class="${item.key === selectedModule ? 'is-selected' : ''}" data-template-module="${item.key}">${esc(item.label)}</button>`).join('')}</nav>
-        </aside>
-        <section class="pdf-template-module-content">
-          <header class="pdf-template-module-header">
-            <h1>${esc(moduleLabel)} Templates</h1>
-            <div class="pdf-template-header-actions">
-              <button type="button" class="btn pdf-template-export-name" id="pdfTemplateExportName"><i class="fa-solid fa-gear"></i> Configure Export File Name</button>
-              <button type="button" class="btn-primary" id="pdfTemplateCreate">＋ New</button>
-              <button type="button" class="btn" id="pdfTemplateCustomize">Customize Layout</button>
-            </div>
-          </header>
-          <div class="pdf-template-filter-row">
-            <label class="pdf-template-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="pdfTemplateSearch" type="search" placeholder="Enter the Template Name" value="${esc(templateSearch)}" aria-label="Search templates by name"></label>
-            <label class="pdf-template-status-filter">Status:
-              <select id="pdfTemplateStatus"><option value="all" ${templateStatusFilter === 'all' ? 'selected' : ''}>All</option><option value="active" ${templateStatusFilter === 'active' ? 'selected' : ''}>Active</option><option value="inactive" ${templateStatusFilter === 'inactive' ? 'selected' : ''}>Inactive</option></select>
-            </label>
-          </div>
-          <div class="pdf-template-gallery" id="pdfTemplateGallery"></div>
-        </section>
-      </div>`;
-    container.querySelectorAll('[data-template-module]').forEach(button => {
-      button.addEventListener('click', () => {
-        selectedModule = button.dataset.templateModule;
-        localStorage.setItem('pdf-template-selected-module', selectedModule);
-        templateStatusFilter = 'all';
-        renderList();
+    container.querySelectorAll('[data-use-template-toggle]').forEach(button => {
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        const menu = container.querySelector(`[data-use-template-menu="${button.dataset.useTemplateToggle}"]`);
+        menu.hidden = !menu.hidden;
+        button.setAttribute('aria-expanded', String(!menu.hidden));
       });
     });
-    container.querySelector('#pdfTemplateSearch').addEventListener('input', event => {
-      templateSearch = event.target.value.trim().toLowerCase();
-      renderSavedTemplateGallery();
-    });
-    container.querySelector('#pdfTemplateStatus').addEventListener('change', event => {
-      templateStatusFilter = event.target.value;
-      renderSavedTemplateGallery();
-    });
-    container.querySelector('#pdfTemplateCreate').addEventListener('click', () => {
-      showThemeGallery = true;
-      renderList();
-    });
-    container.querySelector('#pdfTemplateExportName').addEventListener('click', openExportFilenameDialog);
-    container.querySelector('#pdfTemplateCustomize').addEventListener('click', async () => {
-      const target = templates.find(item => item.module_type === selectedModule && item.is_default && item.is_active)
-        || templates.find(item => item.module_type === selectedModule && item.is_active);
-      if (!target) {
-        toast('Create or activate a template for this document type first.', 'error');
-        return;
-      }
-      try {
-        const detailed = await fetchTemplateDetail(target.id);
-        editor = { ...detailed, configuration: pdfTemplateConfig(detailed.configuration) };
-        await renderEditor();
-      } catch (error) {
-        toast(error.message || 'Unable to load the selected PDF template.', 'error');
-      }
-    });
-    container.querySelector('#pdfTemplateGallery').addEventListener('click', handleTemplateAction);
-    renderSavedTemplateGallery();
-  }
-
-  async function handleTemplateAction(event) {
-    const button = event.target.closest('[data-template-action]');
-    if (!button) return;
-    const template = templates.find(item => String(item.id) === button.dataset.templateId);
-    if (!template) return;
-    const action = button.dataset.templateAction;
-    if (action === 'preview') {
-      openPdfCanvasViewer({
-        title: `${template.name} · Preview`,
-        subtitle: `${PDF_TEMPLATE_MODULES.find(item => item.key === template.module_type)?.label || template.module_type} · Sample transaction`,
-        getUrl: () => `/api/pdf-templates/${template.id}/sample-preview/`
+    container.querySelectorAll('[data-template-action]').forEach(button => {
+      button.addEventListener('click', async () => {
+        const template = templates.find(item => String(item.id) === button.dataset.templateId);
+        if (!template) return;
+        const action = button.dataset.templateAction;
+        if (action === 'edit') {
+          try {
+            const detail = await api(`/pdf-templates/${template.id}/`);
+            editor = {
+              ...detail.template,
+              configuration: pdfTemplateConfig(detail.template.configuration)
+            };
+            await renderEditor();
+          } catch (error) {
+            toast(error.message || 'Unable to load the selected PDF template.', 'error');
+          }
+          return;
+        }
+        if (action === 'preview') {
+          try {
+            const documents = await getModuleDocuments(template.module_type);
+            const savedDocument = documents.find(item => item.id || item.pk);
+            if (!savedDocument) {
+              toast('A saved transaction is required to preview this template.', 'error');
+              return;
+            }
+            window.openPdfTemplatePreview(template.module_type, savedDocument.id || savedDocument.pk, template.id);
+          } catch (error) {
+            toast(error.message || 'Unable to load a transaction for preview.', 'error');
+          }
+          return;
+        }
+        if (action === 'default') {
+          try {
+            await api(`/pdf-templates/${template.id}/default/`, { method: 'POST', body: {} });
+            toast('Default template updated.', 'success');
+            await reload();
+          } catch (error) { toast(error.message || 'Failed to set the default template.', 'error'); }
+          return;
+        }
+        if (action === 'status') {
+          try {
+            await api(`/pdf-templates/${template.id}/`, {
+              method: 'PATCH',
+              body: { is_active: !template.is_active }
+            });
+            toast(template.is_active ? 'Template deactivated.' : 'Template activated.', 'success');
+            await reload();
+          } catch (error) { toast(error.message || 'Unable to update template status.', 'error'); }
+          return;
+        }
+        if (action === 'delete') {
+          if (!window.confirm(`Delete "${template.name}"?`)) return;
+          try {
+            await api(`/pdf-templates/${template.id}/`, { method: 'DELETE' });
+            toast('Template deleted.', 'success');
+            await reload();
+          } catch (error) { toast(error.message || 'Failed to delete the template.', 'error'); }
+          return;
+        }
+        if (action === 'duplicate' || action === 'use') {
+          const targetModule = button.dataset.targetModule || template.module_type;
+          let name = `Copy of ${template.name}`;
+          let suffix = 2;
+          while (templates.some(item => item.module_type === targetModule && item.name === name)) {
+            name = `Copy of ${template.name} (${suffix++})`;
+          }
+          try {
+            const response = await api(`/pdf-templates/${template.id}/duplicate/`, {
+              method: 'POST',
+              body: { name, module_type: targetModule }
+            });
+            if (action === 'use') selectedModule = targetModule;
+            await loadTemplates();
+            if (action === 'duplicate') {
+              editor = { ...response.template, configuration: pdfTemplateConfig(response.template.configuration) };
+              await renderEditor();
+            } else {
+              toast(`Template copied to ${PDF_TEMPLATE_MODULES.find(item => item.key === targetModule)?.label || targetModule}.`, 'success');
+              renderList();
+            }
+          } catch (error) { toast(error.message || 'Unable to copy the template.', 'error'); }
+        }
       });
-    } else if (action === 'edit') {
-      try {
-        const detailed = await fetchTemplateDetail(template.id);
-        editor = { ...detailed, configuration: pdfTemplateConfig(detailed.configuration) };
-        await renderEditor();
-      } catch (error) {
-        toast(error.message || 'Unable to load the selected PDF template.', 'error');
-      }
-    } else if (action === 'default') {
-      try {
-        await api(`/pdf-templates/${template.id}/default/`, { method: 'POST', body: {} });
-        toast('Default template updated.', 'success');
-        await reload();
-      } catch (error) { toast(error.message || 'Failed to set the default template.', 'error'); }
-    } else if (action === 'active') {
-      try {
-        await api(`/pdf-templates/${template.id}/`, {
-          method: 'PATCH',
-          body: { is_active: !template.is_active }
-        });
-        toast(template.is_active ? 'Template deactivated.' : 'Template activated.', 'success');
-        await reload();
-      } catch (error) { toast(error.message || 'Failed to update template status.', 'error'); }
-    } else if (action === 'rename') {
-      const name = window.prompt('Template name', template.name);
-      if (!name || name.trim() === template.name) return;
-      try {
-        await api(`/pdf-templates/${template.id}/`, { method: 'PATCH', body: { name: name.trim() } });
-        toast('Template renamed.', 'success');
-        await reload();
-      } catch (error) { toast(error.message || 'Failed to rename the template.', 'error'); }
-    } else if (action === 'duplicate') {
-      const name = window.prompt('Name for the template copy', `Copy of ${template.name}`);
-      if (!name) return;
-      try {
-        const response = await api(`/pdf-templates/${template.id}/duplicate/`, { method: 'POST', body: { name: name.trim() } });
-        toast('Template cloned.', 'success');
-        await loadTemplates();
-        editor = { ...response.template, configuration: pdfTemplateConfig(response.template.configuration) };
-        await renderEditor();
-      } catch (error) { toast(error.message || 'Failed to clone the template.', 'error'); }
-    } else if (action === 'use-for') {
-      openUseTemplateForDialog(template);
-    } else if (action === 'delete') {
-      if (!window.confirm(`Delete "${template.name}"?`)) return;
-      try {
-        await api(`/pdf-templates/${template.id}/`, { method: 'DELETE' });
-        toast('Template deleted.', 'success');
-        await reload();
-      } catch (error) { toast(error.message || 'Failed to delete the template.', 'error'); }
-    }
-  }
-
-  function openExportFilenameDialog() {
-    const moduleLabel = PDF_TEMPLATE_MODULES.find(item => item.key === selectedModule)?.label || selectedModule;
-    const overlay = document.createElement('div');
-    overlay.className = 'pdf-template-preview-overlay pdf-export-filename-overlay';
-    const placeholders = [
-      ['{document}', 'Document Type'], ['{number}', 'Transaction Number'],
-      ['{date}', 'Transaction Date'], ['{due date}', 'Due Date'],
-      ['{customer}', 'Customer Name'], ['{vendor}', 'Vendor Name'],
-      ['{organization}', 'Organization Name'], ['{start date}', 'Start Date'],
-      ['{end date}', 'End Date']
-    ];
-    overlay.innerHTML = `
-      <form class="pdf-export-filename-dialog">
-        <header><h2>Configure Export File Name</h2><button type="button" class="btn" data-close aria-label="Close">×</button></header>
-        <label>File Name<input class="form-control" name="pattern" maxlength="240" required value="{document}-{number}"></label>
-        <label>Insert Placeholders<select name="placeholder"><option value="">Choose a placeholder</option>${placeholders.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join('')}</select></label>
-        <div class="pdf-export-presets"><span>Pre-defined Formats</span><button type="button" data-pattern="{document}-{number}">Document - Number</button><button type="button" data-pattern="{number}-{customer}">Number - Customer</button><button type="button" data-pattern="{organization}-{document}-{number}">Organization - Document - Number</button></div>
-        <p class="pdf-export-filename-preview">Preview: <strong data-preview>—</strong>.pdf</p>
-        <footer><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn-primary">Save</button></footer>
-      </form>`;
-    document.body.appendChild(overlay);
-    const form = overlay.querySelector('form');
-    const input = form.elements.pattern;
-    const preview = overlay.querySelector('[data-preview]');
-    const close = () => overlay.remove();
-    const updatePreview = () => {
-      const sample = input.value
-        .replace(/\{\{?document\}?\}/gi, moduleLabel)
-        .replace(/\{\{?number\}?\}/gi, 'INV-0001')
-        .replace(/\{\{?date\}?\}/gi, '2026-12-05')
-        .replace(/\{\{?due date\}?\}/gi, '2027-01-04')
-        .replace(/\{\{?customer\}?\}/gi, 'Sample Customer')
-        .replace(/\{\{?vendor\}?\}/gi, 'Sample Vendor')
-        .replace(/\{\{?organization\}?\}/gi, 'Convosis')
-        .replace(/\{\{?start date\}?\}/gi, '2026-12-01')
-        .replace(/\{\{?end date\}?\}/gi, '2026-12-31')
-        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
-        .replace(/\s+/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-$/g, '');
-      preview.textContent = sample || 'document';
-    };
-    api(`/pdf-templates/export-filename/?module=${encodeURIComponent(selectedModule)}`)
-      .then(result => { input.value = result.pattern || '{document}-{number}'; updatePreview(); })
-      .catch(error => toast(error.message || 'Unable to load export filename settings.', 'error'));
-    input.addEventListener('input', updatePreview);
-    form.elements.placeholder.addEventListener('change', event => {
-      if (!event.target.value) return;
-      const start = input.selectionStart;
-      input.setRangeText(event.target.value, start, input.selectionEnd, 'end');
-      event.target.value = '';
-      updatePreview();
-      input.focus();
     });
-    overlay.querySelectorAll('[data-pattern]').forEach(button => button.addEventListener('click', () => {
-      input.value = button.dataset.pattern;
-      updatePreview();
-    }));
-    overlay.addEventListener('click', event => {
-      if (event.target === overlay || event.target.closest('[data-close]')) close();
-    });
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      try {
-        await api('/pdf-templates/export-filename/', {
-          method: 'PUT',
-          body: { module_type: selectedModule, pattern: input.value.trim() }
-        });
-        close();
-        toast(`${moduleLabel} export filename saved.`, 'success');
-      } catch (error) { toast(error.message || 'Unable to save export filename settings.', 'error'); }
-    });
-  }
-
-  function openUseTemplateForDialog(template) {
-    const overlay = document.createElement('div');
-    overlay.className = 'pdf-template-preview-overlay';
-    overlay.innerHTML = `
-      <form class="pdf-export-filename-dialog">
-        <header><h2>Use This Template For…</h2><button type="button" class="btn" data-close aria-label="Close">×</button></header>
-        <label>Module<select class="form-control" name="module">${PDF_TEMPLATE_MODULES.map(module => `<option value="${esc(module.key)}" ${module.key === selectedModule ? 'selected' : ''}>${esc(module.label)}</option>`).join('')}</select></label>
-        <label>Template Name<input class="form-control" name="name" maxlength="120" required value="${esc(`${template.name} - Copy`)}"></label>
-        <footer><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn-primary">Create Copy</button></footer>
-      </form>`;
-    document.body.appendChild(overlay);
-    const close = () => overlay.remove();
-    overlay.addEventListener('click', event => {
-      if (event.target === overlay || event.target.closest('[data-close]')) close();
-    });
-    overlay.querySelector('form').addEventListener('submit', async event => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const module = form.elements.module.value;
-      const name = form.elements.name.value.trim();
-      if (!name) return;
-      try {
-        await api(`/pdf-templates/${template.id}/duplicate/`, {
-          method: 'POST',
-          body: { name, module_type: module }
-        });
-        selectedModule = module;
-        localStorage.setItem('pdf-template-selected-module', module);
-        toast('Template copied to the selected module.', 'success');
-        close();
-        await reload();
-      } catch (error) {
-        toast(error.message || 'Failed to use this template for the selected module.', 'error');
-      }
-    });
+    renderTemplateThumbnails(selectedModule);
   }
 
   async function loadDocuments(module) {
@@ -1388,8 +1471,6 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
       table_border_color: container.querySelector('#pdfTemplateTableBorderColor').value,
       alternate_row_background: container.querySelector('#pdfTemplateAlternateRowColor').value,
       page_background: container.querySelector('#pdfTemplateBackground').value,
-      page_background_image: container.querySelector('#pdfTemplateBackgroundImageData').value,
-      page_background_image_mode: container.querySelector('#pdfTemplateBackgroundImageMode').value,
       page_border_enabled: container.querySelector('#pdfTemplateBorderEnabled').checked,
       page_border_color: container.querySelector('#pdfTemplateBorderColor').value,
       header_alignment: container.querySelector('#pdfTemplateHeaderAlignment').value,
@@ -1410,19 +1491,28 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
       show_company_details: container.querySelector('#pdfTemplateShowCompanyDetails').checked,
       language: container.querySelector('#pdfTemplateLanguage').value,
       header_text: container.querySelector('#pdfTemplateHeader').value,
-      header_font_size: Number(container.querySelector('#pdfTemplateHeaderFontSize').value),
-      header_bold: container.querySelector('#pdfTemplateHeaderBold').checked,
-      header_page_mode: container.querySelector('#pdfTemplateHeaderPageMode').value,
       footer_text: container.querySelector('#pdfTemplateFooter').value,
       footer_style: container.querySelector('#pdfTemplateFooterStyle').value,
-      footer_font_size: Number(container.querySelector('#pdfTemplateFooterFontSize').value),
-      footer_alignment: container.querySelector('#pdfTemplateFooterAlignment').value,
       footer_page_number: container.querySelector('#pdfTemplatePageNumber').checked,
-      footer_page_number_format: container.querySelector('#pdfTemplatePageNumberFormat').value,
-      address_format: container.querySelector('#pdfTemplateAddressFormat').value,
-      payment_stub_enabled: container.querySelector('#pdfTemplatePaymentStubEnabled').checked,
-      payment_stub_title: container.querySelector('#pdfTemplatePaymentStubTitle').value,
-      payment_stub_note: container.querySelector('#pdfTemplatePaymentStubNote').value,
+      advanced_tracking_enabled: container.querySelector('#pdfTemplateTrackingEnabled').checked,
+      tracking_label: container.querySelector('#pdfTemplateTrackingLabel').value,
+      batch_details_enabled: container.querySelector('#pdfTemplateBatchEnabled').checked,
+      batch_fields: Object.fromEntries(
+        Array.from(container.querySelectorAll('[data-batch-field-visible]')).map(input => [
+          input.dataset.batchFieldVisible,
+          {
+            visible: input.checked,
+            label: container.querySelector(`[data-batch-field-label="${input.dataset.batchFieldVisible}"]`).value
+          }
+        ])
+      ),
+      serial_details_enabled: container.querySelector('#pdfTemplateSerialEnabled').checked,
+      serial_label: container.querySelector('#pdfTemplateSerialLabel').value,
+      serial_view: container.querySelector('#pdfTemplateSerialView').value,
+      annexure_enabled: container.querySelector('#pdfTemplateAnnexureEnabled').checked,
+      annexure_content: container.querySelector('#pdfTemplateAnnexureContent').value,
+      annexure_pdf_data: container.querySelector('#pdfTemplateAnnexurePdfData').value,
+      annexure_pdf_filename: container.querySelector('#pdfTemplateAnnexurePdfFilename').value,
       document_title: container.querySelector('#pdfTemplateDocumentTitle').value,
       layout_variant: container.querySelector('#pdfTemplateLayoutVariant')?.value || 'standard',
       watermark_text: container.querySelector('#pdfTemplateWatermark')?.value || '',
@@ -2243,6 +2333,19 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
         <label>Layout Mode<select class="form-control" id="pdfTemplateLayoutMode"><option value="flow" ${config.layout_mode === 'flow' ? 'selected' : ''}>Classic flow layout</option><option value="canvas" ${config.layout_mode === 'canvas' ? 'selected' : ''}>Free-position canvas</option></select></label>
         <label class="pdf-template-default-toggle"><input type="checkbox" id="pdfTemplateDefault" ${editor.is_default ? 'checked' : ''}> Set as module default</label>
       </div>
+      <nav class="pdf-template-editor-nav" aria-label="Template editor sections">
+        ${[
+          ['General', '#pdfTemplateName'],
+          ['Header & Footer', '#pdfTemplateHeader'],
+          ['Transaction Details', '#pdfTemplateDocumentTitle'],
+          ['Table', '#pdfTemplateColumns'],
+          ['Total', '[data-total-visible]'],
+          ['Other Details', '#pdfTemplateCustomText'],
+          ['Advanced Tracking', '#pdfTemplateTracking'],
+          ['Annexure', '#pdfTemplateAnnexure'],
+          ['Preview', '#pdfTemplateDocument']
+        ].map(([label, target], index) => `<button type="button" class="${index === 0 ? 'is-active' : ''}" data-editor-jump="${target}">${label}</button>`).join('')}
+      </nav>
       <div class="pdf-template-editor-grid">
         <section class="pdf-template-editor-panel">
           <h2>Elements</h2>
@@ -2312,7 +2415,6 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
           <div class="pdf-template-property-grid">
             <label>Page Size<select class="form-control" id="pdfTemplatePageSize">${['A4', 'A5', 'Letter', 'Legal', 'Custom'].map(size => `<option ${config.page_size === size ? 'selected' : ''}>${size}</option>`).join('')}</select></label>
             <label>Orientation<select class="form-control" id="pdfTemplateOrientation"><option value="portrait" ${config.orientation === 'portrait' ? 'selected' : ''}>Portrait</option><option value="landscape" ${config.orientation === 'landscape' ? 'selected' : ''}>Landscape</option></select></label>
-            <label>Search fonts<input class="form-control" id="pdfTemplateFontSearch" type="search" placeholder="Search fonts"></label>
             <label>Font<select class="form-control" id="pdfTemplateFont">${['Helvetica', 'Times-Roman', 'Courier', 'Vera'].map(font => `<option value="${font}" ${config.font_family === font ? 'selected' : ''}>${font}</option>`).join('')}</select></label>
             <label>Font Size<input type="number" class="form-control" id="pdfTemplateFontSize" min="7" max="16" value="${config.font_size}"></label>
             <label>Heading Size<input type="number" class="form-control" id="pdfTemplateHeadingSize" min="10" max="28" value="${config.heading_size}"></label>
@@ -2334,15 +2436,7 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
             <label>Body Text Color<input type="color" class="form-control pdf-template-color" id="pdfTemplateBodyColor" value="${esc(config.body_color)}"></label>
             <label>Heading Color<input type="color" class="form-control pdf-template-color" id="pdfTemplateHeadingColor" value="${esc(config.heading_color)}"></label>
             <label>Page Background<input type="color" class="form-control pdf-template-color" id="pdfTemplateBackground" value="${esc(config.page_background)}"></label>
-            <label>Background Fit<select class="form-control" id="pdfTemplateBackgroundImageMode">${[['cover', 'Cover'], ['contain', 'Contain'], ['stretch', 'Stretch']].map(([value, label]) => `<option value="${value}" ${config.page_background_image_mode === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
             <label>Page Border Color<input type="color" class="form-control pdf-template-color" id="pdfTemplateBorderColor" value="${esc(config.page_border_color)}"></label>
-          </div>
-          <div class="pdf-template-background-upload">
-            <input type="hidden" id="pdfTemplateBackgroundImageData" value="${esc(config.page_background_image)}">
-            <input type="file" id="pdfTemplateBackgroundImageFile" accept="image/png,image/jpeg,image/webp" hidden>
-            <button type="button" class="btn" id="pdfTemplateBackgroundImageUpload">Upload Background Image</button>
-            <button type="button" class="btn" id="pdfTemplateBackgroundImageRemove">Remove Background Image</button>
-            <span id="pdfTemplateBackgroundImagePreview">${config.page_background_image ? 'Background image selected' : 'No background image'}</span>
           </div>
           <div class="pdf-template-property-grid">
             <label>Secondary Color<input type="color" class="form-control pdf-template-color" id="pdfTemplateSecondaryColor" value="${esc(config.secondary_color)}"></label>
@@ -2385,27 +2479,40 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
           </div>
           <label>Document Title<input class="form-control" id="pdfTemplateDocumentTitle" maxlength="120" value="${esc(config.document_title)}" placeholder="{document} {number}"></label>
           <label>Header Text<input class="form-control" id="pdfTemplateHeader" maxlength="240" value="${esc(config.header_text)}"></label>
-          <div class="pdf-template-property-grid">
-            <label>Header Font Size<input class="form-control" id="pdfTemplateHeaderFontSize" type="number" min="8" max="24" value="${config.header_font_size}"></label>
-            <label>Header Display<select class="form-control" id="pdfTemplateHeaderPageMode">${[['all', 'Every page'], ['first', 'First page only'], ['except_first', 'All except first page']].map(([value, label]) => `<option value="${value}" ${config.header_page_mode === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-            <label><input type="checkbox" id="pdfTemplateHeaderBold" ${config.header_bold ? 'checked' : ''}> Bold header text</label>
-          </div>
           <label>Footer Text<input class="form-control" id="pdfTemplateFooter" maxlength="500" value="${esc(config.footer_text)}"></label>
-          <div class="pdf-template-property-grid">
-            <label>Footer Style<select class="form-control" id="pdfTemplateFooterStyle">${[['minimal', 'Minimal'], ['line', 'Line'], ['band', 'Band']].map(([value, label]) => `<option value="${value}" ${config.footer_style === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-            <label>Footer Font Size<input class="form-control" id="pdfTemplateFooterFontSize" type="number" min="6" max="14" value="${config.footer_font_size}"></label>
-            <label>Footer Alignment<select class="form-control" id="pdfTemplateFooterAlignment">${['left', 'center', 'right'].map(value => `<option value="${value}" ${config.footer_alignment === value ? 'selected' : ''}>${value[0].toUpperCase() + value.slice(1)}</option>`).join('')}</select></label>
-            <label>Address Format<select class="form-control" id="pdfTemplateAddressFormat">${[['multiline', 'Multi-line'], ['single_line', 'Single line'], ['compact', 'Compact']].map(([value, label]) => `<option value="${value}" ${config.address_format === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-            <label>Page Number Format<select class="form-control" id="pdfTemplatePageNumberFormat">${[['page', 'Page 1'], ['number', '1'], ['fraction', '1/3'], ['page_of_total', 'Page 1 of 3'], ['document_page_of_total', 'Invoice INV-1 - Page 1 of 3']].map(([value, label]) => `<option value="${value}" ${config.footer_page_number_format === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-          </div>
+          <label>Footer Style<select class="form-control" id="pdfTemplateFooterStyle">${[['minimal', 'Minimal'], ['line', 'Line'], ['band', 'Band']].map(([value, label]) => `<option value="${value}" ${config.footer_style === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
           <label><input type="checkbox" id="pdfTemplatePageNumber" ${config.footer_page_number ? 'checked' : ''}> Show page numbers</label>
-          <fieldset class="pdf-template-payment-stub">
-            <legend>Payment Stub</legend>
-            <label><input type="checkbox" id="pdfTemplatePaymentStubEnabled" ${config.payment_stub_enabled ? 'checked' : ''}> Add detachable payment stub to invoices and bills</label>
-            <label>Stub Title<input class="form-control" id="pdfTemplatePaymentStubTitle" maxlength="80" value="${esc(config.payment_stub_title)}"></label>
-            <label>Stub Note<input class="form-control" id="pdfTemplatePaymentStubNote" maxlength="240" value="${esc(config.payment_stub_note)}"></label>
-          </fieldset>
           <label>Custom Text<textarea class="form-control" id="pdfTemplateCustomText" maxlength="2000" rows="3">${esc(config.custom_text)}</textarea></label>
+          <fieldset class="pdf-template-payment-stub" id="pdfTemplateTracking">
+            <legend>Advanced Tracking Details</legend>
+            <label><input type="checkbox" id="pdfTemplateTrackingEnabled" ${config.advanced_tracking_enabled ? 'checked' : ''}> Include batch and serial details on a separate invoice page</label>
+            <label class="pdf-template-field-block">Section Label<input class="form-control" id="pdfTemplateTrackingLabel" maxlength="80" value="${esc(config.tracking_label)}"></label>
+            <label><input type="checkbox" id="pdfTemplateBatchEnabled" ${config.batch_details_enabled ? 'checked' : ''}> Batch Details</label>
+            <div class="pdf-template-tracking-fields">
+              ${Object.entries(config.batch_fields).map(([key, field]) => `<div class="pdf-template-column-row"><input type="checkbox" data-batch-field-visible="${key}" ${field.visible ? 'checked' : ''}><input class="form-control" data-batch-field-label="${key}" value="${esc(field.label)}" aria-label="${esc(field.label)} label"></div>`).join('')}
+            </div>
+            <label><input type="checkbox" id="pdfTemplateSerialEnabled" ${config.serial_details_enabled ? 'checked' : ''}> Serial Number Details</label>
+            <div class="pdf-template-property-grid">
+              <label class="pdf-template-field-block">Serial Number Label<input class="form-control" id="pdfTemplateSerialLabel" maxlength="60" value="${esc(config.serial_label)}"></label>
+              <label>Serial Number View<select class="form-control" id="pdfTemplateSerialView">${[['auto', 'Auto'], ['grid', 'Grid'], ['table', 'Table']].map(([value, label]) => `<option value="${value}" ${config.serial_view === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+            </div>
+          </fieldset>
+          <fieldset class="pdf-template-payment-stub" id="pdfTemplateAnnexure">
+            <legend>Annexure</legend>
+            <label><input type="checkbox" id="pdfTemplateAnnexureEnabled" ${config.annexure_enabled ? 'checked' : ''}> Include annexure in generated documents</label>
+            <label class="pdf-template-field-block">Annexure Content<textarea class="form-control" id="pdfTemplateAnnexureContent" maxlength="10000" rows="5">${esc(config.annexure_content)}</textarea></label>
+            <div class="pdf-template-annexure-placeholder-row">
+              <select class="form-control" id="pdfTemplateAnnexurePlaceholder">${[['{organization}', 'Organization'], ['{website}', 'Website'], ['{document}', 'Document Type'], ['{number}', 'Document Number'], ['{date}', 'Date'], ['{due_date}', 'Due Date'], ['{customer}', 'Customer'], ['{email}', 'Email'], ['{phone}', 'Phone']].map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+              <button type="button" class="btn" id="pdfTemplateInsertAnnexurePlaceholder">Insert Placeholder</button>
+            </div>
+            <label class="pdf-template-field-block">Upload Annexure as Document<input class="form-control" type="file" id="pdfTemplateAnnexureFile" accept="application/pdf,.pdf"></label>
+            <input type="hidden" id="pdfTemplateAnnexurePdfData" value="${esc(config.annexure_pdf_data)}">
+            <input type="hidden" id="pdfTemplateAnnexurePdfFilename" value="${esc(config.annexure_pdf_filename)}">
+            <div class="pdf-template-annexure-file-row">
+              <span id="pdfTemplateAnnexureFileStatus">${esc(config.annexure_pdf_filename || 'No annexure PDF attached')}</span>
+              <button type="button" class="btn" id="pdfTemplateRemoveAnnexureFile" ${config.annexure_pdf_data ? '' : 'hidden'}>Remove PDF</button>
+            </div>
+          </fieldset>
           <h3>Totals</h3>
           <div class="pdf-template-sort-list">
             ${[['subtotal', 'Subtotal'], ['cgst', 'CGST'], ['sgst', 'SGST'], ['igst', 'IGST'], ['tds_amount', 'TDS'], ['adjustment', 'Adjustment'], ['total', 'Total'], ['balance_due', 'Balance Due']].map(([key, label]) => `<div class="pdf-template-column-row"><input type="checkbox" data-total-visible="${key}" ${config.totals_visibility[key] !== false ? 'checked' : ''}><input class="form-control" data-total-label="${key}" value="${esc(config.totals_labels[key] || label)}" aria-label="${label} label"></div>`).join('')}
@@ -2422,14 +2529,69 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
       </div>
     `;
 
+    const annexureFileInput = container.querySelector('#pdfTemplateAnnexureFile');
+    const annexureFileData = container.querySelector('#pdfTemplateAnnexurePdfData');
+    const annexureFileName = container.querySelector('#pdfTemplateAnnexurePdfFilename');
+    const annexureFileStatus = container.querySelector('#pdfTemplateAnnexureFileStatus');
+    const removeAnnexureFile = container.querySelector('#pdfTemplateRemoveAnnexureFile');
+    container.querySelector('#pdfTemplateInsertAnnexurePlaceholder').addEventListener('click', () => {
+      const textarea = container.querySelector('#pdfTemplateAnnexureContent');
+      const placeholder = container.querySelector('#pdfTemplateAnnexurePlaceholder').value;
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      textarea.setRangeText(placeholder, start, end, 'end');
+      textarea.focus();
+    });
+    annexureFileInput.addEventListener('change', () => {
+      const file = annexureFileInput.files && annexureFileInput.files[0];
+      if (!file) return;
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        toast('Upload an annexure document in PDF format.', 'error');
+        annexureFileInput.value = '';
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        toast('Annexure PDFs must be 5 MB or smaller.', 'error');
+        annexureFileInput.value = '';
+        return;
+      }
+      const saveButton = container.querySelector('#pdfTemplateSave');
+      saveButton.disabled = true;
+      const reader = new FileReader();
+      reader.onerror = () => {
+        saveButton.disabled = false;
+        toast('Could not read the annexure PDF.', 'error');
+      };
+      reader.onload = () => {
+        saveButton.disabled = false;
+        if (typeof reader.result !== 'string') {
+          toast('Could not read the annexure PDF.', 'error');
+          return;
+        }
+        annexureFileData.value = reader.result;
+        annexureFileName.value = file.name;
+        annexureFileStatus.textContent = file.name;
+        removeAnnexureFile.hidden = false;
+      };
+      reader.readAsDataURL(file);
+    });
+    removeAnnexureFile.addEventListener('click', () => {
+      annexureFileData.value = '';
+      annexureFileName.value = '';
+      annexureFileInput.value = '';
+      annexureFileStatus.textContent = 'No annexure PDF attached';
+      removeAnnexureFile.hidden = true;
+    });
     wireLogoEditor();
     wireCanvasEditor();
-    const fontSearch = container.querySelector('#pdfTemplateFontSearch');
-    const fontSelect = container.querySelector('#pdfTemplateFont');
-    fontSearch.addEventListener('input', () => {
-      const query = fontSearch.value.trim().toLowerCase();
-      Array.from(fontSelect.options).forEach(option => {
-        option.hidden = Boolean(query) && !option.textContent.toLowerCase().includes(query);
+    container.querySelectorAll('[data-editor-jump]').forEach(button => {
+      button.addEventListener('click', () => {
+        const target = container.querySelector(button.dataset.editorJump);
+        if (!target) return;
+        container.querySelectorAll('[data-editor-jump]').forEach(item => item.classList.remove('is-active'));
+        button.classList.add('is-active');
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (target.matches('input, select, textarea')) target.focus({ preventScroll: true });
       });
     });
     container.querySelector('#pdfTemplateBack').addEventListener('click', () => {
@@ -2625,37 +2787,6 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
       logoSource.value = 'organization';
       updateInlinePreview();
     });
-    const backgroundImageInput = container.querySelector('#pdfTemplateBackgroundImageData');
-    const backgroundImageFile = container.querySelector('#pdfTemplateBackgroundImageFile');
-    const backgroundImageStatus = container.querySelector('#pdfTemplateBackgroundImagePreview');
-    container.querySelector('#pdfTemplateBackgroundImageUpload')?.addEventListener('click', () => backgroundImageFile?.click());
-    backgroundImageFile?.addEventListener('change', async () => {
-      const file = backgroundImageFile.files?.[0];
-      if (!file) return;
-      try {
-        if (file.size > 2 * 1024 * 1024) throw new Error('Page background image must be 2 MB or smaller.');
-        if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type.toLowerCase())) {
-          throw new Error('Page background image must be PNG, JPEG, or WebP.');
-        }
-        const data = await readLogoFile(file, 'readAsDataURL');
-        const image = await loadLogoImage(data);
-        if (image.naturalWidth * image.naturalHeight > 20000000) {
-          throw new Error('Page background image dimensions are too large.');
-        }
-        backgroundImageInput.value = data;
-        backgroundImageStatus.textContent = file.name;
-        updateInlinePreview();
-      } catch (error) {
-        toast(error.message || 'The page background image could not be uploaded.', 'error');
-      } finally {
-        backgroundImageFile.value = '';
-      }
-    });
-    container.querySelector('#pdfTemplateBackgroundImageRemove')?.addEventListener('click', () => {
-      backgroundImageInput.value = '';
-      backgroundImageStatus.textContent = 'No background image';
-      updateInlinePreview();
-    });
     container.querySelector('#pdfTemplateResetLogoPosition')?.addEventListener('click', () => {
       container.querySelector('#pdfTemplateLogoPosition').value = 'top-left';
       container.querySelector('#pdfTemplateLogoAlignment').value = 'left';
@@ -2756,6 +2887,7 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
         is_default: container.querySelector('#pdfTemplateDefault').checked,
         configuration: readConfiguration()
       };
+      if (editor.theme_id) payload.theme_id = editor.theme_id;
       try {
         const response = await api(editor.id ? `/pdf-templates/${editor.id}/` : '/pdf-templates/', {
           method: editor.id ? 'PUT' : 'POST',
@@ -2787,8 +2919,7 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
     if (requestedId) {
       const requestedTemplate = templates.find(item => String(item.id) === String(requestedId));
       if (requestedTemplate) {
-        const detailed = await fetchTemplateDetail(requestedTemplate.id);
-        editor = { ...detailed, configuration: pdfTemplateConfig(detailed.configuration) };
+        editor = { ...requestedTemplate, configuration: pdfTemplateConfig(requestedTemplate.configuration) };
         await renderEditor();
         return;
       }

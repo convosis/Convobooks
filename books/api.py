@@ -1994,7 +1994,84 @@ def _validate_exclusive_direct_tax_selection(data, tds_mode, tcs_mode):
         raise ApiError(400, 'TDS and TCS cannot be enabled together in this form.')
 
 
-def parse_lines(raw, org=None, tax_event_date=None, account_types=None, allow_item_details=False):
+def _parse_invoice_tracking_details(cleaner, raw_details, line_quantity):
+    cleaned = {'batches': [], 'serial_numbers': []}
+    if raw_details in (None, {}):
+        return cleaned
+    if not isinstance(raw_details, dict):
+        cleaner.err('tracking_details', 'Tracking details must be an object.')
+        return cleaned
+
+    batches = raw_details.get('batches', [])
+    if not isinstance(batches, list) or len(batches) > 100:
+        cleaner.err('tracking_details', 'Batch details must be a list of at most 100 entries.')
+        batches = []
+    tracked_batch_quantity = Decimal('0')
+    for batch in batches:
+        if not isinstance(batch, dict):
+            cleaner.err('tracking_details', 'Each batch detail must be an object.')
+            continue
+        entry = {}
+        for key, limit in (
+            ('batch_reference', 60),
+            ('manufacturer_batch', 60),
+        ):
+            value = str(batch.get(key) or '').strip()
+            if len(value) > limit:
+                cleaner.err('tracking_details', f'{key.replace("_", " ").title()} must be {limit} characters or fewer.')
+            entry[key] = value[:limit]
+        for key in ('manufactured_date', 'expiry_date'):
+            value = str(batch.get(key) or '').strip()
+            if value:
+                try:
+                    datetime.date.fromisoformat(value)
+                except ValueError:
+                    cleaner.err('tracking_details', f'{key.replace("_", " ").title()} must be a valid date.')
+                    value = ''
+            entry[key] = value
+        raw_quantity = batch.get('quantity')
+        try:
+            batch_quantity = Decimal(str(raw_quantity)) if raw_quantity not in (None, '') else Decimal('0')
+        except (ArithmeticError, ValueError):
+            batch_quantity = Decimal('-1')
+        if not batch_quantity.is_finite() or batch_quantity < 0:
+            cleaner.err('tracking_details', 'Batch quantity must be zero or a positive number.')
+            batch_quantity = Decimal('0')
+        if batch_quantity and line_quantity and batch_quantity > line_quantity:
+            cleaner.err('tracking_details', 'Batch quantity cannot exceed the invoice line quantity.')
+        tracked_batch_quantity += batch_quantity
+        entry['quantity'] = str(batch_quantity)
+        if any(entry[key] for key in (
+            'batch_reference', 'manufacturer_batch', 'manufactured_date', 'expiry_date',
+        )) or batch_quantity:
+            cleaned['batches'].append(entry)
+    if line_quantity and tracked_batch_quantity > line_quantity:
+        cleaner.err('tracking_details', 'Combined batch quantities cannot exceed the invoice line quantity.')
+
+    serial_numbers = raw_details.get('serial_numbers', [])
+    if not isinstance(serial_numbers, list) or len(serial_numbers) > 500:
+        cleaner.err('tracking_details', 'Serial numbers must be a list of at most 500 entries.')
+        serial_numbers = []
+    seen_serial_numbers = set()
+    for serial_number in serial_numbers:
+        value = str(serial_number or '').strip()
+        if not value:
+            continue
+        if len(value) > 100:
+            cleaner.err('tracking_details', 'Serial numbers must be 100 characters or fewer.')
+            continue
+        if value in seen_serial_numbers:
+            cleaner.err('tracking_details', 'Serial numbers must be unique within an invoice line.')
+            continue
+        seen_serial_numbers.add(value)
+        cleaned['serial_numbers'].append(value)
+    return cleaned
+
+
+def parse_lines(
+    raw, org=None, tax_event_date=None, account_types=None,
+    allow_item_details=False, allow_tracking_details=False,
+):
     msg = 'Add at least one line item.'
     if not isinstance(raw, list) or not raw:
         raise ApiError(400, msg, {'lines': msg})
@@ -2098,6 +2175,13 @@ def parse_lines(raw, org=None, tax_event_date=None, account_types=None, allow_it
                 reporting_tags[category.title()] = tag.pk
 
         qty = c.number('quantity', True, lo=Decimal('0.001'), hi=Decimal('99999999'), places=3)
+        tracking_details = {'batches': [], 'serial_numbers': []}
+        if allow_tracking_details:
+            tracking_details = _parse_invoice_tracking_details(
+                c, r.get('tracking_details'), qty,
+            )
+        elif r.get('tracking_details') not in (None, {}, {'batches': [], 'serial_numbers': []}):
+            c.err('tracking_details', 'Tracking details are not supported for this document.')
         rate = c.number('rate', True, lo=Decimal('0'), hi=Decimal('999999999'))
         disc_type = r.get('discount_type')
         if disc_type in ('amount', 'fixed', 'rupee', '₹', 'inr'):
@@ -2183,7 +2267,8 @@ def parse_lines(raw, org=None, tax_event_date=None, account_types=None, allow_it
                         'tds_applicable': tds_applicable, 'tds_rate': tds_rate,
                         'tds_section': tds_section, 'tds_amount': tds_amount,
                         'tcs_applicable': tcs_applicable, 'tcs_rate': tcs_rate,
-                        'tcs_section': tcs_section, 'tcs_amount': tcs_amount})
+                        'tcs_section': tcs_section, 'tcs_amount': tcs_amount,
+                        'tracking_details': tracking_details})
     if errors:
         raise ApiError(400, 'Please correct the line items.', {'lines': ' | '.join(errors)})
     return out
@@ -2904,6 +2989,10 @@ class DocResource(Resource):
                              'discount_type': getattr(l, 'discount_type', 'amount' if (l.discount_amount and l.discount_amount > 0) else 'percentage'),
                              'discount': l.discount_amount if (l.discount_amount and l.discount_amount > 0) else l.discount_percent,
                              'source_delivery_challan_line_id': getattr(l, 'source_delivery_challan_line_id', None),
+                             'tracking_details': getattr(
+                                 l, 'tracking_details',
+                                 {'batches': [], 'serial_numbers': []},
+                             ) or {'batches': [], 'serial_numbers': []},
                              'gst_rate': l.gst_rate, 'taxable': l.taxable, 'tax_amount': l.tax_amount,
                              'tds_applicable': getattr(l, 'tds_applicable', False),
                              'tds_rate': getattr(l, 'tds_rate', Decimal('0.00')) or Decimal('0.00'),
@@ -3056,6 +3145,7 @@ class DocResource(Resource):
             data.get('lines'), org=user_org, tax_event_date=date_,
             account_types=line_account_types,
             allow_item_details=self.Line in (InvoiceLine, QuoteLine),
+            allow_tracking_details=self.Line is InvoiceLine,
         )
 
     def write(self, obj, head, lines, user=None, user_org=None):
@@ -3127,6 +3217,10 @@ class DocResource(Resource):
                     'account': line.get('account'),
                     'reporting_tags': line.get('reporting_tags', {}),
                 })
+            if self.Line is InvoiceLine:
+                line_kwargs['tracking_details'] = line.get(
+                    'tracking_details', {'batches': [], 'serial_numbers': []},
+                )
             line_rows.append(self.Line(**line_kwargs))
         self.Line.objects.bulk_create(line_rows)
 
@@ -9664,11 +9758,12 @@ class ExpenseResource(Resource):
                     continue
                 account_id = line.get('expense_account_id') or line.get('expense_account') or getattr(fallback_account, 'pk', None)
                 account = Account.objects.filter(
-                    pk=account_id, organization=user_org, active=True, account_type='expense',
+                    pk=account_id, organization=user_org, active=True,
+                    account_type__in=('expense', 'asset', 'liability'),
                     children__isnull=True,
                 ).first() if account_id else None
                 if not account:
-                    c.err('expense_account', f'Select an active expense account for line {index + 1}.')
+                    c.err('expense_account', f'Select an active expense, asset, or liability account for line {index + 1}.')
                     continue
                 try:
                     entered_amount = Decimal(str(line.get('input_amount', line.get('amount')))).quantize(
@@ -9793,12 +9888,16 @@ class ExpenseResource(Resource):
         acc_id = c.integer('expense_account', required=expense_mode != 'mileage', lo=1)
         if expense_mode == 'mileage' and not acc_id and settings_obj:
             acc_id = settings_obj.mileage_expense_account_id
+        eligible_expense_account_types = (
+            ('expense',) if expense_mode == 'mileage' else ('expense', 'asset', 'liability')
+        )
         acc = Account.objects.filter(
-            pk=acc_id, organization=user_org, active=True, account_type='expense',
+            pk=acc_id, organization=user_org, active=True,
+            account_type__in=eligible_expense_account_types,
             children__isnull=True,
         ).first() if acc_id else None
         if expense_mode != 'mileage' and not acc:
-            c.err('expense_account', 'Select an active expense account from your organization.')
+            c.err('expense_account', 'Select an active expense, asset, or liability account from your organization.')
         elif expense_mode == 'mileage' and settings_obj and settings_obj.mileage_expense_account_id:
             acc = settings_obj.mileage_expense_account
         elif expense_mode == 'mileage' and not acc:
@@ -9969,12 +10068,16 @@ class ExpenseResource(Resource):
         account_id = c.integer('expense_account', required=expense_mode != 'mileage', lo=1)
         if expense_mode == 'mileage' and not account_id and settings_obj:
             account_id = settings_obj.mileage_expense_account_id
+        eligible_expense_account_types = (
+            ('expense',) if expense_mode == 'mileage' else ('expense', 'asset', 'liability')
+        )
         account = Account.objects.filter(
-            pk=account_id, organization=user_org, active=True, account_type='expense',
+            pk=account_id, organization=user_org, active=True,
+            account_type__in=eligible_expense_account_types,
             children__isnull=True,
         ).first() if account_id else None
         if expense_mode != 'mileage' and not account:
-            c.err('expense_account', 'Select an active expense account from your organization.')
+            c.err('expense_account', 'Select an active expense, asset, or liability account from your organization.')
         elif expense_mode == 'mileage' and settings_obj and settings_obj.mileage_expense_account_id:
             account = obj.expense_account if obj.expense_mode == 'mileage' and account_id == obj.expense_account_id else settings_obj.mileage_expense_account
         elif expense_mode == 'mileage' and not account:
@@ -15509,30 +15612,48 @@ def _customer_statement_pdf_template(org, template_id=None):
         ).first()
         if not template:
             raise ApiError(404, 'PDF template not found for customer statements.')
-        if not template.is_active:
-            raise ApiError(409, 'Activate this PDF template before using it.')
         return template
     return _default_pdf_template(org, 'customer-statements')
 
 def _customer_statement_pdf_response(statement, org, template, disposition='attachment'):
     pdf_bytes = pdf_template_engine.render_customer_statement_pdf(statement, org, template)
-    customer_name = statement.get('customer', {}).get('name', 'customer')
-    filename = _pdf_export_filename(
-        org, 'customer-statements', statement=statement,
-    ) or slugify(
-        f'customer-statement-{customer_name}-{statement.get("start", "")}-{statement.get("end", "")}'
-    ) or 'customer-statement'
+    customer_data = statement.get('customer', {})
+    customer_name = customer_data.get('name', 'customer')
+    if _pdf_export_filename_pattern(org, 'customer-statements'):
+        customer = SimpleNamespace(pk=customer_data.get('id'), name=customer_name)
+        document = SimpleNamespace(
+            pk=customer.pk or 'statement',
+            number=customer_name,
+            date=statement.get('start'),
+            due_date=statement.get('end'),
+            customer=customer,
+        )
+        filename = _pdf_template_export_filename(
+            document, org, 'customer-statements',
+            statement.get('start'), statement.get('end'),
+        )
+    else:
+        filename = slugify(
+            f'customer-statement-{customer_name}-{statement.get("start", "")}-{statement.get("end", "")}'
+        ) or 'customer-statement'
     response = HttpResponse(pdf_bytes, content_type='application/pdf')
     response['Content-Disposition'] = f'{disposition}; filename="{filename}.pdf"'
     response['Cache-Control'] = 'private, no-store'
     return response
 
-def _pdf_template_data(template, include_asset_data=True):
+def _pdf_template_data(template, include_logo_data=True, include_annexure_data=True):
     configuration = template.configuration or {}
-    if not include_asset_data and isinstance(configuration, dict):
+    if isinstance(configuration, dict) and (
+        not include_logo_data or not include_annexure_data
+    ):
+        excluded_keys = set()
+        if not include_logo_data:
+            excluded_keys.add('logo_data')
+        if not include_annexure_data:
+            excluded_keys.add('annexure_pdf_data')
         configuration = {
             key: value for key, value in configuration.items()
-            if key not in ('logo_data', 'page_background_image')
+            if key not in excluded_keys
         }
     return {
         'id': template.pk,
@@ -15661,7 +15782,7 @@ def _legacy_pdf_template_configuration(org, module):
 
 def _default_pdf_template(org, module):
     template = PDFTemplate.objects.filter(
-        organization=org, module_type=module, is_default=True, is_active=True,
+        organization=org, module_type=module, is_active=True, is_default=True,
     ).first()
     if template:
         return template
@@ -15670,12 +15791,8 @@ def _default_pdf_template(org, module):
         organization=org, module_type=module, is_active=True,
     ).order_by('-created_at', 'pk').first()
     if template:
-        with transaction.atomic():
-            PDFTemplate.objects.filter(
-                organization=org, module_type=module, is_default=True,
-            ).exclude(pk=template.pk).update(is_default=False)
-            template.is_default = True
-            template.save(update_fields=['is_default', 'updated_at'])
+        template.is_default = True
+        template.save(update_fields=['is_default', 'updated_at'])
         return template
 
     label = dict(PDFTemplate.MODULES).get(module)
@@ -15696,7 +15813,6 @@ def _default_pdf_template(org, module):
             'configuration': configuration,
             'theme': theme,
             'is_default': True,
-            'is_active': True,
             'is_system': True,
         },
     )
@@ -15720,60 +15836,97 @@ def _pdf_template_module(value):
         raise ApiError(400, 'Unsupported PDF template module.')
     return module
 
-def _pdf_export_filename_settings(org):
-    settings_data = org.pdf_templates if isinstance(org.pdf_templates, dict) else {}
-    configured = settings_data.get('export_filenames', {})
-    return configured if isinstance(configured, dict) else {}
+def _pdf_template_theme_for_module(org, theme_id, module):
+    if not theme_id:
+        return None
+    try:
+        theme_id = int(theme_id)
+    except (TypeError, ValueError):
+        raise ApiError(400, 'Choose a compatible PDF theme.')
+    theme = PDFTemplateTheme.objects.filter(
+        Q(organization__isnull=True, is_system=True)
+        | Q(organization=org, is_system=False),
+        pk=theme_id,
+    ).first()
+    if not theme or module not in theme.module_compatibility:
+        raise ApiError(400, 'Choose a compatible PDF theme.')
+    return theme
+
+def _pdf_template_config(value):
+    try:
+        return pdf_template_engine.validate_configuration(value)
+    except ValidationError as error:
+        raise ApiError(400, str(error))
+
+_PDF_EXPORT_PLACEHOLDERS = {
+    'document', 'document type', 'number', 'document number', 'transaction number',
+    'date', 'due date', 'customer', 'customer name', 'vendor', 'vendor name',
+    'organization', 'organization name', 'salesperson', 'start date', 'end date',
+}
+_PDF_EXPORT_PLACEHOLDER_RE = re.compile(r'\{\{([^{}]+)\}\}|\{([a-zA-Z0-9 _.-]+)\}')
+
 
 def _pdf_export_filename_pattern(org, module):
-    return str(_pdf_export_filename_settings(org).get(module) or '')
+    settings_data = org.pdf_templates if isinstance(org.pdf_templates, dict) else {}
+    filenames = settings_data.get('export_filenames')
+    if not isinstance(filenames, dict):
+        return ''
+    return str(filenames.get(module) or '')
 
-def _pdf_export_filename(org, module, document=None, statement=None):
-    pattern = _pdf_export_filename_pattern(org, module)
-    if not pattern:
-        return None
 
-    party = (
-        getattr(document, 'customer', None) or getattr(document, 'vendor', None)
-        if document is not None else None
-    )
-    document_number = (
-        getattr(document, 'number', '')
-        or getattr(document, 'profile_name', '')
-        or (getattr(document, 'pk', '') if document is not None else '')
-    )
+def _validate_pdf_export_filename_pattern(pattern):
+    if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > 240:
+        raise ApiError(400, 'Enter a file name format up to 240 characters.')
+    tokens = _PDF_EXPORT_PLACEHOLDER_RE.findall(pattern)
+    unknown = [
+        token for token in (left or right for left, right in tokens)
+        if re.sub(r'\s+', ' ', token.replace('_', ' ').strip().casefold())
+        not in _PDF_EXPORT_PLACEHOLDERS
+    ]
+    if unknown:
+        raise ApiError(400, f'Unsupported file name placeholder: {unknown[0]}.')
+    unmatched = _PDF_EXPORT_PLACEHOLDER_RE.sub('', pattern)
+    if '{' in unmatched or '}' in unmatched:
+        raise ApiError(400, 'Check the braces around each file name placeholder.')
+    return pattern.strip()
+
+
+def _pdf_template_export_filename(doc, org, module, start=None, end=None):
+    pattern = _pdf_export_filename_pattern(org, module) or '{document}-{number}'
+    party = getattr(doc, 'customer', None) or getattr(doc, 'vendor', None)
+    party_name = getattr(party, 'name', '') if party else ''
+    date_value = getattr(doc, 'date', None)
+    due_date = getattr(doc, 'due_date', None)
     values = {
-        'document': dict(PDFTemplate.MODULES).get(module, module),
-        'document type': dict(PDFTemplate.MODULES).get(module, module),
-        'number': document_number,
-        'document number': document_number,
-        'transaction number': document_number,
-        'date': getattr(document, 'date', '') if document is not None else '',
-        'due date': getattr(document, 'due_date', '') if document is not None else '',
-        'customer': getattr(party, 'name', '') if document is not None and getattr(document, 'customer_id', None) else '',
-        'customer name': getattr(party, 'name', '') if document is not None and getattr(document, 'customer_id', None) else '',
-        'vendor': getattr(party, 'name', '') if document is not None and getattr(document, 'vendor_id', None) else '',
-        'vendor name': getattr(party, 'name', '') if document is not None and getattr(document, 'vendor_id', None) else '',
-        'organization': org.name or getattr(org, 'display_name', '') or '',
-        'organization name': org.name or getattr(org, 'display_name', '') or '',
-        'start date': statement.get('start', '') if statement else '',
-        'end date': statement.get('end', '') if statement else '',
+        'document': dict(PDFTemplate.MODULES).get(module, module.replace('-', ' ').title()),
+        'document type': dict(PDFTemplate.MODULES).get(module, module.replace('-', ' ').title()),
+        'number': getattr(doc, 'number', '') or getattr(doc, 'profile_name', '') or str(doc.pk),
+        'document number': getattr(doc, 'number', '') or getattr(doc, 'profile_name', '') or str(doc.pk),
+        'transaction number': getattr(doc, 'number', '') or getattr(doc, 'profile_name', '') or str(doc.pk),
+        'date': date_value.strftime('%Y-%m-%d') if hasattr(date_value, 'strftime') else str(date_value or ''),
+        'due date': due_date.strftime('%Y-%m-%d') if hasattr(due_date, 'strftime') else str(due_date or ''),
+        'customer': party_name,
+        'customer name': party_name,
+        'vendor': party_name,
+        'vendor name': party_name,
+        'organization': org.name or org.display_name or 'Convosis',
+        'organization name': org.name or org.display_name or 'Convosis',
+        'salesperson': getattr(getattr(doc, 'salesperson', None), 'name', '')
+            or getattr(getattr(doc, 'created_by', None), 'get_full_name', lambda: '')(),
+        'start date': start.strftime('%Y-%m-%d') if hasattr(start, 'strftime') else str(start or ''),
+        'end date': end.strftime('%Y-%m-%d') if hasattr(end, 'strftime') else str(end or ''),
     }
-    if statement:
-        values['customer'] = statement.get('customer', {}).get('name', '')
-        values['customer name'] = values['customer']
-    aliases = {key.casefold(): value for key, value in values.items()}
 
-    def replace_token(match):
-        token = match.group(1) or match.group(2) or ''
-        normalized = re.sub(r'\s+', ' ', token.replace('_', ' ').strip().casefold())
-        value = aliases.get(normalized, '')
-        if hasattr(value, 'isoformat'):
-            value = value.isoformat()
-        return str(value or '')
+    def replace(match):
+        token = re.sub(
+            r'\s+', ' ', (match.group(1) or match.group(2)).replace('_', ' ').strip().casefold(),
+        )
+        return str(values.get(token, ''))
 
-    expanded = re.sub(r'\{\{([^{}]+)\}\}|\{([a-zA-Z0-9 _.-]+)\}', replace_token, pattern)
-    return slugify(expanded)[:160] or 'document'
+    formatted = _PDF_EXPORT_PLACEHOLDER_RE.sub(replace, pattern)
+    filename = slugify(formatted, allow_unicode=False)[:180]
+    return filename or 'document'
+
 
 @api_view
 def pdf_template_export_filename_view(request):
@@ -15792,35 +15945,19 @@ def pdf_template_export_filename_view(request):
     check_permission(request, allowed_roles=[UserProfile.ADMIN], resource_name='settings')
     data = body(request)
     module = _pdf_template_module(data.get('module_type'))
-    pattern = data.get('pattern')
-    if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > 240:
-        raise ApiError(400, 'Enter a file name format up to 240 characters.')
-    allowed = {
-        'document', 'document type', 'number', 'document number', 'transaction number',
-        'date', 'due date', 'customer', 'customer name', 'vendor', 'vendor name',
-        'organization', 'organization name', 'start date', 'end date',
-    }
-    tokens = re.findall(r'\{\{([^{}]+)\}\}|\{([a-zA-Z0-9 _.-]+)\}', pattern)
-    unknown = [
-        token for token in (left or right for left, right in tokens)
-        if re.sub(r'\s+', ' ', token.replace('_', ' ').strip().casefold()) not in allowed
-    ]
-    if unknown:
-        raise ApiError(400, f'Unsupported file name placeholder: {unknown[0]}.')
+    pattern = _validate_pdf_export_filename_pattern(data.get('pattern'))
     settings_data = dict(org.pdf_templates) if isinstance(org.pdf_templates, dict) else {}
     filenames = dict(settings_data.get('export_filenames') or {})
-    filenames[module] = pattern.strip()
+    filenames[module] = pattern
     settings_data['export_filenames'] = filenames
     org.pdf_templates = settings_data
     org.save(update_fields=['pdf_templates'])
-    services.log_audit(request.user, 'update', 'Organization', org.pk, f'Updated {module} PDF export filename format', org=org)
-    return j({'module_type': module, 'pattern': pattern.strip()})
+    services.log_audit(
+        request.user, 'update', 'Organization', org.pk,
+        f'Updated {module} PDF export filename format', org=org,
+    )
+    return j({'module_type': module, 'pattern': pattern})
 
-def _pdf_template_config(value):
-    try:
-        return pdf_template_engine.validate_configuration(value)
-    except ValidationError as error:
-        raise ApiError(400, str(error))
 
 @api_view
 def pdf_templates_view(request):
@@ -15833,7 +15970,19 @@ def pdf_templates_view(request):
         templates = PDFTemplate.objects.select_related('theme', 'created_by', 'updated_by').filter(organization=org)
         if module:
             templates = templates.filter(module_type=_pdf_template_module(module))
-        return j({'templates': [_pdf_template_data(template, include_asset_data=False) for template in templates]})
+        status_filter = request.GET.get('status', 'all')
+        if status_filter == 'active':
+            templates = templates.filter(is_active=True)
+        elif status_filter == 'inactive':
+            templates = templates.filter(is_active=False)
+        elif status_filter != 'all':
+            raise ApiError(400, 'Status must be all, active, or inactive.')
+        return j({
+            'templates': [
+                _pdf_template_data(template, include_annexure_data=False)
+                for template in templates
+            ],
+        })
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
 
@@ -15844,9 +15993,13 @@ def pdf_templates_view(request):
     if not name or len(name) > 120:
         raise ApiError(400, 'Template name is required and must be 120 characters or fewer.')
     config = _pdf_template_config(data.get('configuration') or {})
-    if 'is_default' in data and not isinstance(data['is_default'], bool):
-        raise ApiError(400, 'Default status must be true or false.')
-    is_default = data.get('is_default', False)
+    theme = _pdf_template_theme_for_module(org, data.get('theme_id'), module)
+    is_default = bool(data.get('is_default', False))
+    is_active = data.get('is_active', True)
+    if not isinstance(is_active, bool):
+        raise ApiError(400, 'Template status must be active or inactive.')
+    if is_default and not is_active:
+        raise ApiError(400, 'An inactive template cannot be the default.')
     try:
         with transaction.atomic():
             if is_default:
@@ -15857,8 +16010,9 @@ def pdf_templates_view(request):
                 description=str(data.get('description') or '').strip()[:2000],
                 module_type=module,
                 configuration=config,
+                theme=theme,
                 is_default=is_default,
-                is_active=True,
+                is_active=is_active,
                 created_by=request.user,
                 updated_by=request.user,
             )
@@ -15874,7 +16028,7 @@ def pdf_template_detail_view(request, pk):
     if not template:
         raise ApiError(404, 'PDF template not found.')
     if request.method == 'GET':
-        return j({'template': _pdf_template_data(template)})
+        return j({'template': _pdf_template_data(template, include_annexure_data=True)})
     if request.method in ('PUT', 'PATCH'):
         check_permission(request, allowed_roles=[UserProfile.ADMIN], resource_name='settings')
         data = body(request)
@@ -15883,37 +16037,29 @@ def pdf_template_detail_view(request, pk):
             raise ApiError(400, 'Template name is required and must be 120 characters or fewer.')
         module = _pdf_template_module(data.get('module_type', template.module_type))
         config = _pdf_template_config(data.get('configuration', template.configuration))
-        if 'is_default' in data and not isinstance(data['is_default'], bool):
-            raise ApiError(400, 'Default status must be true or false.')
-        if 'is_active' in data and not isinstance(data['is_active'], bool):
-            raise ApiError(400, 'Active status must be true or false.')
         try:
             with transaction.atomic():
                 old_module = template.module_type
                 was_default = template.is_default
-                make_active = bool(data.get('is_active', template.is_active))
-                make_default = bool(data.get(
-                    'is_default',
-                    template.is_default and make_active,
-                ))
-                if make_default and not make_active:
-                    raise ApiError(400, 'An inactive template cannot be the module default.')
-                if template.is_default:
-                    template.is_default = False
-                    template.save(update_fields=['is_default', 'updated_at'])
-                if module != old_module and was_default:
-                    old_replacement = PDFTemplate.objects.filter(
-                        organization=org, module_type=old_module, is_active=True,
-                    ).exclude(pk=template.pk).order_by('-created_at', 'pk').first()
-                    if old_replacement:
-                        old_replacement.is_default = True
-                        old_replacement.save(update_fields=['is_default', 'updated_at'])
-                if was_default and not make_active:
+                is_active = data.get('is_active', template.is_active)
+                if not isinstance(is_active, bool):
+                    raise ApiError(400, 'Template status must be active or inactive.')
+                make_default = bool(data.get('is_default', template.is_default and is_active))
+                if make_default and not is_active:
+                    raise ApiError(400, 'An inactive template cannot be the default.')
+                if template.is_system and not is_active:
+                    raise ApiError(409, 'The system template cannot be deactivated.')
+                replacement = None
+                if was_default and (not is_active or module != old_module or not make_default):
                     replacement = PDFTemplate.objects.filter(
                         organization=org, module_type=old_module, is_active=True,
                     ).exclude(pk=template.pk).order_by('-created_at', 'pk').first()
                     if not replacement:
-                        raise ApiError(409, 'Activate another template before deactivating the module default.')
+                        raise ApiError(409, 'At least one active template must remain for this module.')
+                if template.is_default:
+                    template.is_default = False
+                    template.save(update_fields=['is_default', 'updated_at'])
+                if replacement:
                     replacement.is_default = True
                     replacement.save(update_fields=['is_default', 'updated_at'])
                 if make_default:
@@ -15924,20 +16070,11 @@ def pdf_template_detail_view(request, pk):
                 template.description = str(data.get('description', template.description) or '').strip()[:2000]
                 template.module_type = module
                 template.configuration = config
-                template.is_active = make_active
+                template.is_active = is_active
                 if 'theme_id' in data:
-                    theme_id = data.get('theme_id')
-                    if theme_id:
-                        theme = PDFTemplateTheme.objects.filter(
-                            Q(organization__isnull=True, is_system=True)
-                            | Q(organization=org, is_system=False),
-                            pk=theme_id,
-                        ).first()
-                        if not theme or module not in theme.module_compatibility:
-                            raise ApiError(400, 'Choose a compatible PDF theme.')
-                        template.theme = theme
-                    else:
-                        template.theme = None
+                    template.theme = _pdf_template_theme_for_module(
+                        org, data.get('theme_id'), module,
+                    )
                 elif template.theme_id and module not in template.theme.module_compatibility:
                     template.theme = None
                 template.is_default = make_default
@@ -15954,14 +16091,14 @@ def pdf_template_detail_view(request, pk):
             raise ApiError(409, 'The system template cannot be deleted.')
         with transaction.atomic():
             remaining = PDFTemplate.objects.filter(
-                organization=org, module_type=template.module_type, is_active=True,
+                organization=org, module_type=template.module_type,
             ).exclude(pk=template.pk)
-            if template.is_default and not remaining.exists():
-                raise ApiError(409, 'Activate or create another template before deleting the module default.')
+            if not remaining.exists():
+                raise ApiError(409, 'At least one template must remain for this module.')
             if template.is_default:
-                template.is_default = False
-                template.save(update_fields=['is_default', 'updated_at'])
-                replacement = remaining.order_by('-created_at', 'pk').first()
+                replacement = remaining.filter(is_active=True).order_by('-created_at', 'pk').first()
+                if not replacement:
+                    raise ApiError(409, 'At least one active template must remain for this module.')
                 replacement.is_default = True
                 replacement.save(update_fields=['is_default', 'updated_at'])
             template.delete()
@@ -15983,11 +16120,6 @@ def pdf_template_duplicate_view(request, pk):
     if not name or len(name) > 120:
         raise ApiError(400, 'Template name is required and must be 120 characters or fewer.')
     module = _pdf_template_module(data.get('module_type', source.module_type))
-    theme = (
-        source.theme
-        if source.theme_id and module in (source.theme.module_compatibility or [])
-        else None
-    )
     try:
         template = PDFTemplate.objects.create(
             organization=org,
@@ -15995,9 +16127,7 @@ def pdf_template_duplicate_view(request, pk):
             description=source.description,
             module_type=module,
             configuration=source.configuration,
-            theme=theme,
-            is_active=True,
-            version=1,
+            theme=source.theme if source.theme_id and module in source.theme.module_compatibility else None,
             created_by=request.user,
             updated_by=request.user,
         )
@@ -16017,14 +16147,13 @@ def pdf_template_default_view(request, pk):
         if not template:
             raise ApiError(404, 'PDF template not found.')
         if not template.is_active:
-            raise ApiError(409, 'Activate this template before setting it as the default.')
+            raise ApiError(409, 'An inactive template cannot be the default.')
         PDFTemplate.objects.filter(
             organization=org, module_type=template.module_type, is_default=True,
         ).exclude(pk=template.pk).update(is_default=False)
         template.is_default = True
         template.updated_by = request.user
-        template.version += 1
-        template.save(update_fields=['is_default', 'updated_by', 'version', 'updated_at'])
+        template.save(update_fields=['is_default', 'updated_by', 'updated_at'])
     services.log_audit(request.user, 'update', 'PDFTemplate', template.pk, f'Set PDF template {template.name} as default', org=org)
     return j({'template': _pdf_template_data(template)})
 
@@ -16293,10 +16422,6 @@ def pdf_template_theme_apply_view(request, pk):
     ).first()
     if not template:
         raise ApiError(404, 'PDF template not found for this module.')
-    if not template.is_active:
-        raise ApiError(409, 'Activate this PDF template before using it.')
-    if not template.is_active:
-        raise ApiError(409, 'Activate this PDF template before using it.')
     template.configuration = pdf_template_engine.apply_theme_configuration(
         template.configuration, theme.configuration,
     )
@@ -16453,45 +16578,6 @@ def pdf_template_theme_preview_view(request, pk):
     return response
 
 @api_view
-def pdf_template_sample_preview_view(request, pk):
-    if request.method != 'GET':
-        raise ApiError(405, 'Method not allowed.')
-    org = get_user_org(request.user, request=request)
-    if not org:
-        raise ApiError(404, 'Organization not found.')
-    template = PDFTemplate.objects.filter(pk=pk, organization=org).first()
-    if not template:
-        raise ApiError(404, 'PDF template not found.')
-    check_permission(request, resource_name='settings', action_name='view')
-    if template.module_type == 'customer-statements':
-        sample_statement = {
-            'customer': {'id': 1, 'name': 'Convo Sample Customer', 'email': 'accounts@example.test'},
-            'start': datetime.date(2026, 1, 1),
-            'end': datetime.date(2026, 1, 31),
-            'opening_balance': Decimal('250.00'),
-            'closing_balance': Decimal('1230.00'),
-            'outstanding_total': Decimal('430.00'),
-            'results': [
-                {'date': datetime.date(2026, 1, 15), 'type': 'Invoice', 'number': 'INV-001', 'reference': '', 'debit': Decimal('1180.00'), 'credit': Decimal('0.00'), 'balance': Decimal('1430.00')},
-                {'date': datetime.date(2026, 1, 20), 'type': 'Payment', 'number': 'PAY-001', 'reference': '', 'debit': Decimal('0.00'), 'credit': Decimal('200.00'), 'balance': Decimal('1230.00')},
-            ],
-        }
-        pdf_bytes = pdf_template_engine.render_customer_statement_pdf(
-            sample_statement, org, template,
-        )
-    else:
-        pdf_bytes = pdf_template_engine.render_document_pdf(
-            _pdf_theme_sample_document(org, template.module_type),
-            template.module_type,
-            org,
-            template,
-        )
-    response = HttpResponse(pdf_bytes, content_type='application/pdf')
-    response['Content-Disposition'] = f'inline; filename="template-{template.pk}-sample.pdf"'
-    response['Cache-Control'] = 'private, no-store'
-    return response
-
-@api_view
 def pdf_template_render_view(request, module, document_id):
     if request.method not in ('GET', 'POST'):
         raise ApiError(405, 'Method not allowed.')
@@ -16532,7 +16618,14 @@ def pdf_template_render_view(request, module, document_id):
         else:
             template = _customer_statement_pdf_template(org, request.GET.get('template_id'))
         disposition = 'attachment' if request.method == 'GET' and request.GET.get('download') == '1' else 'inline'
-        return _customer_statement_pdf_response(statement, org, template, disposition)
+        response = _customer_statement_pdf_response(statement, org, template, disposition)
+        if disposition == 'attachment':
+            filename = _pdf_template_export_filename(
+                SimpleNamespace(pk=customer.pk, number=customer.name, date=start, customer=customer),
+                org, module, start, end,
+            )
+            response['Content-Disposition'] = f'attachment; filename="{filename}.pdf"'
+        return response
     model = COMMUNICATION_MODELS[module]
     doc = model.objects.filter(pk=document_id, organization=org).first()
     if not doc:
@@ -16557,15 +16650,10 @@ def pdf_template_render_view(request, module, document_id):
                 raise ApiError(404, 'PDF template not found for this module.')
         else:
             template = getattr(doc, 'pdf_template', None) if module == 'invoices' else None
-            if (
-                not template or template.organization_id != org.pk
-                or template.module_type != module or not template.is_active
-            ):
+            if not template or template.organization_id != org.pk or template.module_type != module:
                 template = _default_pdf_template(org, module)
     pdf_bytes = pdf_template_engine.render_document_pdf(doc, module, org, template)
-    filename = _pdf_export_filename(org, module, document=doc) or slugify(
-        f'{module}-{getattr(doc, "number", "") or getattr(doc, "profile_name", doc.pk)}'
-    ) or 'document'
+    filename = _pdf_template_export_filename(doc, org, module)
     response = HttpResponse(pdf_bytes, content_type='application/pdf')
     disposition = 'attachment' if request.method == 'GET' and request.GET.get('download') == '1' else 'inline'
     response['Content-Disposition'] = f'{disposition}; filename="{filename}.pdf"'
@@ -19230,7 +19318,8 @@ def gst_returns_gstr1_view(request):
 def gst_returns_gstr3b_view(request):
     period = request.GET.get('period', '042026')
     fy = request.GET.get('fy', '2026-27')
-    res = services.generate_official_gstr3b(tax_period=period, financial_year=fy)
+    org = get_user_org(request.user, request=request)
+    res = services.generate_official_gstr3b(tax_period=period, financial_year=fy, org=org)
     return j(res)
 
 @api_view

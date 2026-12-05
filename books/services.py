@@ -1,6 +1,7 @@
 import re
 """Business logic: numbering, stock movements, document lifecycle, dashboard analytics."""
 import base64
+import calendar
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -3140,19 +3141,130 @@ def _aging(docs, today):
 def _period(s, e, org=None, business_location=None):
     inv = Invoice.objects.filter(status__in=POSTED_INVOICE_STATUSES, date__range=(s, e))
     bl = Bill.objects.filter(status='open', date__range=(s, e))
+    exp = Expense.objects.filter(date__range=(s, e)).select_related('expense_account')
     if org:
         inv = inv.filter(organization=org)
         bl = bl.filter(organization=org)
+        exp = exp.filter(organization=org)
     else:
         inv = inv.none()
         bl = bl.none()
+        exp = exp.none()
     if business_location:
         inv = inv.filter(business_location=business_location)
         bl = bl.filter(business_location=business_location)
-    rev, exp = _sum(inv, 'subtotal'), _sum(bl, 'subtotal')
+        exp = exp.filter(business_location=business_location)
+    expense_records = list(exp)
+    expense_breakdowns = _expense_transaction_breakdowns(expense_records)
+    rev, total_exp = _sum(inv, 'subtotal'), _sum(bl, 'subtotal')
+    total_exp += sum(
+        (expense_breakdowns[expense.pk]['pnl_total'] for expense in expense_records),
+        Z,
+    )
     out_tax = _sum(inv, 'cgst') + _sum(inv, 'sgst') + _sum(inv, 'igst')
     in_tax = _sum(bl, 'cgst') + _sum(bl, 'sgst') + _sum(bl, 'igst')
-    return {'revenue': rev, 'expenses': exp, 'profit': rev - exp, 'gst_payable': out_tax - in_tax}
+    return {'revenue': rev, 'expenses': total_exp, 'profit': rev - total_exp, 'gst_payable': out_tax - in_tax}
+
+def _expense_cash_flow_activity(account_type, sub_type):
+    normalized_sub_type = (sub_type or '').strip().lower()
+    if account_type == 'asset' and (
+        normalized_sub_type in {'fixed_asset', 'intangible_asset', 'non_current_asset'}
+        or normalized_sub_type.startswith('fixed_')
+        or normalized_sub_type.startswith('non_current_')
+    ):
+        return 'investing'
+    if account_type == 'liability' and (
+        normalized_sub_type in {'non_current_liability', 'long_term_liability'}
+        or 'loan' in normalized_sub_type
+        or 'mortgage' in normalized_sub_type
+    ):
+        return 'financing'
+    return 'operating'
+
+def _expense_transaction_breakdowns(expenses):
+    expenses = list(expenses)
+    account_ids = set()
+    for expense in expenses:
+        if expense.expense_account_id:
+            account_ids.add(expense.expense_account_id)
+        lines = expense.line_items_data if isinstance(expense.line_items_data, list) else []
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            account_id = line.get('expense_account_id')
+            if str(account_id or '').isdigit():
+                account_ids.add(int(account_id))
+
+    accounts = Account.objects.filter(pk__in=account_ids).only(
+        'id', 'organization_id', 'name', 'account_type', 'sub_type'
+    )
+    account_lookup = {(account.organization_id, account.pk): account for account in accounts}
+    breakdowns = {}
+
+    for expense in expenses:
+        top_account = account_lookup.get((expense.organization_id, expense.expense_account_id))
+        if not top_account:
+            top_account = expense.expense_account
+        if not top_account:
+            raise ValueError(f'Expense {expense.pk} does not have an expense account.')
+
+        breakdown = {
+            'pnl_amount': Z,
+            'pnl_tax': Z,
+            'pnl_total': Z,
+            'cash_by_activity': {'operating': Z, 'investing': Z, 'financing': Z},
+            'by_account': {},
+        }
+
+        def add_component(account, amount, tax, cash_amount):
+            account_type = account.account_type
+            expense_amount = amount if account_type == 'expense' else Z
+            expense_tax = tax if account_type == 'expense' else Z
+            account_totals = breakdown['by_account'].setdefault(account.pk, {
+                'name': account.name,
+                'account_type': account_type,
+                'amount': Z,
+                'tax': Z,
+                'total': Z,
+            })
+            account_totals['amount'] += expense_amount
+            account_totals['tax'] += expense_tax
+            account_totals['total'] += expense_amount + expense_tax
+            breakdown['pnl_amount'] += expense_amount
+            breakdown['pnl_tax'] += expense_tax
+            breakdown['pnl_total'] += expense_amount + expense_tax
+            activity = _expense_cash_flow_activity(account_type, account.sub_type)
+            breakdown['cash_by_activity'][activity] += cash_amount
+
+        lines = expense.line_items_data if isinstance(expense.line_items_data, list) else []
+        if not lines:
+            lines = [{
+                'expense_account_id': expense.expense_account_id,
+                'amount': str(expense.amount),
+                'tax_amount': str(expense.tax_amount),
+                'total': str(expense.total),
+            }]
+
+        for line in lines:
+            if not isinstance(line, dict):
+                raise ValueError(f'Expense {expense.pk} contains an invalid line item.')
+            raw_account_id = line.get('expense_account_id') or expense.expense_account_id
+            account_id = int(raw_account_id) if str(raw_account_id or '').isdigit() else expense.expense_account_id
+            account = account_lookup.get((expense.organization_id, account_id), top_account)
+            amount = Decimal(str(line.get('amount') or '0'))
+            tax = Decimal(str(line.get('tax_amount') or '0'))
+            nonrecoverable_tax = tax if not expense.tax_eligible and not expense.reverse_charge else Z
+            paid_amount = amount if expense.reverse_charge else Decimal(
+                str(line.get('total') or (amount + tax))
+            )
+            add_component(account, amount, nonrecoverable_tax, paid_amount)
+
+        if expense.reverse_charge and not expense.tax_eligible and expense.tax_amount:
+            add_component(top_account, Z, expense.tax_amount, Z)
+
+        breakdowns[expense.pk] = breakdown
+
+    return breakdowns
 
 def dashboard(start, end, org=None, business_location=None):
     today = timezone.localdate()
@@ -3214,9 +3326,15 @@ def dashboard(start, end, org=None, business_location=None):
             status__in=POSTED_INVOICE_STATUSES, date__range=(start, end)
         ).values_list('date', 'subtotal')
     )
-    expense_rows = list(
-        expense_qs.filter(date__range=(start, end)).values_list('date', 'amount')
+    expense_records = list(
+        expense_qs.filter(date__range=(start, end)).select_related('expense_account')
     )
+    expense_breakdowns = _expense_transaction_breakdowns(expense_records)
+    expense_rows = [
+        (expense.date, expense_breakdowns[expense.pk]['pnl_total'])
+        for expense in expense_records
+        if expense_breakdowns[expense.pk]['pnl_total']
+    ]
     bucket(revenue_rows, rev_m)
     bucket(expense_rows, exp_m)
     labels = [date(y, m, 1).strftime('%b %y') for y, m in months]
@@ -4434,25 +4552,51 @@ def expense_report(start=None, end=None, account_id=None, project_id=None, vendo
     qs = Expense.objects.filter(organization=org, date__range=(s, e)).select_related(
         'expense_account', 'vendor', 'project'
     )
-    if account_id:
-        qs = qs.filter(expense_account_id=account_id)
     if project_id:
         qs = qs.filter(project_id=project_id)
     if vendor_id:
         qs = qs.filter(vendor_id=vendor_id)
     if business_location:
         qs = qs.filter(business_location=business_location)
-    rows = [{
-        'date': expense.date,
-        'number': expense.number,
-        'expense_account': expense.expense_account.name,
-        'vendor': expense.vendor.name if expense.vendor else '',
-        'project': expense.project.name if expense.project else '',
-        'reference': expense.reference,
-        'amount': expense.amount,
-        'tax': expense.tax_amount,
-        'total': expense.total,
-    } for expense in qs.order_by('date', 'id')]
+    expenses = list(qs.order_by('date', 'id'))
+    breakdowns = _expense_transaction_breakdowns(expenses)
+    rows = []
+    for expense in expenses:
+        breakdown = breakdowns[expense.pk]
+        if account_id:
+            account_totals = breakdown['by_account'].get(account_id)
+            if not account_totals or account_totals['account_type'] != 'expense':
+                continue
+            account_name = account_totals['name']
+            amount = account_totals['amount']
+            tax = account_totals['tax']
+        else:
+            expense_accounts = [
+                account for account in breakdown['by_account'].values()
+                if account['account_type'] == 'expense' and account['total']
+            ]
+            if not expense_accounts:
+                continue
+            account_name = (
+                expense_accounts[0]['name']
+                if len(expense_accounts) == 1 else 'Multiple Expense Accounts'
+            )
+            amount = breakdown['pnl_amount']
+            tax = breakdown['pnl_tax']
+        total = amount + tax
+        if not total:
+            continue
+        rows.append({
+            'date': expense.date,
+            'number': expense.number,
+            'expense_account': account_name,
+            'vendor': expense.vendor.name if expense.vendor else '',
+            'project': expense.project.name if expense.project else '',
+            'reference': expense.reference,
+            'amount': amount,
+            'tax': tax,
+            'total': total,
+        })
     return {'start': s, 'end': e, 'results': rows,
             'total_amount': sum((row['amount'] for row in rows), Z),
             'total_tax': sum((row['tax'] for row in rows), Z),
@@ -4470,8 +4614,13 @@ def project_report(start=None, end=None, project_id=None, org=None):
         logs = TimeLog.objects.filter(organization=org, project=project, date__range=(s, e))
         billable_hours = sum((log.hours for log in logs.filter(billable=True)), Z)
         total_hours = sum((log.hours for log in logs), Z)
-        expenses = Expense.objects.filter(organization=org, project=project, date__range=(s, e))
-        expense_total = sum((expense.total for expense in expenses), Z)
+        expenses = list(Expense.objects.filter(
+            organization=org, project=project, date__range=(s, e)
+        ).select_related('expense_account'))
+        expense_breakdowns = _expense_transaction_breakdowns(expenses)
+        expense_total = sum(
+            (expense_breakdowns[expense.pk]['pnl_total'] for expense in expenses), Z
+        )
         invoices = Invoice.objects.filter(organization=org, project=project, date__range=(s, e)).exclude(status='void')
         invoice_total = sum((invoice.total for invoice in invoices), Z)
         invoiced_hours = sum((log.hours for log in logs.filter(status='invoiced')), Z)
@@ -4708,7 +4857,9 @@ def cash_flow_report(start, end, org=None, business_location=None):
 
     rec_qs = PaymentReceived.objects.filter(organization=org, date__range=(start, end)) if org else PaymentReceived.objects.none()
     made_qs = PaymentMade.objects.filter(organization=org, date__range=(start, end)) if org else PaymentMade.objects.none()
-    exp_qs = Expense.objects.filter(organization=org, date__range=(start, end)) if org else Expense.objects.none()
+    exp_qs = Expense.objects.filter(
+        organization=org, date__range=(start, end)
+    ).select_related('expense_account') if org else Expense.objects.none()
     if business_location:
         rec_qs = rec_qs.filter(business_location=business_location)
         made_qs = made_qs.filter(business_location=business_location)
@@ -4716,8 +4867,18 @@ def cash_flow_report(start, end, org=None, business_location=None):
 
     inflows = rec_qs.aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
     outflows_bills = made_qs.aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
-    outflows_exp = exp_qs.aggregate(s=Sum('total'))['s'] or Decimal('0.00')
-
+    expenses = list(exp_qs)
+    expense_breakdowns = _expense_transaction_breakdowns(expenses)
+    cash_paid_by_activity = {
+        activity: sum(
+            (expense_breakdowns[expense.pk]['cash_by_activity'][activity] for expense in expenses),
+            Z,
+        )
+        for activity in ('operating', 'investing', 'financing')
+    }
+    outflows_exp = cash_paid_by_activity['operating']
+    investing_net = -cash_paid_by_activity['investing']
+    financing_net = -cash_paid_by_activity['financing']
     operating_net = inflows - outflows_bills - outflows_exp
 
     return {
@@ -4728,10 +4889,38 @@ def cash_flow_report(start, end, org=None, business_location=None):
         'cash_paid_to_suppliers': outflows_bills,
         'cash_paid_for_operating_expenses': outflows_exp,
         'net_cash_from_operating_activities': operating_net,
-        'investing_activities': Decimal('0.00'),
-        'financing_activities': Decimal('0.00'),
-        'net_change_in_cash': operating_net
+        'cash_paid_for_investing_activities': cash_paid_by_activity['investing'],
+        'cash_paid_for_financing_activities': cash_paid_by_activity['financing'],
+        'investing_activities': investing_net,
+        'financing_activities': financing_net,
+        'net_change_in_cash': operating_net + investing_net + financing_net
     }
+
+def _expense_itc_split(expense):
+    if not expense.tax_eligible or not expense.tax_amount:
+        return {'cgst': Z, 'sgst': Z, 'igst': Z}
+    tax = q2(expense.tax_amount)
+    source_state = (
+        expense.source_of_supply
+        or (expense.vendor.state if expense.vendor_id else '')
+        or (expense.organization.state if expense.organization_id else '')
+    )
+    destination_state = (
+        expense.destination_of_supply
+        or (expense.organization.state if expense.organization_id else '')
+    )
+    if is_intra_state(source_state, destination_state):
+        cgst = q2(tax / Decimal('2'))
+        return {'cgst': cgst, 'sgst': tax - cgst, 'igst': Z}
+    return {'cgst': Z, 'sgst': Z, 'igst': tax}
+
+def _expense_itc_totals(expenses):
+    totals = {'cgst': Z, 'sgst': Z, 'igst': Z}
+    for expense in expenses:
+        split = _expense_itc_split(expense)
+        for tax_type in totals:
+            totals[tax_type] += split[tax_type]
+    return totals
 
 def gstr1_report(start, end, org=None):
     """
@@ -4816,12 +5005,17 @@ def gstr1_report(start, end, org=None):
 def gstr3b_report(start, end, org=None):
     """GSTR-3B Summary: 3.1 Outward supplies, 4 Eligible ITC, 5 Net Tax Payable."""
     g1 = gstr1_report(start, end, org=org)
-    bills = Bill.objects.filter(status='open', date__range=(start, end), organization=org) if org else Bill.objects.filter(status='open', date__range=(start, end))
-    exps = Expense.objects.filter(date__range=(start, end), organization=org) if org else Expense.objects.filter(date__range=(start, end))
+    bills = Bill.objects.filter(
+        status='open', date__range=(start, end), organization=org
+    ) if org else Bill.objects.none()
+    exps = Expense.objects.filter(
+        date__range=(start, end), organization=org
+    ).select_related('vendor', 'organization') if org else Expense.objects.none()
+    expense_itc = _expense_itc_totals(exps)
 
-    itc_cgst = sum((b.cgst for b in bills), Decimal('0.00')) + sum((q2(e.tax_amount / 2) for e in exps), Decimal('0.00'))
-    itc_sgst = sum((b.sgst for b in bills), Decimal('0.00')) + sum((q2(e.tax_amount / 2) for e in exps), Decimal('0.00'))
-    itc_igst = sum((b.igst for b in bills), Decimal('0.00'))
+    itc_cgst = sum((b.cgst for b in bills), Z) + expense_itc['cgst']
+    itc_sgst = sum((b.sgst for b in bills), Z) + expense_itc['sgst']
+    itc_igst = sum((b.igst for b in bills), Z) + expense_itc['igst']
 
     out_cgst = g1['summary']['cgst']
     out_sgst = g1['summary']['sgst']
@@ -4863,8 +5057,12 @@ def gstr3b_report(start, end, org=None):
 
 def itc_summary_report(start, end, org=None):
     """Input Tax Credit claimed from purchases and business expenses."""
-    bills = Bill.objects.filter(status='open', date__range=(start, end), organization=org).select_related('vendor') if org else Bill.objects.filter(status='open', date__range=(start, end)).select_related('vendor')
-    exps = Expense.objects.filter(date__range=(start, end), organization=org).select_related('vendor') if org else Expense.objects.filter(date__range=(start, end)).select_related('vendor')
+    bills = Bill.objects.filter(
+        status='open', date__range=(start, end), organization=org
+    ).select_related('vendor') if org else Bill.objects.none()
+    exps = Expense.objects.filter(
+        date__range=(start, end), organization=org
+    ).select_related('vendor', 'organization') if org else Expense.objects.none()
     entries = []
 
     for b in bills:
@@ -4881,7 +5079,9 @@ def itc_summary_report(start, end, org=None):
             'total_itc': b.cgst + b.sgst + b.igst
         })
     for e in exps:
-        half = q2(e.tax_amount / 2)
+        tax_split = _expense_itc_split(e)
+        if not (tax_split['cgst'] or tax_split['sgst'] or tax_split['igst']):
+            continue
         entries.append({
             'type': 'Expense',
             'doc_number': e.number,
@@ -4889,10 +5089,10 @@ def itc_summary_report(start, end, org=None):
             'party_name': e.vendor.name if e.vendor else 'Direct Expense',
             'gstin': e.vendor.gstin if e.vendor and e.vendor.gstin else 'N/A',
             'taxable_value': e.amount,
-            'cgst': half,
-            'sgst': e.tax_amount - half,
-            'igst': Decimal('0.00'),
-            'total_itc': e.tax_amount
+            'cgst': tax_split['cgst'],
+            'sgst': tax_split['sgst'],
+            'igst': tax_split['igst'],
+            'total_itc': sum(tax_split.values(), Z)
         })
 
     tot_taxable = sum((r['taxable_value'] for r in entries), Decimal('0.00'))
@@ -5947,7 +6147,7 @@ def _convobot_deterministic_reasoning(query, category=None, history=None, user=N
         }
 
     if 'gstr-1' in q or 'gstr-3b' in q or 'gstr1' in q or 'gstr3b' in q or 'gst filing' in q:
-        g3 = gstr3b_report(m_start, today)
+        g3 = gstr3b_report(m_start, today, org=org)
         cash_pay = g3['section_5_payment']['total_cash_payable']
         return {
             'query': raw_query,
@@ -7952,34 +8152,47 @@ def generate_official_gstr1(tax_period='042026', financial_year='2026-27'):
         'gstn_json': gstn_payload
     }
 
-def generate_official_gstr3b(tax_period='042026', financial_year='2026-27'):
+def generate_official_gstr3b(tax_period='042026', financial_year='2026-27', org=None):
     """
     Generate statutory GSTN-compliant GSTR-3B return JSON (Table 3.1 Outward supplies,
     Table 4 Eligible ITC from vendor bills and expenses, Table 5 Exempt, Table 6 Tax Payment).
     """
-    org = Organization.get()
-    inv_agg = Invoice.objects.filter(status__in=['sent', 'paid', 'draft']).aggregate(
+    org = org or Organization.get()
+    if len(tax_period) != 6 or not tax_period.isdigit():
+        raise ApiError(400, 'tax_period must use the MMYYYY format.')
+    month = int(tax_period[:2])
+    year = int(tax_period[2:])
+    if month < 1 or month > 12 or year < 1:
+        raise ApiError(400, 'tax_period must contain a valid month and year.')
+    period_start = date(year, month, 1)
+    period_end = date(year, month, calendar.monthrange(year, month)[1])
+    inv_agg = Invoice.objects.filter(
+        organization=org, status__in=['sent', 'paid', 'draft'],
+        date__range=(period_start, period_end),
+    ).aggregate(
         txval=Coalesce(Sum('subtotal'), Value(Z), output_field=DEC),
         cgst=Coalesce(Sum('cgst'), Value(Z), output_field=DEC),
         sgst=Coalesce(Sum('sgst'), Value(Z), output_field=DEC),
         igst=Coalesce(Sum('igst'), Value(Z), output_field=DEC)
     )
 
-    bill_agg = Bill.objects.filter(status__in=['open', 'paid', 'draft']).aggregate(
+    bill_agg = Bill.objects.filter(
+        organization=org, status__in=['open', 'paid', 'draft'],
+        date__range=(period_start, period_end),
+    ).aggregate(
         txval=Coalesce(Sum('subtotal'), Value(Z), output_field=DEC),
         cgst=Coalesce(Sum('cgst'), Value(Z), output_field=DEC),
         sgst=Coalesce(Sum('sgst'), Value(Z), output_field=DEC),
         igst=Coalesce(Sum('igst'), Value(Z), output_field=DEC)
     )
 
-    exp_agg = Expense.objects.aggregate(
-        txval=Coalesce(Sum('amount'), Value(Z), output_field=DEC),
-        tax=Coalesce(Sum('tax_amount'), Value(Z), output_field=DEC)
-    )
-
-    itc_cgst = bill_agg['cgst'] + (exp_agg['tax'] / Decimal('2.0'))
-    itc_sgst = bill_agg['sgst'] + (exp_agg['tax'] / Decimal('2.0'))
-    itc_igst = bill_agg['igst']
+    expenses = Expense.objects.filter(
+        organization=org, date__range=(period_start, period_end)
+    ).select_related('vendor', 'organization')
+    expense_itc = _expense_itc_totals(expenses)
+    itc_cgst = bill_agg['cgst'] + expense_itc['cgst']
+    itc_sgst = bill_agg['sgst'] + expense_itc['sgst']
+    itc_igst = bill_agg['igst'] + expense_itc['igst']
 
     gstn_3b = {
         'gstin': org.gstin,
@@ -8015,6 +8228,7 @@ def generate_official_gstr3b(tax_period='042026', financial_year='2026-27'):
     }
 
     ret_obj, _ = GSTRReturn.objects.update_or_create(
+        organization=org,
         return_type='GSTR3B',
         tax_period=tax_period,
         defaults={

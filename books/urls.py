@@ -204,7 +204,6 @@ urlpatterns = [
     path('pdf-templates/<int:pk>/', api.pdf_template_detail_view),
     path('pdf-templates/<int:pk>/duplicate/', api.pdf_template_duplicate_view),
     path('pdf-templates/<int:pk>/default/', api.pdf_template_default_view),
-    path('pdf-templates/<int:pk>/sample-preview/', api.pdf_template_sample_preview_view),
     path('pdf-templates/<slug:module>/<int:document_id>/render/', api.pdf_template_render_view),
     path('settings/signatures/', api.settings_digital_signature_view),
     path('settings/taxes/', api.settings_taxes_view),

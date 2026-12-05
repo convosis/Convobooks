@@ -7169,6 +7169,11 @@ function printExpense(expense, pdfMode = true) {
   };
 }
 
+function openExpensePdf(expenseId) {
+  const popup = window.open(`/api/pdf-templates/expenses/${expenseId}/render/`, '_blank');
+  if (!popup) toast('Allow pop-ups to preview or print this expense as PDF.', 'err');
+}
+
 async function expensesPage(root, selectedId = null) {
   const replacement = root.cloneNode(false);
   root.replaceWith(replacement);
@@ -7246,12 +7251,14 @@ async function expensesPage(root, selectedId = null) {
   const sortLabel = sortFields.find(([key]) => ordering.replace(/^-/, '') === key)?.[1] || 'Date';
   const rows = response.results || [];
   const hasSelection = Boolean(selectedId && expense);
-  const listColumns = `<colgroup><col style="width:100px"><col style="width:130px"><col style="width:190px"><col style="width:150px"><col style="width:140px"><col style="width:140px"><col style="width:105px"><col style="width:90px"></colgroup>`;
+  const listColumns = `<colgroup><col style="width:100px"><col style="width:180px"><col style="width:140px"><col style="width:170px"><col style="width:140px"><col style="width:160px"><col style="width:110px"><col style="width:120px"></colgroup>`;
   const tableRows = rows.map(row => `<tr class="${String(row.id) === String(selectedId || '') ? 'active' : ''}" data-expense-row="${row.id}" tabindex="0">
-    <td>${fd(row.date)}</td><td><b>${esc(row.number)}</b></td><td title="${esc(row.expense_account_name || '')}">${esc(row.expense_account_name || '—')}</td>
+    <td>${fd(row.date)}</td><td title="${esc(row.expense_account_name || '')}">${esc(row.expense_account_name || '—')}</td>
+    <td title="${esc(row.reference || '')}">${esc(row.reference || '—')}</td>
     <td title="${esc(row.vendor_name || '')}">${esc(row.vendor_name || 'Direct Expense')}</td><td>${esc(row.paid_through || '—')}</td>
-    <td class="r">${inr(row.total)}</td><td>${row.billable_to_customer ? badge('Billable', 'up') : badge('Non-Billable')}</td>
-    <td>${row.has_receipt ? '<i class="fa-solid fa-paperclip" title="Receipt attached" aria-label="Receipt attached"></i>' : '—'}</td>
+    <td title="${esc(row.customer_name || '')}">${esc(row.customer_name || '—')}</td>
+    <td>${badge(row.invoice_id ? 'Invoiced' : row.is_reimbursed ? 'Reimbursed' : row.billable_to_customer ? 'Billable' : 'Paid', row.invoice_id || row.is_reimbursed || !row.billable_to_customer ? 'up' : '')}</td>
+    <td class="r">${inr(row.total)}</td>
   </tr>`).join('');
   const resizeState = (() => {
     try { return JSON.parse(localStorage.getItem('expenseColumnWidths') || '{}'); } catch (_) { return {}; }
@@ -7314,7 +7321,6 @@ async function expensesPage(root, selectedId = null) {
     </style>
     <div class="bc">Home / Purchases / Expenses</div>
     <div class="hd"><h1>Expenses</h1><div class="act">
-      <button class="btn" type="button" data-exp-action="import"><i class="fa-solid fa-file-import"></i> Import Expenses</button>
       <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="upload">Upload Expense ▾</button><div class="expense-drop-menu" data-exp-menu="upload">
         <button type="button" data-exp-action="attach-desktop">Attach From Desktop</button>
         <button type="button" data-exp-action="receipt-inbox">Open Receipts Inbox</button>
@@ -7348,8 +7354,8 @@ async function expensesPage(root, selectedId = null) {
       <section class="expense-master">
         <div class="expense-master-tools"><span class="sub">${esc(viewOptions.find(([value]) => value === viewKey)?.[1] || 'All Expenses')}</span><span class="sub" style="margin-left:auto;">Page ${response.page || 1} of ${response.pages || 1}</span></div>
         <div class="expense-master-scroll" id="expense-master-scroll">
-          ${rows.length ? `<table>${listColumns}<thead><tr><th>Date</th><th>Expense#</th><th>Expense Account</th><th>Vendor</th><th>Paid Through</th><th class="r">Amount</th><th>Billable</th><th>Receipt</th></tr></thead><tbody>${tableRows}</tbody></table>`
-            : `<div class="expense-empty"><h2>${search || viewKey !== 'all' ? 'No matching expenses' : 'No expenses recorded yet'}</h2><p class="sub">${search || viewKey !== 'all' ? 'Try another search or view.' : 'Record an expense or import existing expense data to get started.'}</p>${search || viewKey !== 'all' ? '' : '<button type="button" class="btn p" data-exp-action="new-expense">Record Expense</button> <button type="button" class="btn" data-exp-action="import">Import Expenses</button>'}</div>`}
+          ${rows.length ? `<table>${listColumns}<thead><tr><th>Date</th><th>Expense Account</th><th>Reference</th><th>Vendor Name</th><th>Paid Through</th><th>Customer Name</th><th>Status</th><th class="r">Amount</th></tr></thead><tbody>${tableRows}</tbody></table>`
+            : `<div class="expense-empty"><h2>${search || viewKey !== 'all' ? 'No matching expenses' : 'No expenses recorded yet'}</h2><p class="sub">${search || viewKey !== 'all' ? 'Try another search or view.' : 'Record an expense or import existing expense data from More actions.'}</p>${search || viewKey !== 'all' ? '' : '<button type="button" class="btn p" data-exp-action="new-expense">Record Expense</button>'}</div>`}
         </div>
         <div class="pager"><span class="sub">${response.count || 0} records</span><span class="act">
           <button class="btn" type="button" data-exp-page="${Math.max(1, (response.page || 1) - 1)}" ${response.page <= 1 ? 'disabled' : ''}>Previous</button>
@@ -7389,7 +7395,7 @@ async function expensesPage(root, selectedId = null) {
           <div><b style="font-size:20px;">${inr(expense.total)}</b><div class="sub">${expense.billable_to_customer ? 'Billable' : 'Non-Billable'}${expense.invoice_number ? ` · Invoiced ${esc(expense.invoice_number)}` : ''}</div></div>
           <label class="exp-checkbox"><input type="checkbox" data-exp-action="pdf-toggle" ${pdfMode ? 'checked' : ''}> Show PDF View</label>
         </div>
-        ${pdfMode ? `<iframe class="expense-pdf-frame" title="Expense PDF preview" srcdoc="${esc(expensePrintMarkup(expense, APP.org, true))}"></iframe>` : `
+        ${pdfMode ? `<iframe class="expense-pdf-frame" title="Expense PDF preview" src="/api/pdf-templates/expenses/${expense.id}/render/"></iframe>` : `
           <div class="expense-preview-grid">
             <section class="expense-preview-card"><h3>Expense Information</h3><div class="expense-preview-kv">
               <span>Date</span><b>${fd(expense.date)}</b><span>Expense account</span><b>${esc(expense.expense_account_name || '—')}</b>
@@ -7407,7 +7413,7 @@ async function expensesPage(root, selectedId = null) {
               <span>Reporting tags</span><b>${esc(expense.reporting_tags || '—')}</b><span>Project</span><b>${esc(expense.project_name || '—')}</b>
             </div>${expense.notes ? `<p class="sub" style="white-space:pre-wrap;margin:12px 0 0;">${esc(expense.notes)}</p>` : ''}</section>
             ${expense.expense_mode === 'mileage' ? `<section class="expense-preview-card"><h3>Mileage</h3><div class="expense-preview-kv"><span>Distance</span><b>${esc(expense.mileage?.distance || '—')} ${esc(expense.mileage?.unit || '')}</b><span>Rate</span><b>${esc(expense.mileage?.rate || '—')}</b><span>Route</span><b>${esc(`${expense.mileage?.origin || '—'} - ${expense.mileage?.destination || '—'}`)}</b><span>Vehicle</span><b>${esc(expense.mileage?.vehicle || '—')}</b></div></section>` : ''}
-            <section class="expense-preview-card"><h3>Receipts</h3>${attachments.length ? `<div class="expense-receipt-list">${attachments.map(file => `<div class="expense-receipt-row"><a href="${esc(file.url || file.file_data || '#')}" target="_blank" rel="noopener">${esc(file.filename)}</a><span class="sub">${Math.ceil((file.file_size || 0) / 1024)} KB</span></div>`).join('')}</div>` : '<span class="sub">No receipts attached.</span>'}</section>
+            <section class="expense-preview-card"><h3>Receipts</h3><button class="btn" type="button" data-exp-action="upload-receipt">Attach Receipt</button><input type="file" data-exp-receipt-file accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" multiple hidden>${attachments.length ? `<div class="expense-receipt-list">${attachments.map(file => `<div class="expense-receipt-row"><a href="${esc(file.url || file.file_data || '#')}" target="_blank" rel="noopener">${esc(file.filename)}</a><span class="sub">${Math.ceil((file.file_size || 0) / 1024)} KB</span></div>`).join('')}</div>` : '<span class="sub">No receipts attached.</span>'}</section>
           </div>
           <section class="expense-preview-card expense-preview-journal" id="expense-journal-section" style="margin-top:12px;"><h3>Accounting Journal</h3>
             ${journals.length ? journals.map(journal => `<div class="sub" style="margin-bottom:6px;">${fd(journal.date)} · ${esc(journal.reference)} · ${esc(journal.description || '')}</div><table><thead><tr><th>Account</th><th>Description</th><th class="r">Debit</th><th class="r">Credit</th></tr></thead><tbody>${journal.items.map(item => `<tr><td>${esc(item.account_code)} · ${esc(item.account_name)}</td><td>${esc(item.description || '')}</td><td class="r">${inr(item.debit)}</td><td class="r">${inr(item.credit)}</td></tr>`).join('')}</tbody></table>`).join('') : '<span class="sub">No journal entry is available for this expense.</span>'}
@@ -7571,12 +7577,16 @@ async function expensesPage(root, selectedId = null) {
       $('#expense-journal-section', detailPanel)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
+    if (actionName === 'upload-receipt') {
+      detailPanel.querySelector('[data-exp-receipt-file]')?.click();
+      return;
+    }
     if (actionName === 'close') {
       location.hash = expenseWorkspaceUrl(currentView());
       return;
     }
-    if (actionName === 'pdf') { printExpense(expense, true); return; }
-    if (actionName === 'print') { printExpense(expense, true); return; }
+    if (actionName === 'pdf') { openExpensePdf(expense.id); return; }
+    if (actionName === 'print') { openExpensePdf(expense.id); return; }
     if (actionName === 'print-non-pdf') { printExpense(expense, false); return; }
     if (actionName === 'preferences') { expensePreferences(); return; }
   });
@@ -7588,6 +7598,32 @@ async function expensesPage(root, selectedId = null) {
         return;
       }
       location.hash = expenseWorkspaceUrl({ ...currentView(), view: event.target.value, page: 1 });
+    } else if (event.target.matches('[data-exp-receipt-file]')) {
+      const files = Array.from(event.target.files || []);
+      if (!files.length) return;
+      (async () => {
+        let uploaded = 0;
+        try {
+          for (const file of files) {
+            if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} exceeds the 20 MB limit.`);
+            const data = new FormData();
+            data.append('entity_type', 'expense');
+            data.append('entity_id', String(expense.id));
+            data.append('file', file);
+            await api('attachments/', { method: 'POST', body: data });
+            uploaded += 1;
+          }
+          toast(`${files.length} receipt${files.length === 1 ? '' : 's'} attached`);
+          expensesPage(root, selectedId);
+        } catch (error) {
+          const errorMessage = error?.message || 'Receipt upload failed.';
+          const message = uploaded
+            ? `${uploaded} receipt${uploaded === 1 ? '' : 's'} attached before upload stopped: ${errorMessage}`
+            : errorMessage;
+          toast(message, 'err');
+          if (uploaded) expensesPage(root, selectedId);
+        }
+      })();
     } else if (event.target.matches('[data-exp-action="pdf-toggle"]')) {
       renderDetail(event.target.checked);
     }

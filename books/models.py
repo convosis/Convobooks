@@ -476,6 +476,7 @@ class DocumentItemLine(Line):
 class InvoiceLine(DocumentItemLine):
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='lines')
     source_delivery_challan_line = models.ForeignKey('DeliveryChallanLine', null=True, blank=True, on_delete=models.SET_NULL, related_name='invoice_lines')
+    tracking_details = models.JSONField(default=dict, blank=True)
 
 class BillLine(Line):
     bill = models.ForeignKey(Bill, on_delete=models.CASCADE, related_name='lines')

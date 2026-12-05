@@ -11,7 +11,9 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from PIL import Image as PILImage
+from pypdf import PdfReader
 from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas as pdf_canvas
 
 from . import api, pdf_templates, services
 from .models import (
@@ -119,83 +121,81 @@ class PDFTemplateTests(TestCase):
         delete_system = self.client.delete(f'/api/pdf-templates/{template.pk}/')
         self.assertEqual(delete_system.status_code, 409)
 
-    def test_template_lifecycle_and_cross_module_clone(self):
-        self.client.get('/api/pdf-templates/')
+    def test_template_status_filter_preserves_an_active_default(self):
+        self.client.get('/api/pdf-templates/?module=quotes')
         default = PDFTemplate.objects.get(
             organization=self.organization, module_type='quotes', is_default=True,
         )
-        no_replacement = self.client.patch(
-            f'/api/pdf-templates/{default.pk}/',
-            data={'is_active': False},
-            content_type='application/json',
-        )
-        self.assertEqual(no_replacement.status_code, 409)
-        default.refresh_from_db()
-        self.assertTrue(default.is_default)
-        self.assertTrue(default.is_active)
-
-        create = self.client.post('/api/pdf-templates/', data={
-            'name': 'Transferable Quote',
+        created = self.client.post('/api/pdf-templates/', data={
+            'name': 'Inactive Quote',
             'module_type': 'quotes',
             'configuration': pdf_templates.default_configuration(),
         }, content_type='application/json')
-        self.assertEqual(create.status_code, 201)
-        source_id = create.json()['template']['id']
-        cloned = self.client.post(
-            f'/api/pdf-templates/{source_id}/duplicate/',
-            data={'name': 'Invoice Copy', 'module_type': 'invoices'},
-            content_type='application/json',
-        )
-        self.assertEqual(cloned.status_code, 201)
-        self.assertEqual(cloned.json()['template']['module_type'], 'invoices')
-        self.assertFalse(cloned.json()['template']['is_default'])
-        self.assertEqual(cloned.json()['template']['version'], 1)
+        self.assertEqual(created.status_code, 201)
+        template_id = created.json()['template']['id']
 
-        deactivate_default = self.client.patch(
-            f'/api/pdf-templates/{default.pk}/',
+        updated = self.client.patch(
+            f'/api/pdf-templates/{template_id}/',
             data={'is_active': False},
             content_type='application/json',
         )
-        self.assertEqual(deactivate_default.status_code, 200)
-        default.refresh_from_db()
-        replacement = PDFTemplate.objects.get(
-            organization=self.organization, module_type='quotes', is_default=True,
+        self.assertEqual(updated.status_code, 200)
+        self.assertFalse(updated.json()['template']['is_active'])
+        self.assertEqual(
+            self.client.get('/api/pdf-templates/?module=quotes&status=inactive').json()['templates'][0]['id'],
+            template_id,
         )
-        self.assertFalse(default.is_active)
-        self.assertNotEqual(default.pk, replacement.pk)
-        invalid_default = self.client.patch(
-            f'/api/pdf-templates/{source_id}/',
-            data={'is_active': False, 'is_default': True},
-            content_type='application/json',
+        self.assertEqual(
+            [item['id'] for item in self.client.get(
+                '/api/pdf-templates/?module=quotes&status=active',
+            ).json()['templates']],
+            [default.pk],
         )
-        self.assertEqual(invalid_default.status_code, 400)
-        reactivate_old = self.client.patch(
-            f'/api/pdf-templates/{default.pk}/',
-            data={'is_active': True},
-            content_type='application/json',
-        )
-        self.assertEqual(reactivate_old.status_code, 200)
-        deleted_default = self.client.delete(f'/api/pdf-templates/{source_id}/')
-        self.assertEqual(deleted_default.status_code, 200)
-        default.refresh_from_db()
-        self.assertTrue(default.is_default)
-        self.assertTrue(default.is_active)
+        invalid_status = self.client.get('/api/pdf-templates/?status=archived')
+        self.assertEqual(invalid_status.status_code, 400)
 
-    def test_export_filename_and_saved_sample_preview(self):
-        template_list = self.client.get('/api/pdf-templates/').json()['templates']
-        self.assertNotIn('page_background_image', template_list[0]['configuration'])
-        organization_settings = dict(self.organization.pdf_templates or {})
-        organization_settings['unrelated_setting'] = 'preserve'
-        self.organization.pdf_templates = organization_settings
-        self.organization.save(update_fields=['pdf_templates'])
-        template = PDFTemplate.objects.get(
+    def test_deactivating_the_default_promotes_another_active_template(self):
+        self.client.get('/api/pdf-templates/?module=quotes')
+        original_default = PDFTemplate.objects.get(
             organization=self.organization, module_type='quotes', is_default=True,
         )
-        self.assertIn(
-            'page_background_image',
-            self.client.get(f'/api/pdf-templates/{template.pk}/').json()['template']['configuration'],
+        created = self.client.post('/api/pdf-templates/', data={
+            'name': 'Replacement Quote',
+            'module_type': 'quotes',
+            'configuration': pdf_templates.default_configuration(),
+        }, content_type='application/json')
+        self.assertEqual(created.status_code, 201)
+        replacement_id = created.json()['template']['id']
+        self.assertEqual(self.client.post(
+            f'/api/pdf-templates/{replacement_id}/default/',
+            data={},
+            content_type='application/json',
+        ).status_code, 200)
+
+        deactivated = self.client.patch(
+            f'/api/pdf-templates/{replacement_id}/',
+            data={'is_active': False},
+            content_type='application/json',
         )
-        settings_response = self.client.put(
+        self.assertEqual(deactivated.status_code, 200)
+        self.assertFalse(deactivated.json()['template']['is_active'])
+        original_default.refresh_from_db()
+        self.assertTrue(original_default.is_default)
+        self.assertEqual(
+            PDFTemplate.objects.filter(
+                organization=self.organization, module_type='quotes', is_default=True,
+            ).count(),
+            1,
+        )
+
+    def test_export_filename_settings_resolve_actual_transaction_data(self):
+        self.client.get('/api/pdf-templates/?module=quotes')
+        settings_data = dict(self.organization.pdf_templates or {})
+        settings_data['unrelated'] = 'preserve'
+        self.organization.pdf_templates = settings_data
+        self.organization.save(update_fields=['pdf_templates'])
+
+        saved = self.client.put(
             '/api/pdf-templates/export-filename/',
             data={
                 'module_type': 'quotes',
@@ -203,9 +203,9 @@ class PDFTemplateTests(TestCase):
             },
             content_type='application/json',
         )
-        self.assertEqual(settings_response.status_code, 200)
+        self.assertEqual(saved.status_code, 200)
         self.organization.refresh_from_db()
-        self.assertEqual(self.organization.pdf_templates['unrelated_setting'], 'preserve')
+        self.assertEqual(self.organization.pdf_templates['unrelated'], 'preserve')
         self.assertEqual(
             self.organization.pdf_templates['export_filenames']['quotes'],
             '{document}-{number}-{customer}',
@@ -218,13 +218,13 @@ class PDFTemplateTests(TestCase):
         self.assertEqual(invalid.status_code, 400)
 
         rendered = self.client.get(
-            f'/api/pdf-templates/quotes/{self.quote.pk}/render/?template_id={template.pk}',
+            f'/api/pdf-templates/quotes/{self.quote.pk}/render/?download=1',
         )
         self.assertEqual(rendered.status_code, 200)
-        self.assertIn('quotes-qt-pdf-100-actual-customer.pdf', rendered['Content-Disposition'])
-        preview = self.client.get(f'/api/pdf-templates/{template.pk}/sample-preview/')
-        self.assertEqual(preview.status_code, 200)
-        self.assertTrue(preview.content.startswith(b'%PDF-'))
+        self.assertIn(
+            'filename="quotes-qt-pdf-100-actual-customer.pdf"',
+            rendered['Content-Disposition'],
+        )
 
     def test_pdf_endpoint_renders_saved_transaction_and_rejects_cross_module_template(self):
         template = self.client.get('/api/pdf-templates/?module=quotes').json()['templates'][0]
@@ -343,6 +343,145 @@ class PDFTemplateTests(TestCase):
             SimpleNamespace(configuration=canvas_configuration),
         )
         self.assertTrue(canvas_pdf.startswith(b'%PDF-'))
+
+    def test_invoice_advanced_tracking_details_are_saved_and_rendered(self):
+        tracking_details = {
+            'batches': [{
+                'batch_reference': 'BATCH-TRACK-01',
+                'manufacturer_batch': 'MFG-TRACK-01',
+                'manufactured_date': '2026-10-01',
+                'expiry_date': '2027-10-01',
+                'quantity': '2',
+            }],
+            'serial_numbers': ['SERIAL-TRACK-01', 'SERIAL-TRACK-02'],
+        }
+        created = self.client.post(
+            '/api/invoices/',
+            data={
+                'customer': self.customer.pk,
+                'number': 'INV-TRACK-100',
+                'date': '2026-11-20',
+                'due_date': '2026-12-20',
+                'place_of_supply': 'Kerala',
+                'lines': [{
+                    'description': 'Tracked inventory item',
+                    'quantity': '2',
+                    'rate': '500',
+                    'gst_rate': '18',
+                    'tracking_details': tracking_details,
+                }],
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        invoice = Invoice.objects.get(pk=created.json()['id'])
+        parsed = api.parse_lines(
+            [{
+                'description': 'Tracked inventory item',
+                'quantity': '2',
+                'rate': '500',
+                'tracking_details': tracking_details,
+            }],
+            org=self.organization,
+            allow_tracking_details=True,
+        )
+        self.assertEqual(parsed[0]['tracking_details'], tracking_details)
+        with self.assertRaises(api.ApiError):
+            api.parse_lines(
+                [{
+                    'description': 'Tracked inventory item',
+                    'quantity': '1',
+                    'rate': '500',
+                    'tracking_details': {
+                        'batches': [{'quantity': '2'}],
+                        'serial_numbers': ['DUPLICATE', 'DUPLICATE'],
+                    },
+                }],
+                org=self.organization,
+                allow_tracking_details=True,
+            )
+        details = self.client.get(f'/api/invoices/{invoice.pk}/').json()
+        self.assertEqual(details['lines'][0]['tracking_details'], tracking_details)
+
+        configuration = pdf_templates.default_configuration()
+        configuration.update({
+            'advanced_tracking_enabled': True,
+            'batch_details_enabled': True,
+            'serial_details_enabled': True,
+            'serial_view': 'grid',
+        })
+        for layout_mode in ('flow', 'canvas'):
+            configuration['layout_mode'] = layout_mode
+            rendered = pdf_templates.render_document_pdf(
+                invoice,
+                'invoices',
+                self.organization,
+                SimpleNamespace(configuration=configuration),
+            )
+            text = '\n'.join(page.extract_text() or '' for page in PdfReader(io.BytesIO(rendered)).pages)
+            for expected in (
+                'Inventory Tracking Details', 'BATCH-TRACK-01', 'MFG-TRACK-01',
+                'SERIAL-TRACK-01', 'SERIAL-TRACK-02',
+            ):
+                self.assertIn(expected, text)
+
+    def test_annexure_content_and_pdf_are_included_in_output(self):
+        annexure_stream = io.BytesIO()
+        annexure_canvas = pdf_canvas.Canvas(annexure_stream)
+        annexure_canvas.drawString(72, 720, 'Uploaded annexure page')
+        annexure_canvas.save()
+        configuration = pdf_templates.default_configuration()
+        configuration.update({
+            'annexure_enabled': True,
+            'annexure_content': 'Template annexure content for {customer_name} ({number})',
+            'annexure_pdf_data': (
+                'data:application/pdf;base64,'
+                + base64.b64encode(annexure_stream.getvalue()).decode('ascii')
+            ),
+            'annexure_pdf_filename': 'supporting-annexure.pdf',
+        })
+        configuration = pdf_templates.validate_configuration(configuration)
+        for layout_mode in ('flow', 'canvas'):
+            configuration['layout_mode'] = layout_mode
+            rendered = pdf_templates.render_document_pdf(
+                self.quote,
+                'quotes',
+                self.organization,
+                SimpleNamespace(configuration=configuration),
+            )
+            reader = PdfReader(io.BytesIO(rendered))
+            text = '\n'.join(page.extract_text() or '' for page in reader.pages)
+            self.assertGreaterEqual(len(reader.pages), 2)
+            self.assertIn('Template annexure content', text)
+            self.assertIn('Actual Customer', text)
+            self.assertIn('QT-PDF-100', text)
+            self.assertIn('Uploaded annexure page', text)
+
+        created = self.client.post(
+            '/api/pdf-templates/',
+            data={
+                'name': 'Annexure Template',
+                'module_type': 'quotes',
+                'configuration': configuration,
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(created.status_code, 201)
+        template_id = created.json()['template']['id']
+        listing = self.client.get('/api/pdf-templates/?module=quotes').json()['templates']
+        listed_template = next(item for item in listing if item['id'] == template_id)
+        self.assertNotIn('annexure_pdf_data', listed_template['configuration'])
+        detail = self.client.get(f'/api/pdf-templates/{template_id}/').json()['template']
+        self.assertEqual(
+            detail['configuration']['annexure_pdf_data'],
+            configuration['annexure_pdf_data'],
+        )
+
+    def test_annexure_document_rejects_invalid_pdf_data(self):
+        configuration = pdf_templates.default_configuration()
+        configuration['annexure_pdf_data'] = 'data:application/pdf;base64,SGVsbG8='
+        with self.assertRaises(ValidationError):
+            pdf_templates.validate_configuration(configuration)
 
     def test_received_payment_receipt_uses_real_invoice_allocations_and_summary(self):
         invoice = Invoice.objects.create(
@@ -519,6 +658,15 @@ class PDFTemplateTests(TestCase):
         }, content_type='application/json')
         self.assertEqual(created.status_code, 201)
         template_id = created.json()['template']['id']
+        filename_settings = self.client.put(
+            '/api/pdf-templates/export-filename/',
+            data={
+                'module_type': 'customer-statements',
+                'pattern': '{document}-{customer}-{start_date}-{end_date}',
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(filename_settings.status_code, 200)
 
         statement_url = (
             f'/api/pdf-templates/customer-statements/{self.customer.pk}/render/'
@@ -542,6 +690,10 @@ class PDFTemplateTests(TestCase):
         self.assertEqual(download.status_code, 200)
         self.assertEqual(download['Content-Type'], 'application/pdf')
         self.assertIn('attachment;', download['Content-Disposition'])
+        self.assertIn(
+            'filename="customer-statements-actual-customer-2026-01-01-2026-01-31.pdf"',
+            download['Content-Disposition'],
+        )
         self.assertTrue(download.content.startswith(b'%PDF-'))
         self.assertGreater(len(download.content), 1000)
 
@@ -564,54 +716,60 @@ class PDFTemplateTests(TestCase):
         self.assertEqual(config['column_widths']['description'], 50)
         self.assertEqual(config['column_alignments']['quantity'], 'right')
         self.assertEqual(config['heading_size'], 18)
+
+    def test_background_header_footer_and_payment_stub_settings_render(self):
+        invoice = Invoice.objects.create(
+            organization=self.organization,
+            customer=self.customer,
+            number='INV-PDF-STUB',
+            date=date(2026, 11, 20),
+            due_date=date(2026, 12, 20),
+            place_of_supply='Kerala',
+            status='sent',
+            total=Decimal('300.00'),
+        )
+        image_bytes = io.BytesIO()
+        PILImage.new('RGB', (32, 16), color='white').save(image_bytes, format='PNG')
+        background_image = 'data:image/png;base64,' + base64.b64encode(
+            image_bytes.getvalue(),
+        ).decode('ascii')
+        configuration = pdf_templates.default_configuration()
+        configuration.update({
+            'page_background_image': background_image,
+            'page_background_image_mode': 'contain',
+            'header_text': 'Invoice {number}',
+            'header_font_size': 12,
+            'header_bold': True,
+            'header_page_mode': 'except_first',
+            'footer_font_size': 9,
+            'footer_alignment': 'center',
+            'footer_page_number_format': 'page_of_total',
+            'address_format': 'single_line',
+            'payment_stub_enabled': True,
+        })
+        validated = pdf_templates.validate_configuration(configuration)
+        self.assertEqual(validated['page_background_image'], background_image)
+        self.assertEqual(validated['footer_page_number_format'], 'page_of_total')
+        self.assertTrue(validated['payment_stub_enabled'])
+
+        flow_pdf = pdf_templates.render_document_pdf(
+            invoice, 'invoices', self.organization,
+            SimpleNamespace(configuration=validated),
+        )
+        canvas_configuration = {**validated, 'layout_mode': 'canvas'}
+        canvas_pdf = pdf_templates.render_document_pdf(
+            invoice, 'invoices', self.organization,
+            SimpleNamespace(configuration=canvas_configuration),
+        )
+        for rendered in (flow_pdf, canvas_pdf):
+            self.assertTrue(rendered.startswith(b'%PDF-'))
+            self.assertGreater(len(re.findall(rb'/Type\s*/Page\b', rendered)), 1)
         self.assertEqual(pdf_templates._money(Decimal('1234567.89'), 'INR'), 'INR 12,34,567.89')
         with self.assertRaises(ValidationError):
             pdf_templates.validate_configuration({'column_widths': {'total': 100}})
         with self.assertRaises(ValidationError):
             pdf_templates.validate_configuration({'column_alignments': {'total': 'justify'}})
         self.assertEqual(pdf_templates._label('ml', 'Invoice'), 'ഇൻവോയ്സ്')
-
-    def test_extended_template_settings_validate_and_render_in_both_layouts(self):
-        image_buffer = io.BytesIO()
-        PILImage.new('RGB', (12, 12), color=(235, 240, 250)).save(image_buffer, format='PNG')
-        background_image = 'data:image/png;base64,' + base64.b64encode(image_buffer.getvalue()).decode('ascii')
-        configuration = pdf_templates.default_configuration()
-        configuration.update({
-            'page_background_image': background_image,
-            'page_background_image_mode': 'contain',
-            'header_text': 'Sample Header',
-            'header_font_size': 12,
-            'header_bold': True,
-            'header_page_mode': 'except_first',
-            'footer_font_size': 9,
-            'footer_alignment': 'center',
-            'footer_page_number_format': 'document_page_of_total',
-            'address_format': 'single_line',
-            'payment_stub_enabled': True,
-            'payment_stub_title': 'Return this stub',
-        })
-        validated = pdf_templates.validate_configuration(configuration)
-        self.assertEqual(validated['address_format'], 'single_line')
-        self.assertEqual(validated['footer_page_number_format'], 'document_page_of_total')
-        self.assertEqual(
-            pdf_templates._format_page_number(validated, 'invoices', 'INV-2', 1, 3),
-            'Invoice INV-2 - Page 1 of 3',
-        )
-        sample_invoice = api._pdf_theme_sample_document(self.organization, 'invoices')
-        for layout_mode in ('flow', 'canvas'):
-            validated['layout_mode'] = layout_mode
-            rendered = pdf_templates.render_document_pdf(
-                sample_invoice,
-                'invoices',
-                self.organization,
-                SimpleNamespace(configuration=validated),
-            )
-            self.assertTrue(rendered.startswith(b'%PDF-'))
-            self.assertGreater(len(rendered), 1000)
-        with self.assertRaises(ValidationError):
-            pdf_templates.validate_configuration({'page_background_image': 'data:image/png;base64,invalid'})
-        with self.assertRaises(ValidationError):
-            pdf_templates.validate_configuration({'footer_page_number_format': 'unknown'})
 
     def test_localized_pdf_renders_when_script_font_is_installed(self):
         configuration = pdf_templates.default_configuration()

@@ -10932,12 +10932,20 @@ async function expenseForm(id, cloneData = null) {
   const initialExpenseVendor = vendors.find(v => String(v.id) === String(existing?.vendor_id || existing?.vendor || ''))
     || existing?.party_details;
   const expBusinessLocationId = defaultBusinessLocationId(expLocations, existing?.business_location_id, !id);
-  const expAccounts = accounts.filter(account => account.type === 'expense');
-  if (!expAccounts.length && (existing?.expense_mode || 'single') !== 'mileage') {
-    throw new Error('Add an active expense account in Chart of Accounts before recording an expense.');
+  const expenseAccountGroups = [
+    { type: 'expense', label: 'Expense' },
+    { type: 'liability', label: 'Liability' },
+    { type: 'asset', label: 'Asset' },
+  ].map(group => ({
+    ...group,
+    accounts: accounts.filter(account => account.type === group.type),
+  }));
+  const eligibleExpenseAccounts = expenseAccountGroups.flatMap(group => group.accounts);
+  if (!eligibleExpenseAccounts.length && (requestedMode || existing?.expense_mode || 'single') !== 'mileage') {
+    throw new Error('Add an active expense, liability, or asset account in Chart of Accounts before recording an expense.');
   }
   const o = existing || {
-    date: APP.today, number: '', expense_account_id: expAccounts[0]?.id || '', vendor_id: '',
+    date: APP.today, number: '', expense_account_id: eligibleExpenseAccounts[0]?.id || '', vendor_id: '',
     customer_id: '', input_amount: '', amount: '', gst_rate: '0', tax_name: '',
     paid_through: 'Bank Account', bank_account_id: '', paid_through_account_id: '',
     reference: '', notes: '', branch: '', location: 'HO Kottayam', project_id: '',
@@ -10966,11 +10974,13 @@ async function expenseForm(id, cloneData = null) {
   const optionHtml = (items, selected, getLabel) => items.map(item =>
     `<option value="${esc(item.id)}" ${String(item.id) === String(selected || '') ? 'selected' : ''}>${esc(getLabel(item))}</option>`
   ).join('');
-  const expenseAccountOptions = expAccounts.map(account => {
-    const parentPrefix = account.parent_id ? '  - ' : '';
-    const label = `${account.code ? account.code + ' - ' : ''}${parentPrefix}${account.name}`;
-    return `<option value="${account.id}" data-search="${esc(`${account.code} ${account.name}`.toLowerCase())}" ${String(account.id) === String(o.expense_account_id || o.expense_account || '') ? 'selected' : ''}>${esc(label)}</option>`;
-  }).join('');
+  const expenseAccountOptions = selectedAccountId => expenseAccountGroups
+    .filter(group => group.accounts.length)
+    .map(group => `<optgroup label="${group.label}">${group.accounts.map(account => {
+      const parentPrefix = account.parent_id ? '  - ' : '';
+      const label = `${account.code ? account.code + ' - ' : ''}${parentPrefix}${account.name}`;
+      return `<option value="${account.id}" data-search="${esc(`${group.label} ${account.code} ${account.name}`.toLowerCase())}" ${String(account.id) === String(selectedAccountId || '') ? 'selected' : ''}>${esc(label)}</option>`;
+    }).join('')}</optgroup>`).join('');
   const paymentAccountOptions = accounts
     .filter(account => ['asset', 'liability', 'equity'].includes(account.type))
     .map(account => {
@@ -11008,9 +11018,7 @@ async function expenseForm(id, cloneData = null) {
 
   const lineRow = (line = {}) => `
     <tr class="exp-line-row">
-      <td><select class="in exp-line-account" aria-label="Expense account">${expAccounts.map(account =>
-        `<option value="${account.id}" ${String(line.expense_account_id || '') === String(account.id) ? 'selected' : ''}>${esc(`${account.code ? account.code + ' - ' : ''}${account.name}`)}</option>`
-      ).join('')}</select></td>
+      <td><select class="in exp-line-account" aria-label="Expense account"><option value="">Select Account</option>${expenseAccountOptions(line.expense_account_id)}</select></td>
       <td><input class="in exp-line-description" value="${esc(line.description || '')}" maxlength="500" placeholder="Description"></td>
       <td><select class="in exp-line-tax">${taxSelectHtml(line.tax_name, line.gst_rate)}</select></td>
       <td><input class="in exp-line-amount" type="number" step="0.01" min="0.01" value="${esc(line.input_amount ?? line.amount ?? '')}" placeholder="0.00"></td>
@@ -11089,7 +11097,7 @@ async function expenseForm(id, cloneData = null) {
                     <input class="in exp-search" id="exp-account-search" type="search" placeholder="Search accounts..." aria-label="Search expense accounts">
                     <select class="in" id="exp-account" name="expense_account" required>
                       <option value="">Select Expense Account</option>
-                      ${expenseAccountOptions}
+                      ${expenseAccountOptions(o.expense_account_id || o.expense_account)}
                       <option value="__new_account__">+ New Account</option>
                     </select>
                   </div>
@@ -11518,7 +11526,9 @@ async function expenseForm(id, cloneData = null) {
           calcSummary();
         }
       });
-      $('#exp-add-line', form).addEventListener('click', () => addLine({ expense_account_id: expAccounts[0]?.id }));
+      $('#exp-add-line', form).addEventListener('click', () => addLine({
+        expense_account_id: $('#exp-account', form)?.value || eligibleExpenseAccounts[0]?.id,
+      }));
 
       const setVendor = vendor => {
         const treatment = $('#exp-vendor-gst-treatment', form);
@@ -11555,8 +11565,21 @@ async function expenseForm(id, cloneData = null) {
         if ($('#exp-account', form).value !== '__new_account__') return;
         accountForm(null, account => {
           if (!account?.id) return;
-          expAccounts.push(account);
-          $('#exp-account', form).add(new Option(`${account.code ? account.code + ' - ' : ''}${account.name}`, account.id, true, true));
+          const accountType = account.type || account.account_type;
+          const accountGroup = expenseAccountGroups.find(group => group.type === accountType);
+          if (!accountGroup) {
+            toast('Choose an expense, liability, or asset account for this transaction.', 'err');
+            return;
+          }
+          accountGroup.accounts.push(account);
+          const accountSelect = $('#exp-account', form);
+          accountSelect.innerHTML = `<option value="">Select Expense Account</option>${expenseAccountOptions(account.id)}<option value="__new_account__">+ New Account</option>`;
+          accountSelect.value = String(account.id);
+          $$('.exp-line-account', form).forEach(select => {
+            const selectedAccountId = select.value;
+            select.innerHTML = `<option value="">Select Account</option>${expenseAccountOptions(selectedAccountId)}`;
+            select.value = selectedAccountId;
+          });
         });
       });
 
@@ -15374,6 +15397,23 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   });
 
   tbody.addEventListener('click', e => {
+    const addTrackingBatch = e.target.closest('[data-add-tracking-batch]');
+    if (addTrackingBatch) {
+      const batchContainer = addTrackingBatch.closest('.invoice-line-tracking')
+        ?.querySelector('.invoice-tracking-batches');
+      if (!batchContainer) return;
+      if (batchContainer.children.length >= 100) {
+        toast('A maximum of 100 batch entries is allowed per line.', 'err');
+        return;
+      }
+      batchContainer.insertAdjacentHTML('beforeend', trackingBatchRowHtml());
+      return;
+    }
+    const removeTrackingBatch = e.target.closest('[data-remove-tracking-batch]');
+    if (removeTrackingBatch) {
+      removeTrackingBatch.closest('[data-tracking-batch-row]')?.remove();
+      return;
+    }
     const rm = e.target.closest('[data-rm-line]');
     if (rm) {
       if (rm.closest('tr')?.classList.contains('txn-item-section-row')) {
@@ -20785,6 +20825,52 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const invTdsSection = rec ? (rec.tds_section || '') : (srcQuote ? (srcQuote.tds_section || '') : (srcSO ? (srcSO.tds_section || '') : ''));
   const pendingFiles = [];
 
+  const trackingBatchRowHtml = (batch = {}) => `
+    <div class="invoice-tracking-batch-row" data-tracking-batch-row>
+      <input class="in" data-tracking-field="batch_reference" maxlength="60" aria-label="Batch Reference" placeholder="Batch Reference #" value="${esc(batch.batch_reference || '')}">
+      <input class="in" data-tracking-field="manufacturer_batch" maxlength="60" aria-label="Manufacturer Batch" placeholder="Manufacturer Batch #" value="${esc(batch.manufacturer_batch || '')}">
+      <input class="in" data-tracking-field="manufactured_date" type="date" aria-label="Manufactured Date" value="${esc(batch.manufactured_date || '')}">
+      <input class="in" data-tracking-field="expiry_date" type="date" aria-label="Expiry Date" value="${esc(batch.expiry_date || '')}">
+      <input class="in" data-tracking-field="quantity" type="number" min="0" step="0.001" aria-label="Batch Quantity" placeholder="Batch Qty" value="${esc(batch.quantity || '')}">
+      <button type="button" class="invoice-tracking-remove" data-remove-tracking-batch aria-label="Remove batch">×</button>
+    </div>
+  `;
+  const trackingEditorHtml = details => {
+    const tracking = details && typeof details === 'object' ? details : {};
+    const batches = Array.isArray(tracking.batches) ? tracking.batches : [];
+    const serialNumbers = Array.isArray(tracking.serial_numbers) ? tracking.serial_numbers : [];
+    return `
+      <details class="invoice-line-tracking">
+        <summary>Advanced Tracking Details</summary>
+        <div class="invoice-tracking-content">
+          <div class="invoice-tracking-batch-section">
+            <div class="invoice-tracking-heading"><strong>Batch Details</strong><button type="button" class="btn" data-add-tracking-batch>Add Batch</button></div>
+            <div class="invoice-tracking-batches">${batches.map(trackingBatchRowHtml).join('')}</div>
+          </div>
+          <label class="invoice-tracking-serial-label">Serial Number Details (one per line)
+            <textarea class="in l-tracking-serials" rows="2" maxlength="60000" aria-label="Serial numbers">${esc(serialNumbers.join('\n'))}</textarea>
+          </label>
+        </div>
+      </details>
+    `;
+  };
+  const invoiceTrackingDetailsFromRow = row => ({
+    batches: Array.from(row.querySelectorAll('[data-tracking-batch-row]')).map(batchRow => {
+      const value = field => batchRow.querySelector(`[data-tracking-field="${field}"]`).value.trim();
+      return {
+        batch_reference: value('batch_reference'),
+        manufacturer_batch: value('manufacturer_batch'),
+        manufactured_date: value('manufactured_date'),
+        expiry_date: value('expiry_date'),
+        quantity: value('quantity')
+      };
+    }).filter(batch => Object.values(batch).some(Boolean)),
+    serial_numbers: (row.querySelector('.l-tracking-serials')?.value || '')
+      .split(/\r?\n/)
+      .map(value => value.trim())
+      .filter(Boolean)
+  });
+
   const rowHtml = (l = {}) => l.row_type === 'header'
     ? renderTransactionSectionRow(l)
     : `
@@ -20804,6 +20890,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         <input class="in l-desc" aria-label="Description" placeholder="Description / details" maxlength="500" value="${esc(l.description || '')}" style="font-size:12px;padding:4px 8px;width:100%;">
         <input type="hidden" class="l-hsn" value="${esc(l.hsn_sac || '')}">
         ${renderTransactionItemDetails(l)}
+        ${trackingEditorHtml(l.tracking_details)}
       </td>
       ${renderStockQuantityCell(l, items, whList)}
       <td style="width:130px;padding:10px 8px;vertical-align:top;">
@@ -21637,6 +21724,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         discount_type: effectiveDiscType,
         discount: effectiveDiscVal,
         gst_rate: num($('.l-gst', tr).value) || 0,
+        tracking_details: invoiceTrackingDetailsFromRow(tr),
         tds_applicable: lineTdsConfig.applicable,
         tds_rate: lineTdsConfig.rate,
         tds_section: lineTdsConfig.section,

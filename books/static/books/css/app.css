@@ -5623,3 +5623,149 @@ body.in-settings .pg {
   align-items: center;
   gap: 8px;
 }
+
+.pdf-template-editor-nav {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  margin: 0 0 12px;
+  padding: 8px;
+  border: 1px solid var(--bd-glass);
+  border-radius: 8px;
+  background: var(--surface-glass-solid);
+}
+
+.pdf-template-editor-nav button {
+  flex: 0 0 auto;
+  padding: 8px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tx-muted);
+  cursor: pointer;
+}
+
+.pdf-template-editor-nav button:hover,
+.pdf-template-editor-nav button.is-active {
+  background: var(--surface-glass-subtle);
+  color: var(--accent);
+}
+
+.pdf-template-editor-nav button.is-active {
+  font-weight: 700;
+}
+
+.pdf-template-properties > h2,
+.pdf-template-properties > h3 {
+  scroll-margin-top: 18px;
+}
+
+.pdf-template-properties [id],
+.pdf-template-editor-panel [id] {
+  scroll-margin-top: 20px;
+}
+
+.pdf-template-field-block {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px !important;
+}
+
+.pdf-template-field-block .form-control {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.pdf-template-tracking-fields {
+  display: grid;
+  gap: 6px;
+}
+
+.pdf-template-annexure-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--tx-muted);
+  font-size: 12px;
+}
+
+.pdf-template-annexure-placeholder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pdf-template-annexure-placeholder-row .form-control {
+  min-width: 0;
+  flex: 1;
+}
+
+.invoice-line-tracking {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--bd);
+  border-radius: 7px;
+  background: var(--surface-glass-subtle, #f8fafc);
+}
+
+.invoice-line-tracking summary {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.invoice-tracking-content {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.invoice-tracking-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+  color: var(--tx);
+  font-size: 12px;
+}
+
+.invoice-tracking-batches {
+  display: grid;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+.invoice-tracking-batch-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(120px, 1fr)) repeat(2, minmax(135px, 1fr)) minmax(95px, .7fr) 28px;
+  align-items: center;
+  gap: 6px;
+  min-width: 760px;
+}
+
+.invoice-tracking-remove {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--card, #fff);
+  color: #dc2626;
+  cursor: pointer;
+}
+
+.invoice-tracking-serial-label {
+  display: grid;
+  gap: 5px;
+  color: var(--tx-muted);
+  font-size: 12px;
+}
+
+.invoice-tracking-serial-label textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}

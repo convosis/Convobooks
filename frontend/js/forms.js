@@ -13164,6 +13164,23 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   });
 
   tbody.addEventListener('click', e => {
+    const addTrackingBatch = e.target.closest('[data-add-tracking-batch]');
+    if (addTrackingBatch) {
+      const batchContainer = addTrackingBatch.closest('.invoice-line-tracking')
+        ?.querySelector('.invoice-tracking-batches');
+      if (!batchContainer) return;
+      if (batchContainer.children.length >= 100) {
+        toast('A maximum of 100 batch entries is allowed per line.', 'err');
+        return;
+      }
+      batchContainer.insertAdjacentHTML('beforeend', trackingBatchRowHtml());
+      return;
+    }
+    const removeTrackingBatch = e.target.closest('[data-remove-tracking-batch]');
+    if (removeTrackingBatch) {
+      removeTrackingBatch.closest('[data-tracking-batch-row]')?.remove();
+      return;
+    }
     const rm = e.target.closest('[data-rm-line]');
     if (rm) {
       if ($$('.ln-rec', tbody).length > 1) {
@@ -18272,6 +18289,52 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const invTdsSection = rec ? (rec.tds_section || '') : (srcQuote ? (srcQuote.tds_section || '') : (srcSO ? (srcSO.tds_section || '') : ''));
   const pendingFiles = [];
 
+  const trackingBatchRowHtml = (batch = {}) => `
+    <div class="invoice-tracking-batch-row" data-tracking-batch-row>
+      <input class="in" data-tracking-field="batch_reference" maxlength="60" aria-label="Batch Reference" placeholder="Batch Reference #" value="${esc(batch.batch_reference || '')}">
+      <input class="in" data-tracking-field="manufacturer_batch" maxlength="60" aria-label="Manufacturer Batch" placeholder="Manufacturer Batch #" value="${esc(batch.manufacturer_batch || '')}">
+      <input class="in" data-tracking-field="manufactured_date" type="date" aria-label="Manufactured Date" value="${esc(batch.manufactured_date || '')}">
+      <input class="in" data-tracking-field="expiry_date" type="date" aria-label="Expiry Date" value="${esc(batch.expiry_date || '')}">
+      <input class="in" data-tracking-field="quantity" type="number" min="0" step="0.001" aria-label="Batch Quantity" placeholder="Batch Qty" value="${esc(batch.quantity || '')}">
+      <button type="button" class="invoice-tracking-remove" data-remove-tracking-batch aria-label="Remove batch">×</button>
+    </div>
+  `;
+  const trackingEditorHtml = details => {
+    const tracking = details && typeof details === 'object' ? details : {};
+    const batches = Array.isArray(tracking.batches) ? tracking.batches : [];
+    const serialNumbers = Array.isArray(tracking.serial_numbers) ? tracking.serial_numbers : [];
+    return `
+      <details class="invoice-line-tracking">
+        <summary>Advanced Tracking Details</summary>
+        <div class="invoice-tracking-content">
+          <div class="invoice-tracking-batch-section">
+            <div class="invoice-tracking-heading"><strong>Batch Details</strong><button type="button" class="btn" data-add-tracking-batch>Add Batch</button></div>
+            <div class="invoice-tracking-batches">${batches.map(trackingBatchRowHtml).join('')}</div>
+          </div>
+          <label class="invoice-tracking-serial-label">Serial Number Details (one per line)
+            <textarea class="in l-tracking-serials" rows="2" maxlength="60000" aria-label="Serial numbers">${esc(serialNumbers.join('\n'))}</textarea>
+          </label>
+        </div>
+      </details>
+    `;
+  };
+  const invoiceTrackingDetailsFromRow = row => ({
+    batches: Array.from(row.querySelectorAll('[data-tracking-batch-row]')).map(batchRow => {
+      const value = field => batchRow.querySelector(`[data-tracking-field="${field}"]`).value.trim();
+      return {
+        batch_reference: value('batch_reference'),
+        manufacturer_batch: value('manufacturer_batch'),
+        manufactured_date: value('manufactured_date'),
+        expiry_date: value('expiry_date'),
+        quantity: value('quantity')
+      };
+    }).filter(batch => Object.values(batch).some(Boolean)),
+    serial_numbers: (row.querySelector('.l-tracking-serials')?.value || '')
+      .split(/\r?\n/)
+      .map(value => value.trim())
+      .filter(Boolean)
+  });
+
   const rowHtml = (l = {}) => `
     <tr class="ln-invoice" style="border-bottom:1px solid var(--bd);">
       <td style="width:40px;text-align:center;padding:10px 4px;vertical-align:top;">
@@ -18288,6 +18351,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         </select>
         <input class="in l-desc" aria-label="Description" placeholder="Description / details" maxlength="500" value="${esc(l.description || '')}" style="font-size:12px;padding:4px 8px;width:100%;">
         <input type="hidden" class="l-hsn" value="${esc(l.hsn_sac || '')}">
+        ${trackingEditorHtml(l.tracking_details)}
       </td>
       ${renderStockQuantityCell(l, items, whList)}
       <td style="width:130px;padding:10px 8px;vertical-align:top;">
@@ -19072,6 +19136,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         discount_type: effectiveDiscType,
         discount: effectiveDiscVal,
         gst_rate: num($('.l-gst', tr).value) || 0,
+        tracking_details: invoiceTrackingDetailsFromRow(tr),
         tds_applicable: lineTdsConfig.applicable,
         tds_rate: lineTdsConfig.rate,
         tds_section: lineTdsConfig.section
