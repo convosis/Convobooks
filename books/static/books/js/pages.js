@@ -4461,6 +4461,118 @@ async function ensureScheduleEmailMenu(root) {
   });
 }
 
+const toolbarMenuTriggers = new WeakMap();
+const toolbarMenuDismissHandlers = new WeakMap();
+
+function isToolbarMenuOpen(menu) {
+  return (typeof menu.showPopover === 'function' && menu.matches(':popover-open')) || menu.style.display === 'flex';
+}
+
+function closeToolbarMenus(root) {
+  (root || document).querySelectorAll('.tb-pop-menu').forEach(menu => {
+    if (typeof menu.hidePopover === 'function' && menu.matches(':popover-open')) {
+      menu.hidePopover();
+      menu.style.removeProperty('display');
+    } else {
+      menu.style.display = 'none';
+    }
+    const trigger = toolbarMenuTriggers.get(menu);
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    const dismissHandler = toolbarMenuDismissHandlers.get(menu);
+    if (dismissHandler) {
+      document.removeEventListener('pointerdown', dismissHandler, true);
+      toolbarMenuDismissHandlers.delete(menu);
+    }
+  });
+}
+
+function openToolbarMenu(menu, trigger) {
+  const supportsPopover = typeof menu.showPopover === 'function';
+  toolbarMenuTriggers.set(menu, trigger);
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-expanded', 'true');
+  trigger.setAttribute('aria-controls', menu.id);
+  menu.setAttribute('role', 'menu');
+  menu.querySelectorAll('button:not([disabled])').forEach(item => item.setAttribute('role', 'menuitem'));
+  menu.style.position = 'fixed';
+  menu.style.inset = 'auto';
+  menu.style.margin = '0';
+  menu.style.right = 'auto';
+  menu.style.top = '0';
+  menu.style.left = '0';
+  menu.style.maxHeight = 'calc(100dvh - 16px)';
+  menu.style.maxWidth = 'calc(100vw - 16px)';
+  menu.style.overflowY = 'auto';
+
+  if (supportsPopover) {
+    menu.setAttribute('popover', 'auto');
+    menu.style.removeProperty('display');
+    if (!menu.dataset.toolbarPopoverReady) {
+      menu.addEventListener('toggle', () => {
+        if (!menu.matches(':popover-open')) {
+          const currentTrigger = toolbarMenuTriggers.get(menu);
+          if (currentTrigger) currentTrigger.setAttribute('aria-expanded', 'false');
+        }
+      });
+      menu.dataset.toolbarPopoverReady = 'true';
+    }
+    menu.showPopover();
+  } else {
+    menu.style.display = 'flex';
+    const dismissHandler = event => {
+      if (menu.contains(event.target) || trigger.contains(event.target)) return;
+      closeToolbarMenus(menu.parentElement);
+    };
+    toolbarMenuDismissHandlers.set(menu, dismissHandler);
+    document.addEventListener('pointerdown', dismissHandler, true);
+  }
+
+  const triggerRect = trigger.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth;
+  const viewportHeight = window.innerHeight;
+  const left = Math.max(8, Math.min(triggerRect.right - menuRect.width, viewportWidth - menuRect.width - 8));
+  const below = Math.max(0, viewportHeight - triggerRect.bottom - 8);
+  const above = Math.max(0, triggerRect.top - 8);
+  const openBelow = menuRect.height <= below || below >= above;
+  menu.style.maxHeight = `${Math.max(0, (openBelow ? below : above) - 4)}px`;
+  const fittedMenuRect = menu.getBoundingClientRect();
+  const top = openBelow
+    ? triggerRect.bottom + 4
+    : Math.max(8, triggerRect.top - fittedMenuRect.height - 4);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+function handleToolbarMenuKeydown(event) {
+  const targetMenu = event.target.closest('.tb-pop-menu');
+  const menu = targetMenu || (event.key === 'Escape'
+    ? Array.from(event.currentTarget.querySelectorAll('.tb-pop-menu')).find(isToolbarMenuOpen)
+    : null);
+  if (!menu || (!targetMenu && event.key !== 'Escape')) return;
+  const items = Array.from(menu.querySelectorAll('button:not(:disabled)'));
+  const currentIndex = items.indexOf(event.target.closest('button'));
+  if (!items.length) return;
+
+  let nextIndex;
+  if (event.key === 'ArrowDown') nextIndex = (currentIndex + 1 + items.length) % items.length;
+  else if (event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + items.length) % items.length;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = items.length - 1;
+  else if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeToolbarMenus(menu.parentElement);
+    const trigger = toolbarMenuTriggers.get(menu);
+    if (trigger) trigger.focus();
+    return;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  items[nextIndex].focus();
+}
+
 function ensureCommunicationStyles() {
   if (document.getElementById('communication-composer-styles')) return;
   const style = document.createElement('style');
@@ -5346,7 +5458,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const attCount = (d.attachments ? d.attachments.length : (d.attachment_count || 0));
 
     detailBox.innerHTML = `
-      <div class="doc-detail-bar${inv ? ' invoice-preview-toolbar' : ''}">
+      <div class="doc-detail-bar doc-preview-toolbar${inv ? ' invoice-preview-toolbar' : ''}">
         <div class="doc-detail-title-grp">
           ${inv ? '' : `<h1 class="doc-detail-title">${esc(d.number || d.profile_name || 'Document')}</h1>`}
           <div class="doc-detail-actions">
@@ -5684,13 +5796,16 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       ensureScheduleEmailMenu(root);
       const menuId = popBtn.dataset.popToggle;
       const popMenu = root.querySelector('#' + menuId);
-      const isOpen = popMenu && popMenu.style.display === 'block';
-      root.querySelectorAll('.tb-pop-menu').forEach(p => { p.style.display = 'none'; });
-      if (popMenu && !isOpen) popMenu.style.display = 'block';
+      const isOpen = popMenu && isToolbarMenuOpen(popMenu);
+      closeToolbarMenus(root);
+      if (popMenu && !isOpen) {
+        openToolbarMenu(popMenu, popBtn);
+        if (e.detail === 0) popMenu.querySelector('button:not(:disabled)')?.focus();
+      }
       return;
     }
     if (!e.target.closest('.tb-dropdown-wrap')) {
-      root.querySelectorAll('.tb-pop-menu').forEach(p => { p.style.display = 'none'; });
+      closeToolbarMenus(root);
     }
     const relCard = e.target.closest('.workflow-doc-link-card');
     if (relCard) {
@@ -5735,7 +5850,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     }
     const actBtn = e.target.closest('[data-act]');
     if (actBtn && curDoc) {
-      root.querySelectorAll('.tb-pop-menu').forEach(p => { p.style.display = 'none'; });
+      closeToolbarMenus(root);
       const act = actBtn.dataset.act;
       const d = curDoc;
 
@@ -6095,6 +6210,8 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     });
   }
   root.addEventListener('keydown', e => {
+    handleToolbarMenuKeydown(e);
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape' && curDoc && !document.querySelector('.modal-backdrop, .custom-modal-overlay')) {
       e.preventDefault();
       if (closeSalesDocumentPreview(kind)) return;
@@ -6219,7 +6336,7 @@ async function docDetail(kind, id) {
   const m = Modal.open({
     title: `${isRetainer ? 'Retainer Invoice' : inv ? 'Invoice' : 'Bill'} ${d.number}`, wide: true,
     body: `
-      <div class="doc-detail-actions" style="display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+      <div class="doc-detail-actions doc-preview-toolbar" style="margin-bottom:12px;">
         ${inv ? `
           <button class="btn" type="button" data-do="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
           <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
@@ -6316,13 +6433,16 @@ async function docDetail(kind, id) {
       ensureScheduleEmailMenu(m.el);
       const menuId = popBtn.dataset.popToggle;
       const popMenu = m.el.querySelector('#' + menuId);
-      const isOpen = popMenu && popMenu.style.display === 'block';
-      m.el.querySelectorAll('.tb-pop-menu').forEach(p => { p.style.display = 'none'; });
-      if (popMenu && !isOpen) popMenu.style.display = 'block';
+      const isOpen = popMenu && isToolbarMenuOpen(popMenu);
+      closeToolbarMenus(m.el);
+      if (popMenu && !isOpen) {
+        openToolbarMenu(popMenu, popBtn);
+        if (e.detail === 0) popMenu.querySelector('button:not(:disabled)')?.focus();
+      }
       return;
     }
     if (!e.target.closest('.tb-dropdown-wrap')) {
-      m.el.querySelectorAll('.tb-pop-menu').forEach(p => { p.style.display = 'none'; });
+      closeToolbarMenus(m.el);
     }
 
     const sigBox = e.target.closest('[data-sig-click]');
@@ -6336,7 +6456,7 @@ async function docDetail(kind, id) {
       });
     }
     const a = e.target.closest('[data-do]'); if (!a) return;
-    m.el.querySelectorAll('.tb-pop-menu').forEach(p => { p.style.display = 'none'; });
+    closeToolbarMenus(m.el);
     const act = a.dataset.do;
     try {
       if (act === 'sign') {
@@ -6483,6 +6603,7 @@ async function docDetail(kind, id) {
       }
     } catch (err) { toast(err.message, 'err'); }
   });
+  m.el.addEventListener('keydown', handleToolbarMenuKeydown);
 }
 
 async function recordRetainerPaymentModal(doc, onDone) {

@@ -709,42 +709,46 @@ body.modal-open {
   gap: 6px;
 }
 
-/* Invoice preview toolbar: keep the preview actions on one horizontal row. */
+/* Keep preview actions visible and let dropdowns escape scrolling containers. */
+.doc-detail-bar.doc-preview-toolbar,
 .doc-detail-bar.invoice-preview-toolbar {
-  flex-wrap: nowrap;
+  display: flex;
+  flex-wrap: wrap;
   justify-content: flex-start;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: visible;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: thin;
+  overflow: visible;
 }
+.doc-preview-toolbar.doc-detail-actions {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow: visible;
+}
+.doc-preview-toolbar .doc-detail-title-grp,
+.doc-preview-toolbar .doc-detail-actions,
+.doc-preview-toolbar .doc-detail-tools,
 .invoice-preview-toolbar .doc-detail-title-grp,
 .invoice-preview-toolbar .doc-detail-actions,
 .invoice-preview-toolbar .doc-detail-tools {
-  flex-wrap: nowrap;
+  display: contents;
   align-items: center;
-  min-width: max-content;
-}
-.invoice-preview-toolbar .doc-detail-title-grp {
-  flex: 0 0 auto;
-  gap: 0;
 }
 .invoice-preview-toolbar .doc-detail-title {
   display: none;
 }
-.invoice-preview-toolbar .doc-detail-actions,
-.invoice-preview-toolbar .doc-detail-tools {
-  flex: 0 0 auto;
-  gap: 6px;
-}
+.doc-preview-toolbar .btn,
+.doc-preview-toolbar .tb-dropdown-wrap,
 .invoice-preview-toolbar .btn,
 .invoice-preview-toolbar .tb-dropdown-wrap {
   flex: 0 0 auto;
   height: 32px;
 }
+.doc-preview-toolbar .btn,
 .invoice-preview-toolbar .btn {
   display: inline-flex;
   align-items: center;
@@ -754,9 +758,32 @@ body.modal-open {
   white-space: nowrap;
   line-height: 18px;
 }
+.doc-preview-toolbar .tb-dropdown-wrap,
 .invoice-preview-toolbar .tb-dropdown-wrap {
   display: inline-flex !important;
   align-items: center;
+}
+.tb-pop-menu[popover] {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 10000;
+}
+.tb-pop-menu[popover]:not(:popover-open) {
+  display: none !important;
+}
+.tb-pop-menu[popover]:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+.tb-pop-menu[popover] > button:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: -2px;
 }
 
 .doc-canvas-scroll {

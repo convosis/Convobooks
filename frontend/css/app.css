@@ -697,6 +697,7 @@ body.modal-open {
 }
 
 /* Keep preview actions visible and let dropdowns escape scrolling containers. */
+.doc-detail-bar.doc-preview-toolbar,
 .doc-detail-bar.invoice-preview-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -706,6 +707,18 @@ body.modal-open {
   min-width: 0;
   overflow: visible;
 }
+.doc-preview-toolbar.doc-detail-actions {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow: visible;
+}
+.doc-preview-toolbar .doc-detail-title-grp,
+.doc-preview-toolbar .doc-detail-actions,
+.doc-preview-toolbar .doc-detail-tools,
 .invoice-preview-toolbar .doc-detail-title-grp,
 .invoice-preview-toolbar .doc-detail-actions,
 .invoice-preview-toolbar .doc-detail-tools {
@@ -715,11 +728,14 @@ body.modal-open {
 .invoice-preview-toolbar .doc-detail-title {
   display: none;
 }
+.doc-preview-toolbar .btn,
+.doc-preview-toolbar .tb-dropdown-wrap,
 .invoice-preview-toolbar .btn,
 .invoice-preview-toolbar .tb-dropdown-wrap {
   flex: 0 0 auto;
   height: 32px;
 }
+.doc-preview-toolbar .btn,
 .invoice-preview-toolbar .btn {
   display: inline-flex;
   align-items: center;
@@ -729,6 +745,7 @@ body.modal-open {
   white-space: nowrap;
   line-height: 18px;
 }
+.doc-preview-toolbar .tb-dropdown-wrap,
 .invoice-preview-toolbar .tb-dropdown-wrap {
   display: inline-flex !important;
   align-items: center;

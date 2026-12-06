@@ -3615,6 +3615,7 @@ async function ensureScheduleEmailMenu(root) {
 }
 
 const toolbarMenuTriggers = new WeakMap();
+const toolbarMenuDismissHandlers = new WeakMap();
 
 function isToolbarMenuOpen(menu) {
   return (typeof menu.showPopover === 'function' && menu.matches(':popover-open')) || menu.style.display === 'flex';
@@ -3630,6 +3631,11 @@ function closeToolbarMenus(root) {
     }
     const trigger = toolbarMenuTriggers.get(menu);
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    const dismissHandler = toolbarMenuDismissHandlers.get(menu);
+    if (dismissHandler) {
+      document.removeEventListener('pointerdown', dismissHandler, true);
+      toolbarMenuDismissHandlers.delete(menu);
+    }
   });
 }
 
@@ -3666,6 +3672,12 @@ function openToolbarMenu(menu, trigger) {
     menu.showPopover();
   } else {
     menu.style.display = 'flex';
+    const dismissHandler = event => {
+      if (menu.contains(event.target) || trigger.contains(event.target)) return;
+      closeToolbarMenus(menu.parentElement);
+    };
+    toolbarMenuDismissHandlers.set(menu, dismissHandler);
+    document.addEventListener('pointerdown', dismissHandler, true);
   }
 
   const triggerRect = trigger.getBoundingClientRect();
@@ -3673,18 +3685,24 @@ function openToolbarMenu(menu, trigger) {
   const viewportWidth = document.documentElement.clientWidth;
   const viewportHeight = window.innerHeight;
   const left = Math.max(8, Math.min(triggerRect.right - menuRect.width, viewportWidth - menuRect.width - 8));
-  const below = viewportHeight - triggerRect.bottom - 8;
-  const above = triggerRect.top - 8;
-  const top = menuRect.height <= below || below >= above
+  const below = Math.max(0, viewportHeight - triggerRect.bottom - 8);
+  const above = Math.max(0, triggerRect.top - 8);
+  const openBelow = menuRect.height <= below || below >= above;
+  menu.style.maxHeight = `${Math.max(0, (openBelow ? below : above) - 4)}px`;
+  const fittedMenuRect = menu.getBoundingClientRect();
+  const top = openBelow
     ? triggerRect.bottom + 4
-    : Math.max(8, triggerRect.top - menuRect.height - 4);
+    : Math.max(8, triggerRect.top - fittedMenuRect.height - 4);
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 }
 
 function handleToolbarMenuKeydown(event) {
-  const menu = event.target.closest('.tb-pop-menu');
-  if (!menu) return;
+  const targetMenu = event.target.closest('.tb-pop-menu');
+  const menu = targetMenu || (event.key === 'Escape'
+    ? Array.from(event.currentTarget.querySelectorAll('.tb-pop-menu')).find(isToolbarMenuOpen)
+    : null);
+  if (!menu || (!targetMenu && event.key !== 'Escape')) return;
   const items = Array.from(menu.querySelectorAll('button:not(:disabled)'));
   const currentIndex = items.indexOf(event.target.closest('button'));
   if (!items.length) return;
@@ -4539,7 +4557,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const attCount = (d.attachments ? d.attachments.length : (d.attachment_count || 0));
 
     detailBox.innerHTML = `
-      <div class="doc-detail-bar${inv ? ' invoice-preview-toolbar' : ''}">
+      <div class="doc-detail-bar doc-preview-toolbar${inv ? ' invoice-preview-toolbar' : ''}">
         <div class="doc-detail-title-grp">
           ${inv ? '' : `<h1 class="doc-detail-title">${esc(d.number || d.profile_name || 'Document')}</h1>`}
           <div class="doc-detail-actions">
@@ -5389,7 +5407,7 @@ async function docDetail(kind, id) {
   const m = Modal.open({
     title: `${isRetainer ? 'Retainer Invoice' : inv ? 'Invoice' : 'Bill'} ${d.number}`, wide: true,
     body: `
-      <div class="doc-detail-actions" style="display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+      <div class="doc-detail-actions doc-preview-toolbar" style="margin-bottom:12px;">
         ${inv ? `
           <button class="btn" type="button" data-do="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
           <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
