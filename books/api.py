@@ -9758,12 +9758,11 @@ class ExpenseResource(Resource):
                     continue
                 account_id = line.get('expense_account_id') or line.get('expense_account') or getattr(fallback_account, 'pk', None)
                 account = Account.objects.filter(
-                    pk=account_id, organization=user_org, active=True,
-                    account_type__in=('expense', 'asset', 'liability'),
+                    pk=account_id, organization=user_org, active=True, account_type='expense',
                     children__isnull=True,
                 ).first() if account_id else None
                 if not account:
-                    c.err('expense_account', f'Select an active expense, asset, or liability account for line {index + 1}.')
+                    c.err('expense_account', f'Select an active expense account for line {index + 1}.')
                     continue
                 try:
                     entered_amount = Decimal(str(line.get('input_amount', line.get('amount')))).quantize(
@@ -9888,16 +9887,12 @@ class ExpenseResource(Resource):
         acc_id = c.integer('expense_account', required=expense_mode != 'mileage', lo=1)
         if expense_mode == 'mileage' and not acc_id and settings_obj:
             acc_id = settings_obj.mileage_expense_account_id
-        eligible_expense_account_types = (
-            ('expense',) if expense_mode == 'mileage' else ('expense', 'asset', 'liability')
-        )
         acc = Account.objects.filter(
-            pk=acc_id, organization=user_org, active=True,
-            account_type__in=eligible_expense_account_types,
+            pk=acc_id, organization=user_org, active=True, account_type='expense',
             children__isnull=True,
         ).first() if acc_id else None
         if expense_mode != 'mileage' and not acc:
-            c.err('expense_account', 'Select an active expense, asset, or liability account from your organization.')
+            c.err('expense_account', 'Select an active expense account from your organization.')
         elif expense_mode == 'mileage' and settings_obj and settings_obj.mileage_expense_account_id:
             acc = settings_obj.mileage_expense_account
         elif expense_mode == 'mileage' and not acc:
@@ -10068,16 +10063,12 @@ class ExpenseResource(Resource):
         account_id = c.integer('expense_account', required=expense_mode != 'mileage', lo=1)
         if expense_mode == 'mileage' and not account_id and settings_obj:
             account_id = settings_obj.mileage_expense_account_id
-        eligible_expense_account_types = (
-            ('expense',) if expense_mode == 'mileage' else ('expense', 'asset', 'liability')
-        )
         account = Account.objects.filter(
-            pk=account_id, organization=user_org, active=True,
-            account_type__in=eligible_expense_account_types,
+            pk=account_id, organization=user_org, active=True, account_type='expense',
             children__isnull=True,
         ).first() if account_id else None
         if expense_mode != 'mileage' and not account:
-            c.err('expense_account', 'Select an active expense, asset, or liability account from your organization.')
+            c.err('expense_account', 'Select an active expense account from your organization.')
         elif expense_mode == 'mileage' and settings_obj and settings_obj.mileage_expense_account_id:
             account = obj.expense_account if obj.expense_mode == 'mileage' and account_id == obj.expense_account_id else settings_obj.mileage_expense_account
         elif expense_mode == 'mileage' and not account:
@@ -19318,8 +19309,7 @@ def gst_returns_gstr1_view(request):
 def gst_returns_gstr3b_view(request):
     period = request.GET.get('period', '042026')
     fy = request.GET.get('fy', '2026-27')
-    org = get_user_org(request.user, request=request)
-    res = services.generate_official_gstr3b(tax_period=period, financial_year=fy, org=org)
+    res = services.generate_official_gstr3b(tax_period=period, financial_year=fy)
     return j(res)
 
 @api_view

@@ -1168,40 +1168,6 @@ def _payment_receipt_summary(doc, allocations):
     }
 
 
-def _document_line_data(doc, kind):
-    line_data = (
-        getattr(doc, 'line_items_data', None)
-        if kind == 'expenses' else getattr(doc, 'lines_data', None)
-    )
-    if not isinstance(line_data, list):
-        relation = getattr(doc, 'lines', None)
-        line_data = list(relation.all()) if relation is not None and hasattr(relation, 'all') else []
-    if kind != 'expenses':
-        return line_data
-
-    account = getattr(doc, 'expense_account', None)
-    fallback_description = getattr(doc, 'notes', '') or getattr(account, 'name', '') or 'Expense'
-    if not line_data:
-        return [{
-            'description': fallback_description,
-            'amount': getattr(doc, 'amount', 0),
-            'rate': getattr(doc, 'amount', 0),
-            'tax_amount': getattr(doc, 'tax_amount', 0),
-            'line_total': getattr(doc, 'total', 0),
-        }]
-
-    normalized_lines = []
-    for line in line_data:
-        if not isinstance(line, dict):
-            continue
-        normalized = dict(line)
-        normalized['description'] = normalized.get('description') or fallback_description
-        normalized.setdefault('rate', line.get('input_amount') or line.get('amount') or 0)
-        normalized.setdefault('line_total', line.get('total') or line.get('amount') or 0)
-        normalized_lines.append(normalized)
-    return normalized_lines
-
-
 def _render_canvas_document_pdf(doc, kind, organization, config):
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
@@ -1467,7 +1433,10 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                     top = config['margins']['top'] * mm
                     available = page_height - top - config['margins']['bottom'] * mm
             return True
-        line_data = _document_line_data(doc, kind)
+        line_data = getattr(doc, 'lines_data', None)
+        if not isinstance(line_data, list):
+            relation = getattr(doc, 'lines', None)
+            line_data = list(relation.all()) if relation is not None and hasattr(relation, 'all') else []
         selected_columns = config['columns']
         total_width = sum(config['column_widths'][key] for key in selected_columns)
         width = element['width'] * page_width
@@ -1618,10 +1587,6 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
     else:
         for key, (attribute, label) in total_values.items():
             value = getattr(doc, attribute, None)
-            if kind == 'expenses' and attribute == 'subtotal':
-                value = getattr(doc, 'amount', None)
-            elif kind == 'expenses' and attribute == 'tax_amount':
-                value = getattr(doc, 'tax_amount', None)
             if key == 'total' and value is None:
                 value = getattr(doc, 'amount', None)
             if key == 'balance_due' and value is None:
@@ -2213,7 +2178,10 @@ def render_document_pdf(doc, kind, organization, template):
             ]))
             sections['party'].extend([section_heading('Customer / Vendor'), party_table, Spacer(1, section_spacing)])
 
-    line_data = _document_line_data(doc, kind)
+    line_data = getattr(doc, 'lines_data', None)
+    if not isinstance(line_data, list):
+        relation = getattr(doc, 'lines', None)
+        line_data = list(relation.all()) if relation is not None and hasattr(relation, 'all') else []
 
     if config['visibility']['items'] and kind == 'payments-received':
         allocations = _payment_receipt_allocations(doc)
@@ -2369,10 +2337,6 @@ def render_document_pdf(doc, kind, organization, template):
             ('igst', 'IGST'), ('tds_amount', 'TDS'), ('adjustment', 'Adjustment'), ('total', 'Total'),
         ):
             value = getattr(doc, attr, None)
-            if kind == 'expenses' and attr == 'subtotal':
-                value = getattr(doc, 'amount', None)
-            elif kind == 'expenses' and attr == 'tax_amount':
-                value = getattr(doc, 'tax_amount', None)
             if config['totals_visibility'].get(attr, True) and value is not None and (attr in ('subtotal', 'total') or Decimal(str(value or 0)) != 0):
                 total_rows.append([
                     paragraph(config['totals_labels'].get(attr, _label(language, row_label))),
