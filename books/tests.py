@@ -6,6 +6,8 @@ Comprehensive automated tests for ConvosisBooks:
 4. Consistent API error handling & status codes
 """
 import json
+import base64
+import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -23,7 +25,7 @@ from django.utils import timezone
 from books import services
 from books.services import advance_recurring_date
 from books.models import (
-    Account, AuditLog, BankAccount, BankReconciliation, BankStatementBatch, BankTransaction, BankTransfer,
+    Account, Attachment, AuditLog, BankAccount, BankReconciliation, BankRule, BankStatementBatch, BankTransaction, BankTransfer,
     Bill, BusinessLocation, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
     LockDate, Organization, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
     UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone,
@@ -372,6 +374,131 @@ class TestAccountingAndTransactionIntegrity(BaseAccountingTestCase):
         self.assertEqual(self.bank_hdfc.gateway, 'test-gateway')
         self.assertEqual(self.bank_hdfc.credit_limit, Decimal('5000.00'))
 
+
+class TestBankingAttachmentSecurity(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.media_dir = tempfile.TemporaryDirectory()
+        self.media_settings = override_settings(MEDIA_ROOT=self.media_dir.name)
+        self.media_settings.enable()
+        self.addCleanup(self.media_settings.disable)
+        self.addCleanup(self.media_dir.cleanup)
+        self.transaction = BankTransaction.objects.create(
+            organization=self.org,
+            bank_account=self.bank_hdfc,
+            date=timezone.localdate(),
+            description='Bank statement attachment test',
+        )
+        self.client.force_login(self.admin_user)
+
+    def test_bank_attachment_upload_is_validated_and_download_is_permission_checked(self):
+        valid_pdf = SimpleUploadedFile(
+            'statement.pdf', b'%PDF-1.7\nBank statement\n%%EOF', content_type='application/pdf'
+        )
+        response = self.client.post('/api/attachments/', {
+            'entity_type': 'bank_transaction',
+            'entity_id': self.transaction.pk,
+            'file': valid_pdf,
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        attachment = Attachment.objects.get(pk=response.json()['id'])
+        self.assertEqual(attachment.mime_type, 'application/pdf')
+        self.assertEqual(response.json()['url'], f'/api/attachments/{attachment.pk}/download/')
+
+        download = self.client.get(response.json()['url'])
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download['Content-Type'], 'application/pdf')
+        self.assertEqual(download['X-Content-Type-Options'], 'nosniff')
+        self.assertIn(b'%PDF-1.7', b''.join(download.streaming_content))
+
+        self.client.force_login(self.cashier_user)
+        denied = self.client.get(response.json()['url'])
+        self.assertEqual(denied.status_code, 403)
+
+    def test_bank_attachment_rejects_mismatched_contents_without_creating_record(self):
+        invalid_file = SimpleUploadedFile(
+            'statement.pdf', b'<html>not a PDF</html>', content_type='application/pdf'
+        )
+        response = self.client.post('/api/attachments/', {
+            'entity_type': 'bank_transaction',
+            'entity_id': self.transaction.pk,
+            'file': invalid_file,
+        })
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(Attachment.objects.filter(entity_type='bank_transaction').exists())
+
+    def test_bank_attachment_download_does_not_cross_organization_boundary(self):
+        other_org = Organization.objects.create(name='Other Banking Test Organization')
+        other_account = BankAccount.objects.create(
+            organization=other_org,
+            name='Other Tenant Account',
+            bank_name='Test Bank',
+            account_number='87654321',
+            account_type='current',
+        )
+        other_transaction = BankTransaction.objects.create(
+            organization=other_org,
+            bank_account=other_account,
+            date=timezone.localdate(),
+            description='Other tenant transaction',
+        )
+        attachment = Attachment.objects.create(
+            organization=other_org,
+            entity_type='bank_transaction',
+            entity_id=other_transaction.pk,
+            filename='statement.pdf',
+            file_size=12,
+            mime_type='application/pdf',
+            file_data=base64.b64encode(b'%PDF-1.7\n%%EOF').decode('ascii'),
+        )
+        response = self.client.get(f'/api/attachments/{attachment.pk}/download/')
+        self.assertEqual(response.status_code, 404)
+
+
+class TestBankRuleValidation(BaseAccountingTestCase):
+    def test_rule_preserves_valid_punctuation_and_applies_to_matching_transaction(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.post(
+            '/api/banking/rules/',
+            data=json.dumps({
+                'name': 'Vendor #1 @ HQ',
+                'field': 'description',
+                'operator': 'contains',
+                'value': 'INV @ 42',
+                'assign_payee': 'North #49',
+                'priority': 10,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        rule = BankRule.objects.get(pk=response.json()['id'])
+        self.assertEqual(rule.value, 'INV @ 42')
+        transaction = BankTransaction.objects.create(
+            organization=self.org,
+            bank_account=self.bank_hdfc,
+            date=timezone.localdate(),
+            description='Payment INV @ 42',
+        )
+        services.apply_bank_rules_to_transaction(transaction)
+        transaction.refresh_from_db()
+        self.assertEqual(transaction.payee, 'North #49')
+
+    def test_rule_rejects_unsupported_match_fields_operators_and_control_characters(self):
+        self.client.force_login(self.admin_user)
+        for invalid in (
+            {'field': 'status', 'operator': 'contains', 'value': 'payroll'},
+            {'field': 'description', 'operator': 'regex', 'value': 'payroll'},
+            {'field': 'description', 'operator': 'contains', 'value': 'payroll\nmatch'},
+        ):
+            payload = {'name': 'Invalid Rule', 'priority': 10, **invalid}
+            response = self.client.post(
+                '/api/banking/rules/', data=json.dumps(payload), content_type='application/json'
+            )
+            self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(BankRule.objects.exists())
+
+
+class TestAccountingAndBankingIntegrity(BaseAccountingTestCase):
     def test_bank_account_opening_balance_cannot_change_after_transactions_exist(self):
         BankTransaction.objects.create(
             organization=self.org,

@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import uuid
+import zipfile
 from smtplib import SMTPException
 from types import SimpleNamespace
 from html import escape
@@ -7830,7 +7831,7 @@ class BankAccountResource(Resource):
             'opening_balance_date': o.opening_balance_date,
             'current_balance': o.current_balance,
             'bank_balance': o.bank_balance,
-            'branch_name': o.branch_name or 'HO Kottayam',
+            'branch_name': o.branch_name,
             'last_feed_date': o.last_feed_date,
             'gl_account_id': o.gl_account_id,
             'gl_account_name': o.gl_account.name if o.gl_account else '',
@@ -7909,7 +7910,7 @@ class BankAccountResource(Resource):
             'opening_balance_date': c.date('opening_balance_date'),
             'current_balance': c.number('current_balance', default=Decimal('0.00')),
             'bank_balance': c.number('bank_balance', default=Decimal('0.00')),
-            'branch_name': c.text('branch_name', default='HO Kottayam', max_len=100),
+            'branch_name': c.text('branch_name', default='', max_len=100),
             'last_feed_date': c.date('last_feed_date'),
             'gl_account_id': c.integer('gl_account'),
             'description': c.text('description', max_len=500),
@@ -15120,23 +15121,108 @@ def attachments_view(request, pk=None):
             if file_obj.size > 20 * 1024 * 1024:
                 raise ApiError(413, 'Expense receipt files must be 20 MB or smaller.')
 
+    def validate_bank_attachment_access(entity_type, entity_id):
+        if entity_type != 'bank_transaction':
+            return
+        check_permission(request, resource_name='banking')
+        if not BankTransaction.objects.filter(pk=entity_id, organization=user_org).exists():
+            raise ApiError(404, 'Bank transaction not found.')
+
+    def validate_bank_attachment_file(filename, file_obj=None, raw=None):
+        filename = Path(filename).name
+        if not filename or len(filename) > 255 or re.search(r'[\x00-\x1f\x7f]', filename):
+            raise ApiError(400, 'Enter a valid attachment filename.')
+        extension = Path(filename).suffix.lower()
+        max_file_size = 20 * 1024 * 1024
+        mime_types = {
+            '.pdf': 'application/pdf',
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
+            '.heic': 'image/heic',
+            '.csv': 'text/csv',
+            '.doc': 'application/msword',
+            '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            '.xls': 'application/vnd.ms-excel',
+            '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }
+        if extension not in mime_types:
+            raise ApiError(400, 'Upload a PDF, image, CSV, spreadsheet, or document file.')
+        file_size = file_obj.size if file_obj is not None else len(raw or b'')
+        if file_size > max_file_size:
+            raise ApiError(413, 'Bank transaction attachments must be 20 MB or smaller.')
+
+        if file_obj is not None:
+            sample = file_obj.read(4096)
+            file_obj.seek(0)
+        else:
+            sample = (raw or b'')[:4096]
+
+        valid_content = False
+        if extension == '.pdf':
+            valid_content = sample.startswith(b'%PDF-')
+        elif extension == '.png':
+            valid_content = sample.startswith(b'\x89PNG\r\n\x1a\n')
+        elif extension in ('.jpg', '.jpeg'):
+            valid_content = sample.startswith(b'\xff\xd8\xff')
+        elif extension == '.webp':
+            valid_content = len(sample) >= 12 and sample[:4] == b'RIFF' and sample[8:12] == b'WEBP'
+        elif extension == '.heic':
+            valid_content = len(sample) >= 12 and sample[4:8] == b'ftyp' and sample[8:12] in (b'heic', b'heix', b'mif1', b'msf1')
+        elif extension in ('.doc', '.xls'):
+            valid_content = sample.startswith(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1')
+        elif extension in ('.docx', '.xlsx'):
+            archive = file_obj if file_obj is not None else io.BytesIO(raw or b'')
+            try:
+                with zipfile.ZipFile(archive) as package:
+                    names = set(package.namelist())
+                valid_content = '[Content_Types].xml' in names and (
+                    ('word/document.xml' in names and extension == '.docx')
+                    or ('xl/workbook.xml' in names and extension == '.xlsx')
+                ) and 'vbaProject.bin' not in names
+            except (OSError, zipfile.BadZipFile):
+                valid_content = False
+            finally:
+                if file_obj is not None:
+                    file_obj.seek(0)
+        elif extension == '.csv':
+            valid_content = b'\x00' not in sample and not any(
+                byte < 32 and byte not in (9, 10, 12, 13) for byte in sample
+            )
+
+        if not valid_content:
+            raise ApiError(400, 'The file contents do not match the selected file type.')
+        return mime_types[extension]
+
+    def bank_attachment_url(attachment):
+        return f'/api/attachments/{attachment.pk}/download/'
+
     if request.method == 'GET':
         if pk:
             att = Attachment.objects.filter(pk=pk, organization=user_org).first()
             if not att:
                 raise ApiError(404, 'Attachment not found.')
             validate_expense_attachment(att.entity_type, att.entity_id)
+            validate_bank_attachment_access(att.entity_type, att.entity_id)
             return j({'id': att.pk, 'entity_type': att.entity_type, 'entity_id': att.entity_id,
                       'filename': att.filename, 'file_size': att.file_size, 'mime_type': att.mime_type,
-                      'url': att.file.url if att.file else att.file_data, 'file_data': att.file_data,
+                      'url': bank_attachment_url(att) if att.entity_type == 'bank_transaction' else (att.file.url if att.file else att.file_data),
+                      'file_data': '' if att.entity_type == 'bank_transaction' else att.file_data,
                       'created_at': att.created_at})
         etype = request.GET.get('entity_type', '').strip()
         eid = request.GET.get('entity_id', '').strip()
         qs = Attachment.objects.filter(organization=user_org)
+        if not etype:
+            qs = qs.exclude(entity_type='bank_transaction')
+        elif etype == 'bank_transaction':
+            check_permission(request, resource_name='banking')
         if etype:
             qs = qs.filter(entity_type=etype)
         if eid and eid.isdigit():
             qs = qs.filter(entity_id=int(eid))
+            if etype == 'bank_transaction':
+                validate_bank_attachment_access(etype, int(eid))
         if etype in ('expense', 'expense_receipt_inbox'):
             if eid and not eid.isdigit():
                 raise ApiError(400, 'Attachment entity ID must be a whole number.')
@@ -15144,7 +15230,8 @@ def attachments_view(request, pk=None):
         return j([
             {'id': a.pk, 'entity_type': a.entity_type, 'entity_id': a.entity_id,
              'filename': a.filename, 'file_size': a.file_size, 'mime_type': a.mime_type,
-             'url': a.file.url if a.file else a.file_data, 'file_data': a.file_data,
+             'url': bank_attachment_url(a) if a.entity_type == 'bank_transaction' else (a.file.url if a.file else a.file_data),
+             'file_data': '' if a.entity_type == 'bank_transaction' else a.file_data,
              'created_at': a.created_at} for a in qs
         ])
     if request.method == 'POST':
@@ -15158,22 +15245,22 @@ def attachments_view(request, pk=None):
             if not f:
                 raise ApiError(400, 'File is required.')
             validate_expense_attachment(etype, eid, f)
+            validate_bank_attachment_access(etype, eid)
+            bank_mime_type = validate_bank_attachment_file(Path(f.name or '').name, f) if etype == 'bank_transaction' else ''
             if etype == 'payment_received' and not PaymentReceived.objects.filter(
                 pk=eid, organization=user_org
             ).exists():
                 raise ApiError(404, 'Payment received record not found.')
-            if etype == 'bank_transaction' and not BankTransaction.objects.filter(
-                pk=eid, organization=user_org
-            ).exists():
-                raise ApiError(404, 'Bank transaction not found.')
             att = Attachment.objects.create(
                 organization=user_org,
                 entity_type=etype, entity_id=eid, file=f,
-                filename=f.name, file_size=f.size, mime_type=getattr(f, 'content_type', ''),
+                filename=Path(f.name or '').name, file_size=f.size,
+                mime_type=bank_mime_type or getattr(f, 'content_type', ''),
                 created_by=request.user
             )
             return j({'id': att.pk, 'filename': att.filename, 'file_size': att.file_size,
-                      'url': att.file.url if att.file else '', 'mime_type': att.mime_type}, 201)
+                      'url': bank_attachment_url(att) if etype == 'bank_transaction' else (att.file.url if att.file else ''),
+                      'mime_type': att.mime_type}, 201)
         else:
             d = body(request)
             c = Cleaner(d)
@@ -15185,21 +15272,33 @@ def attachments_view(request, pk=None):
             mtype = c.text('mime_type', max_len=100)
             c.done()
             validate_expense_attachment(etype, eid)
+            validate_bank_attachment_access(etype, eid)
+            if etype == 'bank_transaction':
+                encoded_data = str(fdata or '')
+                if encoded_data.startswith('data:') and ',' in encoded_data:
+                    encoded_data = encoded_data.split(',', 1)[1]
+                if len(encoded_data) > 4 * ((20 * 1024 * 1024 + 2) // 3):
+                    raise ApiError(413, 'Bank transaction attachments must be 20 MB or smaller.')
+                try:
+                    decoded_data = base64.b64decode(encoded_data, validate=True)
+                except (binascii.Error, ValueError):
+                    raise ApiError(400, 'Bank transaction attachment data is invalid.')
+                mtype = validate_bank_attachment_file(Path(fname).name, raw=decoded_data)
+                fsize = len(decoded_data)
+                fdata = encoded_data
             if etype == 'payment_received' and not PaymentReceived.objects.filter(
                 pk=eid, organization=user_org
             ).exists():
                 raise ApiError(404, 'Payment received record not found.')
-            if etype == 'bank_transaction' and not BankTransaction.objects.filter(
-                pk=eid, organization=user_org
-            ).exists():
-                raise ApiError(404, 'Bank transaction not found.')
             att = Attachment.objects.create(
                 organization=user_org,
-                entity_type=etype, entity_id=eid, filename=fname, file_size=fsize,
+                entity_type=etype, entity_id=eid, filename=Path(fname).name, file_size=fsize,
                 file_data=fdata, mime_type=mtype, created_by=request.user
             )
             return j({'id': att.pk, 'filename': att.filename, 'file_size': att.file_size,
-                      'file_data': att.file_data, 'url': att.file_data, 'mime_type': att.mime_type}, 201)
+                      'file_data': '' if etype == 'bank_transaction' else att.file_data,
+                      'url': bank_attachment_url(att) if etype == 'bank_transaction' else att.file_data,
+                      'mime_type': att.mime_type}, 201)
     if request.method == 'DELETE':
         if not pk:
             raise ApiError(400, 'Attachment ID required.')
@@ -15207,14 +15306,58 @@ def attachments_view(request, pk=None):
         if not att:
             raise ApiError(404, 'Attachment not found.')
         validate_expense_attachment(att.entity_type, att.entity_id)
+        validate_bank_attachment_access(att.entity_type, att.entity_id)
         if att.file:
             try:
                 att.file.delete(save=False)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.exception('Could not delete attachment file id=%s', att.pk)
+                raise ApiError(500, 'Could not remove the attachment file.') from exc
         att.delete()
         return HttpResponse(status=204)
     raise ApiError(405, 'Method not allowed.')
+
+@api_view
+def bank_transaction_attachment_download_view(request, pk):
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    organization = get_user_org(request.user, request)
+    if not organization:
+        raise ApiError(403, 'Organization required.')
+    check_permission(request, resource_name='banking')
+    attachment = Attachment.objects.filter(
+        pk=pk, organization=organization, entity_type='bank_transaction'
+    ).first()
+    if not attachment or not BankTransaction.objects.filter(
+        pk=attachment.entity_id, organization=organization
+    ).exists():
+        raise ApiError(404, 'Bank transaction attachment not found.')
+    filename = Path(attachment.filename).name
+    content_type = attachment.mime_type or 'application/octet-stream'
+    if attachment.file:
+        response = FileResponse(
+            attachment.file.open('rb'),
+            as_attachment=False,
+            filename=filename,
+            content_type=content_type,
+        )
+    else:
+        encoded_data = str(attachment.file_data or '')
+        if encoded_data.startswith('data:') and ',' in encoded_data:
+            encoded_data = encoded_data.split(',', 1)[1]
+        try:
+            content = base64.b64decode(encoded_data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ApiError(404, 'Bank transaction attachment is unavailable.')
+        response = FileResponse(
+            io.BytesIO(content),
+            as_attachment=False,
+            filename=filename,
+            content_type=content_type,
+        )
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 @api_view
 def lookup(request, name):
@@ -19451,10 +19594,39 @@ def banking_feed_sync_view(request, bank_account_id):
     res = services.sync_live_bank_feed(bank_account_id, provider=provider, user=request.user)
     return j(res)
 
+def validate_bank_rule_text(value, key, max_len, required=False):
+    errors = {}
+    if not isinstance(value, str):
+        errors[key] = 'Enter text using only supported characters.'
+    else:
+        value = value.strip()
+        if required and not value:
+            errors[key] = 'This field is required.'
+        elif len(value) > max_len:
+            errors[key] = f'Must be {max_len} characters or fewer.'
+        elif re.search(r'[\x00-\x1f\x7f]', value):
+            errors[key] = 'Control characters are not allowed.'
+    if errors:
+        raise ApiError(400, 'Validation failed.', errors)
+    return value
+
+
+def validate_bank_rule_condition(field, operator, value):
+    errors = {}
+    if field not in {'description', 'payee', 'reference'}:
+        errors['field'] = 'Choose Description, Payee, or Reference.'
+    if operator not in {'contains', 'equals', 'exact', 'starts_with', 'ends_with'}:
+        errors['operator'] = 'Choose a supported matching condition.'
+    if errors:
+        raise ApiError(400, 'Validation failed.', errors)
+    return validate_bank_rule_text(value, 'value', 200, required=True)
+
+
 @api_view
 @role_required(UserProfile.ADMIN, UserProfile.ACCOUNTANT)
 def banking_rules_view(request):
     user_org = get_user_org(request.user, request)
+
     if request.method == 'GET':
         qs = BankRule.objects.all()
         if user_org:
@@ -19483,8 +19655,6 @@ def banking_rules_view(request):
         field = c.text('field', default='description', max_len=40)
         operator = c.text('operator', default='contains', max_len=20)
         val = c.text('value', max_len=200) or c.text('keyword', max_len=200)
-        if not val:
-            raise ApiError(400, "Validation failed: 'value' (or 'keyword') is required.")
         auto_rec = c.boolean('auto_reconcile', default=False)
         prio = c.integer('priority', default=10, lo=1, hi=100)
         acc_id = c.integer('assign_account') or c.integer('assign_account_id')
@@ -19504,6 +19674,18 @@ def banking_rules_view(request):
         payee = c.text('assign_payee', max_len=200) or (category_str if not acc_id else '')
         active = c.boolean('active', default=True)
         c.done()
+        name = validate_bank_rule_text(name, 'name', 150, required=True)
+        category_str = validate_bank_rule_text(category_str, 'category', 200)
+        payee = validate_bank_rule_text(payee, 'assign_payee', 200)
+        tx_type = validate_bank_rule_text(tx_type, 'assign_transaction_type', 50)
+        party_type = validate_bank_rule_text(party_type, 'assign_party_type', 20)
+        val = validate_bank_rule_condition(field, operator, val)
+        if acc_id:
+            account_qs = Account.objects.filter(pk=acc_id)
+            if user_org:
+                account_qs = account_qs.filter(Q(organization=user_org) | Q(organization__isnull=True))
+            if not account_qs.exists():
+                raise ApiError(400, 'Choose an account in your organization.')
 
         rule = BankRule.objects.create(
             organization=user_org,
@@ -19552,28 +19734,52 @@ def banking_rules_detail_view(request, pk):
         })
     elif request.method in ('PUT', 'PATCH'):
         d = body(request)
-        if 'active' in d:
-            rule.active = bool(d.get('active'))
-        if 'name' in d and str(d.get('name', '')).strip():
-            rule.name = str(d.get('name')).strip()[:150]
-        if 'value' in d and str(d.get('value', '')).strip():
-            rule.value = str(d.get('value')).strip()[:200]
-        if 'field' in d:
-            rule.field = str(d.get('field', 'description')).strip()[:40] or 'description'
-        if 'operator' in d:
-            rule.operator = str(d.get('operator', 'contains')).strip()[:20] or 'contains'
+        next_name = rule.name
+        if 'name' in d:
+            next_name = validate_bank_rule_text(d.get('name'), 'name', 150, required=True)
+        next_field = rule.field
+        next_operator = rule.operator
+        next_value = rule.value
+        if {'field', 'operator', 'value'} & d.keys():
+            next_field = str(d.get('field', rule.field)).strip()
+            next_operator = str(d.get('operator', rule.operator)).strip()
+            next_value = str(d.get('value', rule.value)).strip()
+            next_value = validate_bank_rule_condition(next_field, next_operator, next_value)
         if 'priority' in d:
             try:
-                rule.priority = max(1, min(100, int(d.get('priority', 10))))
+                priority = int(d['priority'])
             except (ValueError, TypeError):
-                pass
+                raise ApiError(400, 'Validation failed.', {'priority': 'Priority must be a whole number from 1 to 100.'})
+            if not 1 <= priority <= 100:
+                raise ApiError(400, 'Validation failed.', {'priority': 'Priority must be a whole number from 1 to 100.'})
+        else:
+            priority = rule.priority
+
+        if 'active' in d:
+            rule.active = bool(d.get('active'))
+        rule.name = next_name
+        rule.value = next_value
+        rule.field = next_field
+        rule.operator = next_operator
+        rule.priority = priority
         if 'auto_reconcile' in d:
             rule.auto_reconcile = bool(d.get('auto_reconcile'))
         if 'assign_account' in d or 'assign_account_id' in d:
             acc_val = d.get('assign_account', d.get('assign_account_id'))
-            rule.assign_account_id = int(acc_val) if acc_val and str(acc_val).isdigit() else None
+            account_id = int(acc_val) if acc_val and str(acc_val).isdigit() else None
+            if account_id:
+                account_qs = Account.objects.filter(pk=account_id)
+                if user_org:
+                    account_qs = account_qs.filter(Q(organization=user_org) | Q(organization__isnull=True))
+                if not account_qs.exists():
+                    raise ApiError(400, 'Choose an account in your organization.')
+            rule.assign_account_id = account_id
         elif 'category' in d or 'assign_category' in d:
-            cat_str = str(d.get('category') or d.get('assign_category') or '').strip()
+            cat_str = validate_bank_rule_text(
+                str(d.get('category') or d.get('assign_category') or ''),
+                'category',
+                200,
+            )
             if cat_str:
                 acc_match = Account.objects.filter(name__iexact=cat_str)
                 if user_org:
@@ -19584,14 +19790,16 @@ def banking_rules_detail_view(request, pk):
                 elif not rule.assign_payee:
                     rule.assign_payee = cat_str[:200]
         if 'assign_transaction_type' in d:
-            rule.assign_transaction_type = str(d.get('assign_transaction_type') or '')[:50]
+            rule.assign_transaction_type = validate_bank_rule_text(d.get('assign_transaction_type'), 'assign_transaction_type', 50)
         if 'assign_payee' in d:
-            rule.assign_payee = str(d.get('assign_payee') or '')[:200]
+            rule.assign_payee = validate_bank_rule_text(d.get('assign_payee'), 'assign_payee', 200)
         if 'assign_party_type' in d:
-            rule.assign_party_type = str(d.get('assign_party_type') or '')[:20]
+            rule.assign_party_type = validate_bank_rule_text(d.get('assign_party_type'), 'assign_party_type', 20)
         if 'assign_party_id' in d:
             pid = d.get('assign_party_id')
-            rule.assign_party_id = int(pid) if pid and str(pid).isdigit() else None
+            if pid not in (None, '') and not str(pid).isdigit():
+                raise ApiError(400, 'Validation failed.', {'assign_party_id': 'Choose a valid party.'})
+            rule.assign_party_id = int(pid) if pid not in (None, '') else None
 
         rule.save()
         services.log_audit(request.user, 'update', 'bank_rule', rule.pk, f"Updated bank rule {rule.name}", org=user_org)

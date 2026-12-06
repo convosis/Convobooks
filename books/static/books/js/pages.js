@@ -9511,6 +9511,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   PAGE.reload = () => renderBankingModule(root, currentTab);
 
   if (typeof root._bankingAccountMenuClose === 'function') root._bankingAccountMenuClose();
+  if (typeof root._bankingMoreMenuClose === 'function') root._bankingMoreMenuClose();
   const renderGeneration = (root._bankingRenderGeneration || 0) + 1;
   root._bankingRenderGeneration = renderGeneration;
   if (root._bankingClickHandler) root.removeEventListener('click', root._bankingClickHandler);
@@ -9727,12 +9728,15 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     <div class="banking-module-container ${currentTab === 'dashboard' ? 'banking-overview-active' : ''} ${currentTab === 'all-transactions' && selectedBankAccount ? 'banking-account-transactions-view' : ''}">
 
       <header class="banking-reference-header">
-        <h1>Banking Overview</h1>
+        <div class="banking-reference-title">
+          <button type="button" class="btn banking-rules-back" id="bnkRulesBack" ${currentTab === 'bank-rules' ? '' : 'hidden'}><i class="fa-solid fa-arrow-left"></i><span>Banking Overview</span></button>
+          <h1>${currentTab === 'bank-rules' ? 'Bank Rules' : 'Banking Overview'}</h1>
+        </div>
         <div class="banking-reference-actions">
           <button type="button" class="btn p" id="bnkActAddAccount">Add Bank Account or Credit Card</button>
           <button type="button" class="btn" id="bnkManageRules">Manage Transaction Rules</button>
           <div class="banking-more-wrap">
-            <button type="button" class="btn" id="bnkMoreMenuBtn" aria-haspopup="menu" aria-expanded="false">More <i class="fa-solid fa-caret-down"></i></button>
+            <button type="button" class="btn" id="bnkMoreMenuBtn" aria-haspopup="menu" aria-controls="bnkMoreMenu" aria-expanded="false">More <i class="fa-solid fa-caret-down"></i></button>
             <div class="banking-more-menu" id="bnkMoreMenu" role="menu">
               <button type="button" role="menuitem" id="bnkAutoUploadMenu"><i class="fa-solid fa-envelope"></i> Auto-upload bank statements from email</button>
               <button type="button" role="menuitem" id="bnkActImportStmt"><i class="fa-solid fa-file-import"></i> Import Statement</button>
@@ -10384,11 +10388,114 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     </div>
   `;
 
+  function closeBankingMoreMenu(restoreFocus = false) {
+    const state = root._bankingMoreMenuState;
+    if (!state) return;
+    document.removeEventListener('pointerdown', state.onOutsidePointerDown, true);
+    document.removeEventListener('keydown', state.onDocumentKeyDown, true);
+    document.removeEventListener('focusin', state.onOutsideFocus, true);
+    document.removeEventListener('scroll', state.onViewportChange, true);
+    window.removeEventListener('resize', state.onViewportChange);
+    state.menu.removeEventListener('keydown', state.onMenuKeyDown);
+    if (state.placeholder.isConnected) state.placeholder.replaceWith(state.menu);
+    else state.menu.remove();
+    root._bankingMoreMenuState = null;
+    root._bankingMoreMenuClose = null;
+    state.trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && state.trigger.isConnected) state.trigger.focus();
+  }
+
+  function openBankingMoreMenu(trigger, focusFirst = false) {
+    closeBankingMoreMenu();
+    const menu = root.querySelector('#bnkMoreMenu');
+    if (!menu) return;
+    const placeholder = document.createComment('More menu portal');
+    menu.parentNode.insertBefore(placeholder, menu);
+    const updatePosition = () => {
+      if (!menu.isConnected || !trigger.isConnected) return;
+      const rect = trigger.getBoundingClientRect();
+      const width = Math.min(270, window.innerWidth - 16);
+      const belowSpace = window.innerHeight - rect.bottom - 8;
+      const placeBelow = belowSpace >= Math.min(180, menu.scrollHeight || 180);
+      const maxHeight = Math.max(80, Math.min(window.innerHeight - 16, placeBelow ? belowSpace : rect.top - 8));
+      const requestedTop = placeBelow
+        ? rect.bottom + 6
+        : Math.max(8, rect.top - Math.min(maxHeight, menu.scrollHeight || maxHeight) - 6);
+      const top = Math.max(8, Math.min(requestedTop, window.innerHeight - maxHeight - 8));
+      menu.style.position = 'fixed';
+      menu.style.width = `${width}px`;
+      menu.style.maxWidth = `calc(100vw - 16px)`;
+      menu.style.maxHeight = `${maxHeight}px`;
+      menu.style.left = `${Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))}px`;
+      menu.style.right = 'auto';
+      menu.style.top = `${top}px`;
+      menu.style.zIndex = '12000';
+    };
+    document.body.appendChild(menu);
+    menu.classList.add('open');
+    updatePosition();
+    trigger.setAttribute('aria-expanded', 'true');
+
+    const onOutsidePointerDown = event => {
+      if (!menu.contains(event.target) && !trigger.contains(event.target)) closeBankingMoreMenu();
+    };
+    const onOutsideFocus = event => {
+      if (!menu.contains(event.target) && !trigger.contains(event.target)) closeBankingMoreMenu();
+    };
+    const onMenuKeyDown = event => {
+      const items = Array.from(menu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
+      const index = items.indexOf(document.activeElement);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeBankingMoreMenu(true);
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const direction = event.key === 'ArrowDown' ? 1 : -1;
+        const nextIndex = index < 0
+          ? (direction > 0 ? 0 : items.length - 1)
+          : (index + direction + items.length) % items.length;
+        items[nextIndex]?.focus();
+      } else if (event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        (event.key === 'Home' ? items[0] : items[items.length - 1])?.focus();
+      } else if (event.key === 'Tab') {
+        closeBankingMoreMenu();
+      }
+    };
+    const onDocumentKeyDown = event => {
+      if (event.key === 'Escape' && root._bankingMoreMenuState) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeBankingMoreMenu(true);
+      }
+    };
+    const onViewportChange = () => updatePosition();
+    menu.addEventListener('keydown', onMenuKeyDown);
+    document.addEventListener('pointerdown', onOutsidePointerDown, true);
+    document.addEventListener('keydown', onDocumentKeyDown, true);
+    document.addEventListener('focusin', onOutsideFocus, true);
+    document.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('resize', onViewportChange);
+    root._bankingMoreMenuState = {
+      trigger, menu, placeholder, onOutsidePointerDown, onOutsideFocus, onDocumentKeyDown, onViewportChange, onMenuKeyDown,
+    };
+    root._bankingMoreMenuClose = () => closeBankingMoreMenu();
+    if (focusFirst) menu.querySelector('[role="menuitem"]')?.focus();
+  }
+
   function switchTab(tabId) {
     if (tabId !== 'all-transactions' && root.querySelector('#bnkTransactionDetailOverlay')) {
       closeBankingTransactionDetail();
     }
     currentTab = tabId;
+    const headerTitle = root.querySelector('.banking-reference-title h1');
+    const rulesBackButton = root.querySelector('#bnkRulesBack');
+    if (headerTitle) headerTitle.textContent = tabId === 'bank-rules' ? 'Bank Rules' : 'Banking Overview';
+    if (rulesBackButton) {
+      rulesBackButton.hidden = tabId !== 'bank-rules';
+      rulesBackButton.style.display = tabId === 'bank-rules' ? 'inline-flex' : 'none';
+    }
     updateAccountTransactionViewClass(tabId);
     root.querySelectorAll('.bnk-panel').forEach(p => p.style.display = 'none');
     root.querySelectorAll('.banking-nav-tab').forEach(b => b.classList.remove('active'));
@@ -10823,7 +10930,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
             <button type="button" class="btn" data-banking-edit-transaction>Edit</button>
             <button type="button" class="btn" data-banking-print-transaction aria-label="Print transaction"><i class="fa-solid fa-print"></i></button>
             <button type="button" class="btn" data-banking-attachment-browse aria-label="Add attachment"><i class="fa-solid fa-paperclip"></i></button>
-            <input type="file" data-banking-attachment-input hidden>
+            <input type="file" data-banking-attachment-input accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" aria-label="Choose a bank transaction attachment" hidden>
             <button type="button" class="btn" data-banking-delete-transaction ${canDelete ? '' : 'disabled'} title="${canDelete ? 'Delete transaction' : 'This transaction is linked, reconciled, categorized, or has later ledger activity.'}" aria-label="Delete transaction"><i class="fa-solid fa-trash"></i></button>
           </div>
           <div class="banking-detail-content">
@@ -10864,6 +10971,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
               </details>
               <section class="banking-detail-section">
                 <div class="banking-detail-section-heading"><h3>Attachments</h3><button type="button" class="btn" data-banking-attachment-browse>Add attachment</button></div>
+                <p class="banking-detail-muted" data-banking-attachment-status role="status" aria-live="polite" hidden></p>
                 ${attachments.length ? `<ul class="banking-detail-list">${attachments.map(file => `
                   <li><span>${esc(file.filename)} <small>${Number(file.file_size || 0).toLocaleString('en-IN')} bytes</small></span><div><button type="button" class="btn" data-banking-open-attachment="${file.id}">Open</button><button type="button" class="btn" data-banking-remove-attachment="${file.id}" data-filename="${esc(file.filename)}" aria-label="Remove ${esc(file.filename)}">Remove</button></div></li>
                 `).join('')}</ul>` : '<p class="banking-detail-muted">No attachments.</p>'}
@@ -12006,7 +12114,8 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
 
   root._bankingClickHandler = async e => {
     const currentDetail = () => activeBankingDetail || root._bankingActiveDetail || null;
-    const detailTab = e.target.closest('[data-banking-detail-tab]');
+    if (e.target.closest('#bnkMoreMenu button')) closeBankingMoreMenu();
+    const detailTab = e.target.closest('button[data-banking-detail-tab]');
     if (detailTab && currentDetail()) {
       root.dataset.bankingDetailTab = detailTab.dataset.bankingDetailTab;
       const overlay = root.querySelector('#bnkTransactionDetailOverlay');
@@ -12235,11 +12344,14 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
       await renderBankingModule(root, 'dashboard');
       return;
     }
+    if (e.target.closest('#bnkRulesBack')) {
+      switchTab('dashboard');
+      return;
+    }
     const moreBtn = e.target.closest('#bnkMoreMenuBtn');
     if (moreBtn) {
-      const menu = root.querySelector('#bnkMoreMenu');
-      const open = menu?.classList.toggle('open');
-      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (root._bankingMoreMenuState) closeBankingMoreMenu(true);
+      else openBankingMoreMenu(moreBtn);
       return;
     }
     if (e.target.closest('#bnkDismissBanner')) {
@@ -12599,9 +12711,22 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     }
   };
   root.addEventListener('click', root._bankingClickHandler);
+  const moreMenu = root.querySelector('#bnkMoreMenu');
+  if (moreMenu) moreMenu.addEventListener('click', root._bankingClickHandler);
   root._bankingKeyHandler = event => {
     if (event.key === 'Escape' && root.querySelector('#bnkTransactionDetailOverlay')) {
       closeBankingTransactionDetail();
+      return;
+    }
+    const moreMenuTrigger = event.target.closest('#bnkMoreMenuBtn');
+    if (moreMenuTrigger && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      event.stopPropagation();
+      openBankingMoreMenu(moreMenuTrigger, event.key === 'ArrowDown');
+      if (event.key === 'ArrowUp') {
+        const items = root._bankingMoreMenuState?.menu.querySelectorAll('[role="menuitem"]');
+        items?.[items.length - 1]?.focus();
+      }
       return;
     }
     const transactionRow = event.target.closest('[data-banking-open-txn]');
@@ -12829,18 +12954,41 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   root._bankingChangeHandler = async e => {
     if (e.target?.matches('[data-banking-attachment-input]')) {
       const file = e.target.files?.[0];
+      const input = e.target;
       const transactionId = root.querySelector('#bnkTransactionDetailOverlay')?.dataset.bankingTransactionId;
       if (!file || !transactionId) return;
+      if (file.size > 20 * 1024 * 1024) {
+        toast('Bank transaction attachments must be 20 MB or smaller.', 'err');
+        input.value = '';
+        return;
+      }
       const formData = new FormData();
       formData.append('file', file);
       formData.append('entity_type', 'bank_transaction');
       formData.append('entity_id', transactionId);
+      const status = root.querySelector('[data-banking-attachment-status]');
+      const attachmentButtons = root.querySelectorAll('[data-banking-attachment-browse]');
+      input.disabled = true;
+      attachmentButtons.forEach(button => { button.disabled = true; });
+      if (status) {
+        status.hidden = false;
+        status.textContent = `Uploading ${file.name}…`;
+      }
       try {
         await api('attachments/', { method: 'POST', body: formData });
         toast('Attachment added.', 'ok');
         await openBankingTransactionDetail(transactionId);
       } catch (error) {
+        if (status?.isConnected) status.textContent = error.message || 'Could not add the attachment.';
         toast(error.message || 'Could not add the attachment.', 'err');
+      } finally {
+        if (input.isConnected) {
+          input.disabled = false;
+          input.value = '';
+        }
+        attachmentButtons.forEach(button => {
+          if (button.isConnected) button.disabled = false;
+        });
       }
       return;
     }
@@ -13148,7 +13296,17 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     if (confirmButton) confirmButton.disabled = !data.row_count || Boolean(data.invalid_count);
   }
 
-  function cancelBankStatementImport() {
+  async function cancelBankStatementImport() {
+    const hasPendingImport = Boolean(fileInput?.files?.length || bankStatementPreviewData);
+    if (hasPendingImport) {
+      const confirmed = await confirmBox({
+        title: 'Discard statement import?',
+        message: 'The selected statement and its mapping will be cleared. No transactions have been imported yet.',
+        okText: 'Discard Import',
+        danger: true,
+      });
+      if (!confirmed) return;
+    }
     if (fileInput) fileInput.value = '';
     bankStatementConfigureData = null;
     bankStatementPreviewData = null;

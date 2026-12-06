@@ -3912,12 +3912,14 @@ select option {
   width: 100%;
 }
 .banking-overview-active {
-  gap: 12px;
+  gap: 16px;
 }
 .banking-overview-active .banking-subnav-ribbon {
   display: none;
 }
 .banking-reference-header {
+  position: relative;
+  z-index: 20;
   min-height: 48px;
   display: flex;
   align-items: center;
@@ -3931,6 +3933,23 @@ select option {
   font-size: 22px;
   line-height: 1.2;
   color: var(--tx);
+}
+.banking-reference-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.banking-rules-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 10px;
+}
+.banking-rules-back[hidden] {
+  display: none;
 }
 .banking-reference-actions {
   display: flex;
@@ -3948,11 +3967,13 @@ select option {
   right: 0;
   top: calc(100% + 6px);
   width: 270px;
-  z-index: 80;
+  z-index: 12000;
   padding: 6px;
   border: 1px solid var(--bd-glass);
   border-radius: 8px;
-  background: var(--surface-glass-elevated, var(--surface-glass-solid));
+  max-height: min(60vh, calc(100vh - 16px));
+  overflow-y: auto;
+  background: var(--surface-glass-solid, #fff);
   box-shadow: 0 10px 28px rgba(15,23,42,.16);
 }
 .banking-more-menu.open { display: block; }
@@ -3971,6 +3992,10 @@ select option {
   font-size: 13px;
 }
 .banking-more-menu button:hover { background: var(--surface-glass-subtle); }
+.banking-more-menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .banking-auto-upload-banner {
   min-height: 74px;
   display: flex;
@@ -4016,7 +4041,7 @@ select option {
   align-items: center;
   justify-content: space-between;
 }
-.banking-summary-toolbar { margin-bottom: 14px; }
+.banking-summary-toolbar { gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .banking-summary-toolbar select { min-width: 180px; }
 .banking-summary-balances { justify-content: flex-start; gap: 28px; margin-bottom: 16px; }
 .banking-summary-balances > div { display: flex; align-items: center; gap: 10px; }
@@ -4044,14 +4069,16 @@ select option {
 @media (max-width: 900px) {
   .banking-reference-header { align-items:flex-start; }
   .banking-reference-actions { max-width:70%; }
+  .banking-reference-title { align-items:flex-start; }
   .banking-summary-balances { flex-wrap:wrap; }
 }
 @media (max-width: 640px) {
   .banking-reference-header { flex-direction:column; }
+  .banking-reference-title { width:100%; }
   .banking-reference-actions { max-width:100%; width:100%; }
   .banking-reference-actions .btn { flex:1; }
   .banking-auto-upload-banner { align-items:flex-start; }
-  .banking-summary-toolbar { align-items:flex-start; gap:8px; }
+  .banking-summary-toolbar { align-items:flex-start; gap:12px; }
 }
 
 .banking-subnav-ribbon {

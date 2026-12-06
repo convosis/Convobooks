@@ -22,6 +22,7 @@ urlpatterns = [
     path('settings/me/field-preferences/', api.personal_field_preferences),
     path('organization/', api.organization),
     path('attachments/', api.attachments_view),
+    path('attachments/<int:pk>/download/', api.bank_transaction_attachment_download_view),
     path('attachments/<int:pk>/', api.attachments_view),
     path('dashboard/', api.dashboard_view),
     path('activity/', api.activity_view),

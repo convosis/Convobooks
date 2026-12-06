@@ -974,7 +974,7 @@ class BankAccount(models.Model):
     opening_balance_date = models.DateField(null=True, blank=True)
     current_balance = models.DecimalField(default=Decimal('0.00'), **MONEY)
     bank_balance = models.DecimalField(default=Decimal('0.00'), **MONEY)
-    branch_name = models.CharField(max_length=100, default='HO Kottayam', blank=True)
+    branch_name = models.CharField(max_length=100, blank=True, default='')
     last_feed_date = models.DateField(null=True, blank=True)
     description = models.TextField(blank=True)
     gl_account = models.ForeignKey(Account, null=True, blank=True, on_delete=models.SET_NULL, related_name='bank_accounts')

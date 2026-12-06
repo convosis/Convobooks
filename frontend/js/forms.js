@@ -347,7 +347,7 @@ const Modal = (() => {
       };
 
       el.addEventListener('click', e => {
-        if (e.target.closest('[data-close]') && e.target === e.target.closest('[data-close]')) {
+        if (e.target.closest('[data-close]')) {
           e.preventDefault();
           e.stopPropagation();
           m.request();
@@ -1322,7 +1322,7 @@ function showErrors(form, errors, msg) {
   if (inp) inp.focus();
 }
 
-function formModal({ title, body, submit = 'Save', actions, wide = true, onSubmit, onReady, onClose, dialog = false, headerActions = '' }) {
+function formModal({ title, body, submit = 'Save', actions, wide = true, onSubmit, onReady, onClose, dialog = false, headerActions = '', suppressErrorToast = false }) {
   const id = 'f' + (++uid);
   const acts = actions || [{ label: submit, value: 'save', primary: true }];
   const m = Modal.open({
@@ -1348,7 +1348,7 @@ function formModal({ title, body, submit = 'Save', actions, wide = true, onSubmi
       if (err && err.cancel) return;
       if (err instanceof ApiErr) {
         showErrors(form, err.errors, err.message);
-        toast(err.message || 'Please correct the highlighted fields.', 'err');
+        if (!suppressErrorToast) toast(err.message || 'Please correct the highlighted fields.', 'err');
       } else {
         showErrors(form, {}, (err && err.message) || 'Unexpected error.');
         toast((err && err.message) || 'Action failed', 'err');
@@ -10088,7 +10088,7 @@ async function bankAccountForm(id, onDone, onCancel) {
   const [o, accounts] = await Promise.all([
     id ? api(`bank-accounts/${id}/`) : Promise.resolve({
       name: '', bank_name: '', account_number: '', ifsc: '', account_type: '',
-      currency: 'INR', branch_name: 'HO Kottayam', opening_balance: '0.00',
+      currency: 'INR', branch_name: '', opening_balance: '0.00',
       opening_balance_date: APP.today, bank_balance: '0.00', gl_account_id: null,
       description: '', active: true, is_archived: false
     }),
@@ -10107,6 +10107,7 @@ async function bankAccountForm(id, onDone, onCancel) {
 
   const glOpts = [['', 'Select General Ledger Account...'], ...accounts.map(a => [a.id, `${a.code ? a.code + ' - ' : ''}${a.name} (${a.account_type})`])];
   let isSaved = false;
+  let openingBalanceTouched = false;
 
   formModal({
     title: id ? 'Edit Bank Account' : 'Add Bank Account',
@@ -10124,8 +10125,8 @@ async function bankAccountForm(id, onDone, onCancel) {
       ${fld({ name: 'ifsc', label: 'IFSC / Routing Code', value: o.ifsc, ph: 'e.g. KKBK0001234' })}
       ${fld({ name: 'account_type', label: 'Account Type', type: 'select', req: true, opts: accTypeOpts, value: o.account_type || '' })}
       ${fld({ name: 'currency', label: 'Account Currency', type: 'select', opts: [['INR', 'INR - Indian Rupee'], ['USD', 'USD - US Dollar'], ['EUR', 'EUR - Euro'], ['GBP', 'GBP - British Pound']], value: o.currency || 'INR' })}
-      ${fld({ name: 'branch_name', label: 'Branch / Location', value: o.branch_name || 'HO Kottayam', ph: 'e.g. HO Kottayam' })}
-      ${fld({ name: 'opening_balance', label: 'Opening Balance (₹)', type: 'number', value: o.opening_balance || '0.00' })}
+      ${fld({ name: 'branch_name', label: 'Branch / Location', value: o.branch_name || '', ph: 'e.g. MG Road Branch' })}
+      ${fld({ name: 'opening_balance', label: 'Opening Balance (₹)', type: 'number', value: o.opening_balance || '0.00', attrs: 'data-opening-balance-input' })}
       ${fld({ name: 'opening_balance_date', label: 'Opening Balance Date', type: 'date', value: o.opening_balance_date || APP.today })}
       ${fld({ name: 'bank_balance', label: 'Bank Statement Balance (₹)', type: 'number', value: o.bank_balance || o.current_balance || '0.00' })}
       ${fld({ name: 'gl_account', label: 'Linked GL Account', type: 'select', opts: glOpts, value: o.gl_account_id || '' })}
@@ -10142,6 +10143,9 @@ async function bankAccountForm(id, onDone, onCancel) {
       </div>
     </div>`,
     onReady: (form, m) => {
+      form.querySelector('[data-opening-balance-input]')?.addEventListener('input', () => {
+        openingBalanceTouched = true;
+      });
       const validators = {
         name: v => {
           const s = (v || '').trim();
@@ -10220,6 +10224,15 @@ async function bankAccountForm(id, onDone, onCancel) {
         throw new ApiErr(400, errors, 'Please correct the highlighted fields.');
       }
 
+      if (!id && !openingBalanceTouched && num(d.opening_balance) === 0) {
+        const confirmed = await confirmBox({
+          title: 'Confirm Opening Balance',
+          message: 'Opening balance is ₹0.00. Do you want to continue creating this account?',
+          okText: 'Continue'
+        });
+        if (!confirmed) throw { cancel: true };
+      }
+
       d.opening_balance = num(d.opening_balance);
       d.bank_balance = num(d.bank_balance);
       d.gl_account = d.gl_account ? Number(d.gl_account) : null;
@@ -10232,7 +10245,8 @@ async function bankAccountForm(id, onDone, onCancel) {
       toast('Bank account saved successfully');
       refresh();
       if (typeof onDone === 'function') onDone(res);
-    }
+    },
+    suppressErrorToast: true
   });
 }
 

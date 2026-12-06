@@ -147,3 +147,12 @@ class BankAccountValidationTests(TestCase):
             cleaned = self.resource.clean(payload)
             self.assertEqual(cleaned['account_type'], expected)
 
+    def test_branch_name_is_empty_when_not_provided(self):
+        cleaned = self.resource.clean({
+            'name': 'Primary Account',
+            'bank_name': 'HDFC Bank',
+            'account_number': '123456789012',
+            'account_type': 'current'
+        })
+        self.assertEqual(cleaned['branch_name'], '')
+
