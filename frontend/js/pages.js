@@ -76,24 +76,7 @@ function parseCsvString(text) {
 
 const IMPORT_SPECS = {
   customers: [],
-  vendors: [
-    { key: 'name', label: 'Vendor Name', req: true, aliases: ['name', 'vendor_name', 'vendor', 'supplier', 'payee', 'merchant'] },
-    { key: 'company', label: 'Company Name', aliases: ['company', 'company_name', 'business_name', 'organization'] },
-    { key: 'first_name', label: 'First Name', aliases: ['first_name', 'firstname', 'given_name', 'contact_first_name'] },
-    { key: 'last_name', label: 'Last Name', aliases: ['last_name', 'lastname', 'surname', 'contact_last_name'] },
-    { key: 'contact_person', label: 'Contact Person', aliases: ['contact_person', 'contact', 'primary_contact', 'attention'] },
-    { key: 'email', label: 'Email Address', aliases: ['email', 'email_address', 'mail'] },
-    { key: 'phone', label: 'Phone Number', aliases: ['phone', 'phone_number', 'mobile', 'contact_number'] },
-    { key: 'gstin', label: 'GSTIN', aliases: ['gstin', 'gst_number', 'gst_no', 'gst'] },
-    { key: 'pan', label: 'PAN', aliases: ['pan', 'pan_number', 'pan_no'] },
-    { key: 'state', label: 'State', aliases: ['state', 'state_name', 'region'] },
-    { key: 'billing_address', label: 'Address', aliases: ['billing_address', 'address', 'street'] },
-    { key: 'billing_city', label: 'City', aliases: ['billing_city', 'city'] },
-    { key: 'billing_pincode', label: 'Pincode', aliases: ['billing_pincode', 'pincode', 'pin_code', 'zip'] },
-    { key: 'payment_terms', label: 'Payment Terms (Days)', aliases: ['payment_terms', 'terms', 'credit_days'] },
-    { key: 'opening_balance', label: 'Opening Balance', aliases: ['opening_balance', 'balance'] },
-    { key: 'active', label: 'Status (Active/Inactive)', aliases: ['active', 'status', 'is_active'] }
-  ],
+  vendors: [],
   items: [
     { key: 'name', label: 'Item Name', req: true, aliases: ['name', 'item_name', 'product_name', 'product', 'title'] },
     { key: 'sku', label: 'SKU / Item Code', aliases: ['sku', 'item_code', 'code', 'product_code', 'part_number'] },
@@ -291,11 +274,16 @@ const IMPORT_SPECS = {
 
 async function openUniversalImportModal(resourceName, title) {
   let customerImportSchema = null;
-  if (resourceName === 'customers') {
+  let vendorImportSchema = null;
+  if (resourceName === 'customers' || resourceName === 'vendors') {
     try {
-      customerImportSchema = await api('customers/?import_schema=1');
+      if (resourceName === 'customers') {
+        customerImportSchema = await api('customers/?import_schema=1');
+      } else {
+        vendorImportSchema = await api('vendors/?import_schema=1');
+      }
     } catch (err) {
-      toast(err.message || 'Unable to load customer import fields.', 'err');
+      toast(err.message || `Unable to load ${resourceName === 'customers' ? 'customer' : 'vendor'} import fields.`, 'err');
       return;
     }
   }
@@ -310,8 +298,12 @@ async function openUniversalImportModal(resourceName, title) {
   let customerEdits = [];
   let customerPreviewRequest = 0;
   let customerPreviewPage = 0;
+  let vendorReviewRows = [];
+  let vendorEdits = [];
+  let vendorPreviewRequest = 0;
+  let vendorPreviewPage = 0;
 
-  const fields = customerImportSchema ? customerImportSchema.fields : (IMPORT_SPECS[resourceName] || [
+  const fields = customerImportSchema ? customerImportSchema.fields : vendorImportSchema ? vendorImportSchema.fields : (IMPORT_SPECS[resourceName] || [
     { key: 'name', label: 'Name / Title', req: true, aliases: ['name', 'title'] },
     { key: 'code', label: 'Code / Reference', aliases: ['code', 'ref', 'number'] },
     { key: 'description', label: 'Description', aliases: ['description', 'desc', 'notes'] }
@@ -591,6 +583,9 @@ async function openUniversalImportModal(resourceName, title) {
     customerReviewRows = [];
     customerEdits = [];
     customerPreviewPage = 0;
+    vendorReviewRows = [];
+    vendorEdits = [];
+    vendorPreviewPage = 0;
     dropZone.style.display = 'block';
     if (dropDefault) dropDefault.style.display = 'block';
     if (dropLoading) dropLoading.style.display = 'none';
@@ -702,15 +697,6 @@ async function openUniversalImportModal(resourceName, title) {
       }
     }
 
-    if (resourceName !== 'customers' && columnMapping['name'] === -1) {
-      if (columnMapping['company'] >= 0) columnMapping['name'] = columnMapping['company'];
-      else if (columnMapping['first_name'] >= 0) columnMapping['name'] = columnMapping['first_name'];
-      else if (columnMapping['customer'] >= 0) columnMapping['name'] = columnMapping['customer'];
-      else if (columnMapping['vendor'] >= 0) columnMapping['name'] = columnMapping['vendor'];
-      else if (columnMapping['party'] >= 0) columnMapping['name'] = columnMapping['party'];
-      else if (columnMapping['item'] >= 0) columnMapping['name'] = columnMapping['item'];
-      else if (columnMapping['title'] >= 0) columnMapping['name'] = columnMapping['title'];
-    }
   }
 
   function renderStep2Mapping() {
@@ -731,9 +717,12 @@ async function openUniversalImportModal(resourceName, title) {
           <td>
             <select class="in uimp-map-select" data-key="${esc(f.key)}" style="width:100%;font-size:12px;padding:4px 8px;">
               <option value="-1" ${selectedIdx === -1 ? 'selected' : ''}>-- Do Not Import / Skip --</option>
-              ${rawHeaders.map((h, idx) => `
-                <option value="${idx}" ${idx === selectedIdx ? 'selected' : ''}>${esc(h)}</option>
-              `).join('')}
+              ${rawHeaders.map((h, idx) => {
+                const usedByAnotherField = Object.entries(columnMapping).some(([otherKey, mappedIdx]) =>
+                  otherKey !== f.key && mappedIdx === idx
+                );
+                return `<option value="${idx}" ${idx === selectedIdx ? 'selected' : ''} ${usedByAnotherField ? 'disabled' : ''}>${esc(h)}</option>`;
+              }).join('')}
             </select>
           </td>
           <td class="uimp-sample-cell" data-sample-key="${esc(f.key)}" style="color:var(--tx-muted);font-family:monospace;font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
@@ -748,6 +737,17 @@ async function openUniversalImportModal(resourceName, title) {
         const key = e.target.dataset.key;
         const val = Number(e.target.value);
         columnMapping[key] = val;
+        if (val >= 0) {
+          $$('.uimp-map-select', tbody).forEach(otherSelect => {
+            const otherKey = otherSelect.dataset.key;
+            if (otherKey !== key && columnMapping[otherKey] === val) {
+              columnMapping[otherKey] = -1;
+              otherSelect.value = '-1';
+              const otherSample = $(`[data-sample-key="${otherKey}"]`, tbody);
+              if (otherSample) otherSample.textContent = '—';
+            }
+          });
+        }
         const sampleEl = $(`[data-sample-key="${key}"]`, tbody);
         if (sampleEl) {
           const sVal = val >= 0 && val < firstRow.length ? firstRow[val] : '—';
@@ -762,7 +762,13 @@ async function openUniversalImportModal(resourceName, title) {
 
   function updateMappingChip() {
     const reqFields = fields.filter(f => f.req);
-    const mappedReq = reqFields.filter(f => (columnMapping[f.key] ?? -1) >= 0);
+    const mappedReq = reqFields.filter(f => {
+      if (f.key === 'name' && resourceName === 'vendors') {
+        return ['name', 'company', 'first_name', 'last_name', 'contact_person']
+          .some(key => (columnMapping[key] ?? -1) >= 0);
+      }
+      return (columnMapping[f.key] ?? -1) >= 0;
+    });
     const chip = $('#uimp-mapping-progress-chip', modal.el);
     if (chip) {
       chip.textContent = `${mappedReq.length} of ${reqFields.length} required mapped`;
@@ -807,7 +813,7 @@ async function openUniversalImportModal(resourceName, title) {
         else if (rec.party) rec.vendor = rec.party;
         else if (rec.name && (resourceName === 'bills' || resourceName === 'purchase-orders' || resourceName === 'expenses' || resourceName === 'payments-made' || resourceName === 'vendor-credits')) rec.vendor = rec.name;
       }
-      if (!rec.active && rec.active !== false) {
+      if (resourceName !== 'vendors' && !rec.active && rec.active !== false) {
         rec.active = true;
       }
       if (resourceName === 'quotes' || resourceName === 'invoices' || resourceName === 'sales-orders' || resourceName === 'bills' || resourceName === 'purchase-orders') {
@@ -866,6 +872,46 @@ async function openUniversalImportModal(resourceName, title) {
         mappedRecords = [];
         btnNext.disabled = true;
         alert3.textContent = err.message || 'Customer import validation could not be completed.';
+        alert3.style.display = 'block';
+      }
+      return;
+    }
+    if (resourceName === 'vendors') {
+      const requestId = ++vendorPreviewRequest;
+      const editedRecords = mappedRecords.map((record, index) => ({
+        ...record,
+        ...(vendorEdits[index] || {}),
+      }));
+      try {
+        const preview = await api('vendors/', {
+          method: 'POST',
+          body: { import_records: editedRecords, preview_only: true },
+        });
+        if (requestId !== vendorPreviewRequest) return;
+        vendorReviewRows = preview.rows || [];
+        mappedRecords = vendorReviewRows.map(row => ({
+          ...row.record,
+          import_review_confirmed: row.confirmed,
+        }));
+        const counts = preview.counts || {};
+        $('#uimp-preview-total-chip', modal.el).textContent = `${counts.total || 0} total`;
+        $('#uimp-preview-valid-chip', modal.el).textContent = `${counts.valid || 0} valid`;
+        const warnChip = $('#uimp-preview-warn-chip', modal.el);
+        warnChip.textContent = `${counts.warning || 0} need confirmation`;
+        warnChip.style.display = counts.warning ? 'inline-block' : 'none';
+        const invalidChip = $('#uimp-preview-invalid-chip', modal.el);
+        invalidChip.textContent = `${counts.invalid || 0} invalid`;
+        invalidChip.style.display = counts.invalid ? 'inline-block' : 'none';
+        btnNext.disabled = counts.warning > 0 || counts.invalid > 0;
+        btnNext.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> <span>Import ${counts.total || 0} Records</span>`;
+        alert3.style.display = 'none';
+        renderVendorPreview();
+      } catch (err) {
+        if (requestId !== vendorPreviewRequest) return;
+        vendorReviewRows = [];
+        mappedRecords = [];
+        btnNext.disabled = true;
+        alert3.textContent = err.message || 'Vendor import validation could not be completed.';
         alert3.style.display = 'block';
       }
       return;
@@ -1041,6 +1087,118 @@ async function openUniversalImportModal(resourceName, title) {
     };
   }
 
+  function renderVendorPreview() {
+    const table = $('#uimp-preview-table', modal.el);
+    const pageSize = 10;
+    const pageCount = Math.max(1, Math.ceil(vendorReviewRows.length / pageSize));
+    vendorPreviewPage = Math.min(vendorPreviewPage, pageCount - 1);
+    const pageRows = vendorReviewRows.slice(vendorPreviewPage * pageSize, (vendorPreviewPage + 1) * pageSize);
+    const visibleKeys = [
+      'name', 'company', 'first_name', 'last_name', 'contact_person', 'gst_treatment',
+      'gstin', 'place_of_supply', 'email', 'phone', 'state', 'billing_country',
+      'billing_address', 'billing_city', 'billing_pincode', 'payment_terms',
+      'opening_balance', 'active', 'pan', 'gst_registration_status',
+    ];
+    const visibleFields = visibleKeys.map(key => fields.find(field => field.key === key)).filter(Boolean);
+    const stateOptions = vendorImportSchema.states || [];
+    const treatmentOptions = vendorImportSchema.gst_treatments || [];
+    const formatValue = value => value === true ? 'Active' : value === false ? 'Inactive' : String(value || '—');
+
+    table.innerHTML = `
+      ${pageRows.map(row => {
+        const rowIndex = row.row - 1;
+        const status = row.status === 'invalid'
+          ? ['Invalid', '#ef4444']
+          : row.status === 'warning'
+            ? ['Needs confirmation', '#d97706']
+            : ['Valid', '#059669'];
+        const messages = [...(row.errors || []), ...(row.warnings || [])];
+        const renderedFields = visibleFields.map(field => {
+          const value = row.record[field.key];
+          const suggestion = row.suggestions && row.suggestions[field.key];
+          const origin = suggestion
+            ? (suggestion.source === 'file' ? 'Imported' : `Detected: ${suggestion.source}`)
+            : 'Imported';
+          let control = `<div style="overflow-wrap:anywhere;color:var(--tx);">${esc(formatValue(value))}</div>`;
+          if (field.key === 'gst_treatment') {
+            control = `<select class="in" data-vendor-field="gst_treatment" aria-label="GST Treatment" style="width:100%;min-width:0;">
+              <option value="">Select GST Treatment</option>
+              ${treatmentOptions.map(option => `<option value="${esc(option.value)}" ${value === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
+            </select>`;
+          } else if (field.key === 'place_of_supply') {
+            const currentValue = String(value || '');
+            const hasState = stateOptions.some(option => option.value === currentValue);
+            control = `<select class="in" data-vendor-field="place_of_supply" aria-label="Place of Supply" style="width:100%;min-width:0;">
+              <option value="">Select Place of Supply</option>
+              ${!hasState && currentValue ? `<option value="${esc(currentValue)}" selected>${esc(currentValue)}</option>` : ''}
+              <option value="Overseas" ${currentValue === 'Overseas' ? 'selected' : ''}>Overseas</option>
+              <option value="[97] Other Territory" ${currentValue === '[97] Other Territory' ? 'selected' : ''}>[97] Other Territory</option>
+              ${stateOptions.map(option => `<option value="${esc(option.value)}" ${currentValue === option.value ? 'selected' : ''}>${esc(option.value)}</option>`).join('')}
+            </select>`;
+          } else if ([
+            'name', 'company', 'first_name', 'last_name', 'contact_person', 'gstin',
+            'pan', 'state', 'billing_country', 'billing_address', 'billing_city',
+            'billing_pincode', 'payment_terms', 'opening_balance',
+          ].includes(field.key)) {
+            control = `<input class="in" data-vendor-field="${esc(field.key)}" aria-label="${esc(field.label)}" value="${esc(value || '')}" style="width:100%;min-width:0;">`;
+          }
+          return `<div style="min-width:0;padding:7px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--surface-glass-subtle);">
+            <div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:4px;">
+              <span class="sub" style="font-size:10.5px;">${esc(field.label)}</span>
+              <span class="sub" style="font-size:9.5px;text-align:right;">${esc(origin)}</span>
+            </div>
+            ${control}
+          </div>`;
+        }).join('');
+        const canConfirm = row.requires_confirmation && !row.errors.length;
+        return `<section data-vendor-row="${rowIndex}" style="padding:12px;margin:10px;border:1px solid var(--bd);border-radius:9px;background:var(--surface-glass);">
+          <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:9px;">
+            <strong style="color:var(--tx);">Row ${row.row}</strong>
+            <span style="font-size:11px;font-weight:700;color:${status[1]};">${status[0]}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:7px;">${renderedFields}</div>
+          ${messages.length ? `<ul style="margin:8px 0 0;padding-left:18px;color:${row.errors.length ? '#dc2626' : '#b45309'};font-size:11px;">${messages.map(message => `<li>${esc(message)}</li>`).join('')}</ul>` : ''}
+          ${canConfirm ? `<label style="display:flex;align-items:center;gap:7px;margin-top:9px;font-size:11px;color:var(--tx);">
+            <input type="checkbox" data-vendor-confirm ${row.confirmed ? 'checked' : ''}>
+            I reviewed and confirm this row's suggested vendor tax values
+          </label>` : ''}
+        </section>`;
+      }).join('')}
+      ${pageCount > 1 ? `<div style="display:flex;justify-content:center;align-items:center;gap:10px;padding:8px;">
+        <button type="button" class="btn" data-vendor-page="${vendorPreviewPage - 1}" ${vendorPreviewPage === 0 ? 'disabled' : ''}>Previous</button>
+        <span class="sub">Page ${vendorPreviewPage + 1} of ${pageCount}</span>
+        <button type="button" class="btn" data-vendor-page="${vendorPreviewPage + 1}" ${vendorPreviewPage >= pageCount - 1 ? 'disabled' : ''}>Next</button>
+      </div>` : ''}
+    `;
+
+    table.onchange = async event => {
+      const rowEl = event.target.closest('[data-vendor-row]');
+      if (!rowEl) return;
+      const rowIndex = Number(rowEl.dataset.vendorRow);
+      vendorEdits[rowIndex] = vendorEdits[rowIndex] || {};
+      if (event.target.matches('[data-vendor-confirm]')) {
+        vendorEdits[rowIndex].import_review_confirmed = event.target.checked;
+      } else {
+        const field = event.target.dataset.vendorField;
+        if (!field) return;
+        vendorEdits[rowIndex][field] = event.target.value;
+        const providedFields = new Set(mappedRecords[rowIndex]._import_provided_fields || []);
+        if (String(event.target.value || '').trim()) providedFields.add(field);
+        else providedFields.delete(field);
+        vendorEdits[rowIndex]._import_provided_fields = Array.from(providedFields);
+        vendorEdits[rowIndex].import_review_confirmed = false;
+      }
+      btnNext.disabled = true;
+      await renderStep3Preview();
+    };
+    table.onclick = event => {
+      const pageButton = event.target.closest('[data-vendor-page]');
+      if (!pageButton || pageButton.disabled) return;
+      vendorPreviewPage = Number(pageButton.dataset.vendorPage);
+      renderVendorPreview();
+    };
+  }
+
   function goToStep(step) {
     currentStep = step;
     alert1.style.display = 'none';
@@ -1086,7 +1244,7 @@ async function openUniversalImportModal(resourceName, title) {
       btnCancel.style.display = 'none';
       btnNext.style.display = 'inline-flex';
       btnNext.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> <span>Import ${rawRows.length} Records</span>`;
-      btnNext.disabled = resourceName === 'customers';
+      btnNext.disabled = resourceName === 'customers' || resourceName === 'vendors';
       btnDone.style.display = 'none';
       renderStep3Preview();
     } else if (step === 4) {
@@ -1105,16 +1263,14 @@ async function openUniversalImportModal(resourceName, title) {
       if (!fileObj) return;
       goToStep(2);
     } else if (currentStep === 2) {
-      if (resourceName !== 'customers' && columnMapping['name'] === -1) {
-        if (columnMapping['company'] >= 0) columnMapping['name'] = columnMapping['company'];
-        else if (columnMapping['first_name'] >= 0) columnMapping['name'] = columnMapping['first_name'];
-        else if (columnMapping['customer'] >= 0) columnMapping['name'] = columnMapping['customer'];
-        else if (columnMapping['vendor'] >= 0) columnMapping['name'] = columnMapping['vendor'];
-        else if (columnMapping['party'] >= 0) columnMapping['name'] = columnMapping['party'];
-        else if (columnMapping['item'] >= 0) columnMapping['name'] = columnMapping['item'];
-        else if (columnMapping['title'] >= 0) columnMapping['name'] = columnMapping['title'];
-      }
-      const missingRequired = fields.filter(f => f.req && (columnMapping[f.key] ?? -1) < 0);
+      const missingRequired = fields.filter(f => {
+        if (!f.req) return false;
+        if (f.key === 'name' && resourceName === 'vendors') {
+          return !['name', 'company', 'first_name', 'last_name', 'contact_person']
+            .some(key => (columnMapping[key] ?? -1) >= 0);
+        }
+        return (columnMapping[f.key] ?? -1) < 0;
+      });
       if (missingRequired.length > 0) {
         alert2.textContent = `Please map required field: "${missingRequired.map(f => f.label).join('", "')}" before continuing.`;
         alert2.style.display = 'block';
@@ -6534,7 +6690,7 @@ async function partyDetail(kind, id) {
   };
   const m = Modal.open({
     title: p.name, wide: true,
-    body: `${kvBox([['Billed', inr(p.billed)], [cust ? 'Receivable' : 'Payable', inr(p.outstanding)], ['Overdue', `<span class="${num(p.overdue) > 0 ? 'dn' : ''}">${inr(p.overdue)}</span>`], ['Email', esc(p.email || '—')], ['Phone', esc(p.phone || '—')], ['State', esc(p.state || '—')], ['GSTIN', esc(p.gstin || '—')], ...(!cust ? [['GST Treatment', esc(gstTreatmentLabels[p.gst_treatment] || p.gst_treatment || '—')], ['Country', esc(p.billing_country || 'India')]] : []), ['Payment terms', p.payment_terms + ' days']])}
+    body: `${kvBox([['Billed', inr(p.billed)], [cust ? 'Receivable' : 'Payable', inr(p.outstanding)], ['Overdue', `<span class="${num(p.overdue) > 0 ? 'dn' : ''}">${inr(p.overdue)}</span>`], ['Email', esc(p.email || '—')], ['Phone', esc(p.phone || '—')], ['State', esc(p.state || '—')], ['GSTIN', esc(p.gstin || '—')], ...(!cust ? [['First Name', esc(p.first_name || '—')], ['Last Name', esc(p.last_name || '—')], ['Contact Person', esc(p.contact_person || '—')], ['GST Treatment', esc(gstTreatmentLabels[p.gst_treatment] || p.gst_treatment || '—')], ['Place of Supply (Vendor Profile Default)', esc(p.place_of_supply || '—')], ['Country', esc(p.billing_country || 'India')]] : []), ['Payment terms', p.payment_terms + ' days']])}
 
 <h3 style="font-size:14px;margin:12px 0 6px">${cust ? 'Invoices' : 'Bills'}</h3>${dl.results.length ? `<div class="tw"><table><thead><tr><th>Number</th><th>Date</th><th>Status</th><th class="r">Total</th><th class="r">Balance</th></tr></thead><tbody>${dl.results.map(d => `<tr><td><button class="lk" type="button" data-open="${d.id}">${esc(d.number)}</button></td><td>${fd(d.date)}</td><td>${badge(d.status)}</td><td class="r">${inr(d.total)}</td><td class="r">${inr(d.balance)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="sub">None yet.</p>'}
 <h3 style="font-size:14px;margin:12px 0 6px">Payments</h3>${pl.results.length ? `<div class="tw"><table><thead><tr><th>Number</th><th>Date</th><th>Mode</th><th class="r">Amount</th></tr></thead><tbody>${pl.results.map(x => `<tr><td>${esc(x.number)}</td><td>${fd(x.date)}</td><td>${esc(x.mode_label)}</td><td class="r">${inr(x.amount)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="sub">None yet.</p>'}`,

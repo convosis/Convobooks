@@ -42,7 +42,11 @@ from . import services
 from .customer_import import (
     CUSTOMER_IMPORT_FIELDS,
     GST_TREATMENTS,
+    VENDOR_GST_TREATMENTS,
+    VENDOR_IMPORT_FIELDS,
+    normalize_indian_state,
     prepare_customer_import_record,
+    prepare_vendor_import_record,
 )
 from .calc import GST_SLABS, compute, is_intra_state, q2, tcs_section_is_applicable
 from .cleaning import EXPENSE_REFERENCE_RE, GSTIN_RE, PAN_RE, ApiError, Cleaner
@@ -712,6 +716,7 @@ class Resource:
             'billing_address': ['billing_address', 'address', 'street', 'street_address'],
             'billing_city': ['billing_city', 'city'],
             'billing_country': ['billing_country', 'country'],
+            'gst_registration_status': ['gst_registration_status', 'gst_status', 'registration_status'],
             'billing_pincode': ['billing_pincode', 'pincode', 'pin_code', 'postal_code', 'zip', 'zip_code'],
             'payment_terms': ['payment_terms', 'payment_terms_days', 'terms', 'payment_term', 'credit_days'],
             'sku': ['sku', 'item_code', 'product_code', 'code', 'barcode', 'part_number'],
@@ -820,7 +825,10 @@ class Resource:
             elif act_val in ('false', 'no', '0', 'inactive', 'n'):
                 rec['active'] = False
             elif act_val in ('', 'none', 'null', 'n/a', '-'):
-                rec['active'] = True
+                if isinstance(self, VendorResource):
+                    rec.pop('active', None)
+                else:
+                    rec['active'] = True
 
         for num_f in ('selling_price', 'purchase_price', 'gst_rate', 'reorder_level', 'opening_stock', 'amount', 'total', 'opening_balance', 'current_balance', 'payment_terms', 'quantity', 'rate', 'discount_percent'):
             if num_f in rec and isinstance(rec[num_f], str):
@@ -833,7 +841,18 @@ class Resource:
                 else:
                     rec.pop(num_f, None)
 
+        provided_fields = raw_record.get('_import_provided_fields')
         self.prepare_import_record(rec)
+        if isinstance(self, VendorResource):
+            if not isinstance(provided_fields, list):
+                provided_fields = [
+                    key for key, value in rec.items()
+                    if not key.startswith('_import_')
+                    and key not in {'import_review_required', 'import_review_confirmed'}
+                    and value is not None
+                    and value != ''
+                ]
+            rec['_import_provided_fields'] = list(dict.fromkeys(provided_fields))
         return rec
 
     def handle_collection(self, request):
@@ -841,18 +860,23 @@ class Resource:
         if request.method in ('POST', 'DELETE'):
             self.check_module_enabled(request)
         if request.method == 'GET':
-            if request.GET.get('import_schema') == '1' and isinstance(self, CustomerResource):
-                return j({
-                    'fields': CUSTOMER_IMPORT_FIELDS,
+            if request.GET.get('import_schema') == '1' and isinstance(self, (CustomerResource, VendorResource)):
+                treatments = GST_TREATMENTS if isinstance(self, CustomerResource) else VENDOR_GST_TREATMENTS
+                fields = CUSTOMER_IMPORT_FIELDS if isinstance(self, CustomerResource) else VENDOR_IMPORT_FIELDS
+                schema = {
+                    'fields': fields,
                     'gst_treatments': [
                         {'value': value, 'label': label}
-                        for value, label in GST_TREATMENTS
+                        for value, label in treatments
                     ],
                     'states': [
                         {'code': code, 'name': name, 'value': f'[{code}] {name}'}
                         for code, name in services.GST_STATE_CODES.items()
                     ],
-                })
+                }
+                if isinstance(self, VendorResource):
+                    schema['default_place_of_supply'] = self.default_import_place_of_supply(request)
+                return j(schema)
             qs = self.queryset(request)
             if request.GET.get('export') == 'csv':
                 return self.export(qs, request=request)
@@ -960,8 +984,12 @@ class Resource:
             if records is not None:
                 if not records:
                     return j({'status': 'failed', 'imported': 0, 'updated': 0, 'skipped': 0, 'duplicate_skus': 0, 'failed': 0, 'total': 0, 'errors': [{'row': 0, 'identifier': 'File', 'error': 'No records found in the imported file.'}], 'error_report_csv': '', 'message': 'No records found in the imported file.'})
-                if isinstance(self, CustomerResource) and isinstance(data, dict) and data.get('preview_only'):
-                    return j(self.preview_import_records(records))
+                vendor_default_pos = self.default_import_place_of_supply(request) if isinstance(self, VendorResource) else ''
+                if isinstance(data, dict) and data.get('preview_only'):
+                    if isinstance(self, CustomerResource):
+                        return j(self.preview_import_records(records))
+                    if isinstance(self, VendorResource):
+                        return j(self.preview_import_records(records, vendor_default_pos))
 
                 dup_mode = 'skip'
                 if isinstance(data, dict) and 'duplicate_mode' in data:
@@ -1010,6 +1038,22 @@ class Resource:
                                 isinstance(raw_item, dict) and raw_item.get('import_review_confirmed') is True
                             ):
                                 reason = '; '.join(import_warnings) or 'This customer row requires manual tax review.'
+                                raise ApiError(400, reason + ' Confirm the reviewed values in the import preview before importing.')
+                        elif isinstance(self, VendorResource):
+                            clean_item = self.apply_import_context(clean_item, vendor_default_pos)
+                            provided_fields = clean_item.pop('_import_provided_fields', [])
+                            import_errors = clean_item.pop('_import_errors', [])
+                            import_warnings = clean_item.pop('_import_warnings', [])
+                            requires_confirmation = clean_item.pop('_import_requires_confirmation', False)
+                            clean_item.pop('_import_suggestions', None)
+                            clean_item.pop('import_review_required', None)
+                            clean_item.pop('import_review_confirmed', None)
+                            if import_errors:
+                                raise ApiError(400, '; '.join(import_errors))
+                            if requires_confirmation and not (
+                                isinstance(raw_item, dict) and raw_item.get('import_review_confirmed') is True
+                            ):
+                                reason = '; '.join(import_warnings) or 'This vendor row requires manual tax review.'
                                 raise ApiError(400, reason + ' Confirm the reviewed values in the import preview before importing.')
                         sku_val = (str(clean_item.get('sku') or '')).strip().upper()
                         code_val = (str(clean_item.get('code') or '')).strip().upper()
@@ -1064,7 +1108,16 @@ class Resource:
                                 target_obj = existing or seen_objs_in_file.get(identifier_key)
                                 if target_obj:
                                     with transaction.atomic():
-                                        self.update(target_obj, clean_item, request.user)
+                                        if isinstance(self, VendorResource):
+                                            self.update_import_record(
+                                                target_obj,
+                                                clean_item,
+                                                provided_fields,
+                                                isinstance(raw_item, dict) and raw_item.get('import_review_confirmed') is True,
+                                                request.user,
+                                            )
+                                        else:
+                                            self.update(target_obj, clean_item, request.user)
                                     updated_count += 1
                                     if identifier_key:
                                         seen_identifiers_in_file.add(identifier_key)
@@ -1377,7 +1430,12 @@ class PartyResource(Resource):
             out['custom_fields_data'] = data['custom_fields_data']
         if isinstance(data.get('documents_data'), list):
             out['documents_data'] = data['documents_data']
-        out.update(self.extra(c, data))
+        extra_data = self.extra(c, data)
+        if self.kind == 'vendor' and current:
+            for key in ('first_name', 'last_name', 'place_of_supply', 'source_of_supply'):
+                if key not in data:
+                    extra_data[key] = getattr(current, key, '')
+        out.update(extra_data)
         if (
             self.kind == 'vendor'
             and (current is None or 'gst_treatment' in data)
@@ -1399,7 +1457,11 @@ class PartyResource(Resource):
         ):
             c.err('gst_treatment', 'Select a valid GST treatment for this vendor.')
         if not out.get('state'):
-            pos = out.get('place_of_supply') or out.get('source_of_supply') or data.get('billing_state') or ''
+            pos = (
+                out.get('source_of_supply') or data.get('billing_state') or ''
+                if self.kind == 'vendor'
+                else out.get('place_of_supply') or out.get('source_of_supply') or data.get('billing_state') or ''
+            )
             if ']' in pos:
                 out['state'] = pos.split(']', 1)[-1].strip()
             elif pos:
@@ -1407,7 +1469,7 @@ class PartyResource(Resource):
             elif out.get('gstin') and len(out.get('gstin')) >= 2:
                 out['state'] = services.GST_STATE_CODES.get(out['gstin'][:2], '')
             else:
-                out['state'] = 'Kerala'
+                out['state'] = '' if self.kind == 'vendor' else 'Kerala'
         c.done()
         return out
 
@@ -1648,6 +1710,9 @@ class PartyResource(Resource):
             })
         elif self.kind == 'vendor':
             r.update({
+                'first_name': getattr(o, 'first_name', ''),
+                'last_name': getattr(o, 'last_name', ''),
+                'place_of_supply': getattr(o, 'place_of_supply', ''),
                 'source_of_supply': getattr(o, 'source_of_supply', o.state),
                 'is_msme_registered': getattr(o, 'is_msme_registered', False),
                 'msme_type': getattr(o, 'msme_type', ''),
@@ -1782,15 +1847,56 @@ class VendorResource(PartyResource):
     name = 'vendors'
     model = Vendor
     kind = 'vendor'
-    csv_cols = [('Name', 'name'), ('Company', 'company'), ('Email', 'email'), ('Phone', 'phone'), ('State', 'state'),
-                ('GSTIN', 'gstin'), ('PAN', 'pan'), ('Billing Address', 'billing_address'), ('City', 'billing_city'),
-                ('Pincode', 'billing_pincode'), ('Payment terms (days)', 'payment_terms'), ('Opening Balance', 'opening_balance')]
+    csv_cols = [
+        (field['csv_header'], field['key'])
+        for field in VENDOR_IMPORT_FIELDS
+        if field.get('csv_header')
+    ]
 
     def get_template_sample(self):
-        return ['Reliable Hardware Supplies', 'Reliable Hardware Supplies Ltd', 'billing@reliablehardware.in', '9812345678', 'Maharashtra', '27AABCR5678D1Z2', 'AABCR5678D', '45 Industrial Area', 'Mumbai', '400001', '30', '0.00']
+        sample = {
+            'name': 'Reliable Hardware Supplies',
+            'company': 'Reliable Hardware Supplies Ltd',
+            'email': 'billing@reliablehardware.in',
+            'phone': '9812345678',
+            'state': 'Karnataka',
+            'gstin': '29AABCA1234B1ZD',
+            'pan': 'AABCA1234B',
+            'billing_address': '45 Industrial Area',
+            'billing_city': 'Bengaluru',
+            'billing_pincode': '560001',
+            'payment_terms': '30',
+            'opening_balance': '0.00',
+            'first_name': 'Asha',
+            'last_name': 'Nair',
+            'contact_person': 'Asha Nair',
+            'gst_treatment': 'Registered Business - Regular',
+            'place_of_supply': '[29] Karnataka',
+        }
+        return [sample[field['key']] for field in VENDOR_IMPORT_FIELDS if field.get('csv_header')]
+
+    def default_import_place_of_supply(self, request):
+        organization = get_user_org(request.user, request)
+        if not organization:
+            return ''
+        location_id = request.GET.get('business_location_id') or request.GET.get('branch_id')
+        locations = BusinessLocation.objects.filter(organization=organization, active=True)
+        location = locations.filter(pk=location_id).first() if location_id else None
+        location = location or locations.order_by('-is_default', 'id').first()
+        for candidate in (
+            getattr(location, 'state', ''),
+            getattr(organization, 'state', ''),
+        ):
+            state = normalize_indian_state(candidate)
+            if state:
+                return f'[{state[0]}] {state[1]}'
+        return ''
 
     def extra(self, c, data):
         return {
+            'first_name': c.text('first_name', max_len=100),
+            'last_name': c.text('last_name', max_len=100),
+            'place_of_supply': c.text('place_of_supply', max_len=80),
             'source_of_supply': c.text('source_of_supply', max_len=80),
             'is_msme_registered': c.boolean('is_msme_registered', default=False),
             'msme_type': c.text('msme_type', max_len=30),
@@ -1804,6 +1910,154 @@ class VendorResource(PartyResource):
             'bank_branch': c.text('bank_branch', max_len=100),
             'bank_upi_id': c.text('bank_upi_id', max_len=100),
         }
+
+    def clean(self, data, current=None):
+        cleaned = super().clean(data, current=current)
+        raw_pos = str(cleaned.get('place_of_supply') or '').strip()
+        if not raw_pos:
+            return cleaned
+        state = normalize_indian_state(raw_pos)
+        token = re.sub(r'[^a-z0-9]', '', raw_pos.casefold())
+        if state:
+            cleaned['place_of_supply'] = f'[{state[0]}] {state[1]}'
+        elif token in {'overseas', 'international'}:
+            cleaned['place_of_supply'] = 'Overseas'
+        elif token in {'otherterritory', '97'}:
+            cleaned['place_of_supply'] = '[97] Other Territory'
+        elif (cleaned.get('billing_country') or '').strip().casefold() not in {'india', 'in'}:
+            cleaned['place_of_supply'] = raw_pos[:80]
+        else:
+            raise ApiError(400, 'Place of Supply must match a supported state/UT, state code, or overseas value.')
+        return cleaned
+
+    def prepare_import_record(self, rec):
+        if rec.get('name'):
+            name = ''.join(
+                ' ' if char in '@#$%^*+=~`<>{}[]\\' else char
+                for char in str(rec['name']).strip()
+            )
+            rec['name'] = re.sub(r'\s+', ' ', name).strip()
+        if rec.get('email'):
+            email = str(rec['email']).strip()
+            if email.lower() in ('none', 'nil', 'na', 'n/a', '-', 'null', 'no email', 'not available'):
+                rec['email'] = ''
+            elif ',' in email or ';' in email or ' ' in email:
+                rec['email'] = next(
+                    (part.strip() for part in re.split(r'[,;\s]+', email) if '@' in part and '.' in part),
+                    '',
+                )
+            elif '@' not in email or '.' not in email:
+                rec['email'] = ''
+        if rec.get('phone'):
+            phone = str(rec['phone']).strip()
+            if phone.lower() in ('none', 'nil', 'na', 'n/a', '-', 'null', 'no phone', 'not available'):
+                rec['phone'] = ''
+            else:
+                phone = re.split(r'[/,;]', phone)[0].strip()
+                rec['phone'] = re.sub(r'[^0-9+()\-\s]', '', phone)[:30]
+        if 'payment_terms' in rec and isinstance(rec['payment_terms'], str):
+            digits = re.sub(r'[^0-9]', '', rec['payment_terms'])
+            if digits:
+                rec['payment_terms'] = int(digits)
+
+    def apply_import_context(self, record, default_place_of_supply=''):
+        return prepare_vendor_import_record(record, record, default_place_of_supply)
+
+    def preview_import_records(self, records, default_place_of_supply=''):
+        rows = []
+        counts = {'total': len(records), 'valid': 0, 'warning': 0, 'invalid': 0}
+        for index, raw in enumerate(records):
+            try:
+                record = self.apply_import_context(
+                    self.normalize_record(raw),
+                    default_place_of_supply,
+                )
+                errors = record.pop('_import_errors', [])
+                warnings = record.pop('_import_warnings', [])
+                suggestions = record.pop('_import_suggestions', {})
+                requires_confirmation = record.pop('_import_requires_confirmation', False)
+                confirmed = isinstance(raw, dict) and raw.get('import_review_confirmed') is True
+                validation_data = {
+                    key: value for key, value in record.items()
+                    if not key.startswith('_import_')
+                    and key not in {'import_review_required', 'import_review_confirmed'}
+                }
+                try:
+                    self.clean(validation_data)
+                except ApiError as exc:
+                    validation_errors = getattr(exc, 'errors', {}) or {}
+                    if validation_errors:
+                        for key, value in validation_errors.items():
+                            errors.append(f'{key}: {value}')
+                    else:
+                        errors.append(str(getattr(exc, 'message', '') or exc))
+                except ValidationError as exc:
+                    errors.extend(exc.messages)
+                errors = list(dict.fromkeys(errors))
+                record['import_review_required'] = requires_confirmation
+                record.pop('import_review_confirmed', None)
+                if errors:
+                    status = 'invalid'
+                elif requires_confirmation and not confirmed:
+                    status = 'warning'
+                else:
+                    status = 'valid'
+                counts[status] += 1
+                rows.append({
+                    'row': index + 1,
+                    'record': record,
+                    'status': status,
+                    'errors': errors,
+                    'warnings': warnings,
+                    'suggestions': suggestions,
+                    'requires_confirmation': requires_confirmation,
+                    'confirmed': confirmed,
+                })
+            except Exception as exc:
+                counts['invalid'] += 1
+                rows.append({
+                    'row': index + 1,
+                    'record': raw if isinstance(raw, dict) else {},
+                    'status': 'invalid',
+                    'errors': [str(exc)],
+                    'warnings': [],
+                    'suggestions': {},
+                    'requires_confirmation': True,
+                    'confirmed': False,
+                })
+        return {'rows': rows, 'counts': counts}
+
+    def update_import_record(self, obj, data, provided_fields, confirmed, user):
+        internal_keys = {
+            '_import_errors', '_import_warnings', '_import_suggestions',
+            '_import_requires_confirmation', '_import_provided_fields',
+            'import_review_required', 'import_review_confirmed',
+        }
+        source_fields = set(provided_fields or [])
+        if confirmed:
+            source_fields.update({'gst_treatment', 'place_of_supply'})
+        if 'name' not in source_fields and source_fields.intersection({
+            'company', 'first_name', 'last_name', 'contact_person',
+        }):
+            source_fields.add('name')
+        update_data = {
+            key: value for key, value in data.items()
+            if key in source_fields and key not in internal_keys
+            and value is not None and value != ''
+        }
+        update_keys = set(update_data)
+        validation_data = {
+            field.name: getattr(obj, field.attname if field.is_relation else field.name)
+            for field in self.model._meta.concrete_fields
+            if not field.primary_key and field.name != 'organization'
+        }
+        validation_data.update(update_data)
+        cleaned = self.clean(validation_data, current=obj)
+        for key in update_keys:
+            if key in cleaned and hasattr(obj, key):
+                setattr(obj, key, cleaned[key])
+        obj.save()
+        services.log_audit(user, 'update', self.kind, obj.pk, f"Updated {self.kind} {obj.name}")
 
 class ItemResource(Resource):
     name = 'items'

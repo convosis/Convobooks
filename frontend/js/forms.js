@@ -978,8 +978,13 @@ async function handleQuickCreateSelect(selectEl, customCallback, customCancelCal
       }
     } else if (entity === 'vendor') {
       const posEl = formContainer.querySelector('select[name="place_of_supply"]') || formContainer.querySelector('input[name="place_of_supply"]');
-      if (posEl && (newRecord.state || newRecord.source_of_supply)) {
-        posEl.value = (newRecord.state || newRecord.source_of_supply).replace(/^\[\d+\]\s*/, '').trim();
+      if (posEl && (newRecord.place_of_supply || newRecord.state || newRecord.source_of_supply)) {
+        const place = (newRecord.place_of_supply || newRecord.state || newRecord.source_of_supply).replace(/^\[\d+\]\s*/, '').trim();
+        const match = Array.from(posEl.options || []).find(option =>
+          option.value.toLowerCase().includes(place.toLowerCase())
+          || option.text.toLowerCase().includes(place.toLowerCase())
+        );
+        posEl.value = match ? match.value : place;
       }
     } else if (entity === 'item') {
       const tr = selectEl.closest('tr');
@@ -2483,6 +2488,11 @@ async function partyForm(kind, id, onDone, onCancel) {
   try {
   const isCust = kind === 'customers';
   const entityLabel = isCust ? 'Customer' : 'Vendor';
+  const configuredOrgState = String(APP.org.state || 'Kerala').toLowerCase();
+  const configuredOrgStateOption = GST_STATE_OPTIONS.find(([value]) =>
+    value && value.toLowerCase().includes(configuredOrgState)
+  );
+  const configuredOrgPlace = configuredOrgStateOption ? configuredOrgStateOption[0] : '';
   const r = id ? await api(`${kind}/${id}/`) : {
     customer_type: 'business',
     currency: 'INR',
@@ -2493,8 +2503,8 @@ async function partyForm(kind, id, onDone, onCancel) {
     tax_preference: 'taxable',
     active: true,
     state: APP.org.state || 'Kerala',
-    place_of_supply: `[32] ${APP.org.state || 'Kerala'}`,
-    source_of_supply: `[32] ${APP.org.state || 'Kerala'}`,
+    place_of_supply: configuredOrgPlace,
+    source_of_supply: configuredOrgPlace,
     contact_persons_data: [],
     custom_fields_data: {},
     documents_data: []
@@ -2508,8 +2518,14 @@ async function partyForm(kind, id, onDone, onCancel) {
     : [];
   let documentsList = Array.isArray(r.documents_data) ? [...r.documents_data] : [];
 
-  const defaultPos = r.place_of_supply || (r.state ? `[32] ${r.state}` : '[32] Kerala');
-  const defaultSos = r.source_of_supply || (r.state ? `[32] ${r.state}` : '[32] Kerala');
+  const stateOptionFor = value => {
+    const state = String(value || '').replace(/^\[\d+\]\s*/, '').toLowerCase();
+    return state ? (GST_STATE_OPTIONS.find(([option]) =>
+      option && option.toLowerCase().includes(state)
+    )?.[0] || '') : '';
+  };
+  const defaultPos = r.place_of_supply || stateOptionFor(r.state);
+  const defaultSos = r.source_of_supply || stateOptionFor(r.state);
 
   if (!id && !r.code) {
     try {
@@ -2700,6 +2716,22 @@ async function partyForm(kind, id, onDone, onCancel) {
             </div>
 
           </div>
+          ${!isCust ? `
+            <div class="zb-form-row">
+              <label class="zb-form-label" for="place_of_supply">Place of Supply (Vendor Profile Default)</label>
+              <div class="zb-form-ctrl">
+                <select class="in" id="place_of_supply" name="place_of_supply">
+                  ${defaultPos && defaultPos !== 'Overseas' && !GST_STATE_OPTIONS.some(([value]) => value === defaultPos) ? `<option value="${esc(defaultPos)}" selected>${esc(defaultPos)}</option>` : ''}
+                  ${GST_STATE_OPTIONS.map(([value, label]) => {
+                    const isSelected = Boolean(value && defaultPos && (defaultPos === value || defaultPos.includes(value) || value.includes(defaultPos)));
+                    return `<option value="${value}" ${isSelected ? 'selected' : ''}>${label}</option>`;
+                  }).join('')}
+                  <option value="Overseas" ${defaultPos === 'Overseas' ? 'selected' : ''}>Overseas</option>
+                </select>
+                <div class="sub" style="font-size:11px;margin-top:3px;">A vendor profile default only; transaction-level Place of Supply is determined separately.</div>
+              </div>
+            </div>
+          ` : ''}
 
           <div class="zb-form-row">
             <label class="zb-form-label" id="gstin_label" for="gstin">GSTIN<span class="rq" id="gstin_required_marker" style="display:none;">*</span></label>
@@ -3164,7 +3196,8 @@ async function partyForm(kind, id, onDone, onCancel) {
               const fnVal = getVal('first_name', 'firstname', 'given_name');
               const lnVal = getVal('last_name', 'lastname', 'surname');
               const cpVal = getVal('contact_person', 'contact', 'primary_contact', 'attention');
-              const stateVal = getVal('state', 'billing_state', 'place_of_supply', 'source_of_supply');
+              const stateVal = getVal('state', 'billing_state', 'source_of_supply');
+              const placeVal = getVal('place_of_supply', 'pos');
               const obVal = getVal('opening_balance', 'balance', 'opening_bal');
               const ptVal = getVal('payment_terms', 'terms', 'payment_terms_days');
 
@@ -3175,14 +3208,24 @@ async function partyForm(kind, id, onDone, onCancel) {
               if (stateVal) {
                 if ($('#billing_state', modal.el)) $('#billing_state', modal.el).value = stateVal;
                 if ($('#shipping_state', modal.el)) $('#shipping_state', modal.el).value = stateVal;
-                const pos = $('#place_of_supply', modal.el) || $('#source_of_supply', modal.el);
-                if (pos) {
-                  for (const opt of pos.options) {
+                const source = $('#' + (isCust ? 'place_of_supply' : 'source_of_supply'), modal.el);
+                if (source) {
+                  for (const opt of source.options) {
                     if (opt.text.toLowerCase().includes(stateVal.toLowerCase()) || opt.value.toLowerCase().includes(stateVal.toLowerCase())) {
-                      pos.value = opt.value;
+                      source.value = opt.value;
                       break;
                     }
                   }
+                }
+              }
+              if (placeVal) {
+                const place = $('#' + (isCust ? 'place_of_supply' : 'place_of_supply'), modal.el);
+                if (place) {
+                  const match = Array.from(place.options).find(opt =>
+                    opt.value.toLowerCase().includes(placeVal.toLowerCase())
+                    || opt.text.toLowerCase().includes(placeVal.toLowerCase())
+                  );
+                  if (match) place.value = match.value;
                 }
               }
               if (obVal && $('#opening_balance', modal.el)) $('#opening_balance', modal.el).value = obVal;
@@ -3277,6 +3320,15 @@ async function partyForm(kind, id, onDone, onCancel) {
             for (const opt of posSel.options) {
               if (opt.value.includes(res.state_code) || opt.value.includes(res.state)) {
                 opt.selected = true; break;
+              }
+              if (!isCust) {
+                const vendorPos = $('#place_of_supply', modal.el);
+                if (vendorPos && res.place_of_supply) {
+                  const match = Array.from(vendorPos.options).find(opt =>
+                    opt.value.includes(res.state_code) || opt.value.includes(res.state)
+                  );
+                  if (match) vendorPos.value = match.value;
+                }
               }
             }
           }

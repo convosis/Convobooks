@@ -252,6 +252,9 @@ class CustomerComment(models.Model):
         ordering = ['-created_at', '-id']
 
 class Vendor(Party):
+    first_name = models.CharField(max_length=100, blank=True)
+    last_name = models.CharField(max_length=100, blank=True)
+    place_of_supply = models.CharField(max_length=80, blank=True)
     source_of_supply = models.CharField(max_length=80, blank=True)
     is_msme_registered = models.BooleanField(default=False)
     msme_type = models.CharField(max_length=30, blank=True, choices=[('micro', 'Micro'), ('small', 'Small'), ('medium', 'Medium')])

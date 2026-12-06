@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 from decimal import Decimal
 from django.contrib.auth import get_user_model
@@ -966,4 +968,249 @@ class TestBankStatementImportSafety(TestCase):
         self.assertFalse(BankStatementBatch.objects.filter(bank_account=self.account).exists())
         self.assertFalse(BankTransaction.objects.filter(bank_account=self.account).exists())
 
+
+class TestVendorImport(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.user = User.objects.create_user(username='vendor-import-tester', password='pass1234Secure!')
+        UserProfile.objects.create(user=self.user, role=UserProfile.ADMIN)
+        self.client = Client()
+        self.client.login(username='vendor-import-tester', password='pass1234Secure!')
+        self.organization = Organization.get()
+
+    def registered_vendor(self, **overrides):
+        record = {
+            'name': 'Registered Vendor',
+            'company': 'Registered Vendor Ltd',
+            'billing_country': 'India',
+            'state': 'Karnataka',
+            'gstin': '29AABCA1234B1ZD',
+            'pan': 'AABCA1234B',
+            'gst_treatment': 'Registered Business - Regular',
+            'place_of_supply': 'Karnataka',
+        }
+        record.update(overrides)
+        return record
+
+    def test_vendor_template_preserves_legacy_columns_and_adds_five_fields(self):
+        response = self.client.get('/api/vendors/?export=template')
+        self.assertEqual(response.status_code, 200)
+        rows = list(csv.reader(io.StringIO(response.content.decode('utf-8'))))
+        self.assertEqual(len(rows[0]), 17)
+        self.assertEqual(len(rows[1]), 17)
+        self.assertEqual(rows[0][:12], [
+            'Name', 'Company', 'Email', 'Phone', 'State', 'GSTIN', 'PAN',
+            'Billing Address', 'City', 'Pincode', 'Payment terms (days)', 'Opening Balance',
+        ])
+        self.assertEqual(rows[0][12:], [
+            'First Name', 'Last Name', 'Contact Person', 'GST Treatment', 'Place of Supply',
+        ])
+
+        schema = self.client.get('/api/vendors/?import_schema=1').json()
+        fields = {field['key']: field for field in schema['fields']}
+        for key in ('name', 'company', 'first_name', 'last_name', 'contact_person', 'gst_treatment', 'place_of_supply'):
+            self.assertIn(key, fields)
+        self.assertNotIn('name', fields['first_name']['aliases'])
+        self.assertNotIn('name', fields['last_name']['aliases'])
+
+    def test_legacy_twelve_column_vendor_template_maps_independent_fields(self):
+        from books.api import VendorResource
+
+        headers = [
+            'Name', 'Company', 'Email', 'Phone', 'State', 'GSTIN', 'PAN',
+            'Billing Address', 'City', 'Pincode', 'Payment terms (days)', 'Opening Balance',
+        ]
+        values = [
+            'Reliable Hardware Supplies', 'Reliable Hardware Supplies Ltd',
+            'billing@reliablehardware.in', '9812345678', 'Maharashtra',
+            '27AABCR5678D1Z2', 'AABCR5678D', '45 Industrial Area', 'Mumbai',
+            '400001', '30', '0.00',
+        ]
+        record = VendorResource().normalize_record(dict(zip(headers, values)))
+        self.assertEqual(record['name'], 'Reliable Hardware Supplies')
+        self.assertEqual(record['company'], 'Reliable Hardware Supplies Ltd')
+        self.assertEqual(record['payment_terms'], 30)
+        self.assertEqual(record['opening_balance'], Decimal('0.00'))
+        self.assertNotIn('first_name', record)
+        self.assertNotIn('last_name', record)
+
+    def test_explicit_regular_composition_and_sez_treatments_are_supported(self):
+        treatments = [
+            'Registered Business - Regular',
+            'Registered Business - Composition',
+            'Special Economic Zone',
+        ]
+        preview = self.client.post('/api/vendors/', data=json.dumps({
+            'preview_only': True,
+            'import_records': [
+                self.registered_vendor(name=f'Vendor {index}', gst_treatment=treatment)
+                for index, treatment in enumerate(treatments)
+            ],
+        }), content_type='application/json').json()
+        self.assertEqual(preview['counts'], {'total': 3, 'valid': 3, 'warning': 0, 'invalid': 0})
+        self.assertEqual(
+            [row['record']['gst_treatment'] for row in preview['rows']],
+            ['business_regular', 'business_composition', 'sez'],
+        )
+
+    def test_gstin_without_verifiable_treatment_is_not_classified_as_regular(self):
+        preview = self.client.post('/api/vendors/', data=json.dumps({
+            'preview_only': True,
+            'import_records': [self.registered_vendor(gst_treatment='')],
+        }), content_type='application/json').json()
+        row = preview['rows'][0]
+        self.assertEqual(row['status'], 'invalid')
+        self.assertEqual(row['record']['gst_treatment'], '')
+        self.assertTrue(any('does not identify Regular, Composition, or SEZ' in error for error in row['errors']))
+
+    def test_missing_country_and_gstin_needs_manual_treatment(self):
+        preview = self.client.post('/api/vendors/', data=json.dumps({
+            'preview_only': True,
+            'import_records': [{
+                'name': 'Unknown Country Vendor',
+                'place_of_supply': 'Karnataka',
+            }],
+        }), content_type='application/json').json()
+        row = preview['rows'][0]
+        self.assertEqual(row['status'], 'invalid')
+        self.assertEqual(row['record']['gst_treatment'], '')
+        self.assertTrue(any('no country or registration status' in error for error in row['errors']))
+
+    def test_overseas_vendor_is_suggested_from_country_and_requires_confirmation(self):
+        preview = self.client.post('/api/vendors/', data=json.dumps({
+            'preview_only': True,
+            'import_records': [{
+                'name': 'Overseas Supplier',
+                'billing_country': 'Singapore',
+            }],
+        }), content_type='application/json').json()
+        row = preview['rows'][0]
+        self.assertEqual(row['status'], 'warning')
+        self.assertEqual(row['record']['gst_treatment'], 'overseas')
+        self.assertEqual(row['record']['place_of_supply'], 'Singapore')
+        confirmed = dict(row['record'], import_review_confirmed=True)
+        result = self.client.post('/api/vendors/', data=json.dumps({
+            'import_records': [confirmed],
+        }), content_type='application/json').json()
+        self.assertEqual(result['imported'], 1)
+        vendor = Vendor.objects.get(name='Overseas Supplier')
+        self.assertEqual(vendor.gst_treatment, 'overseas')
+        self.assertEqual(vendor.place_of_supply, 'Singapore')
+
+    def test_invalid_gstin_pan_mismatch_and_cancelled_registration_are_flagged(self):
+        records = [
+            self.registered_vendor(name='Bad Checksum', gstin='29AABCA1234B1Z5'),
+            self.registered_vendor(name='PAN Mismatch', pan='ABCDE1234F'),
+            self.registered_vendor(name='Cancelled', gst_registration_status='Cancelled'),
+            self.registered_vendor(name='Suspended', gst_registration_status='Suspended'),
+        ]
+        preview = self.client.post('/api/vendors/', data=json.dumps({
+            'preview_only': True,
+            'import_records': records,
+        }), content_type='application/json').json()
+        self.assertEqual(preview['counts']['invalid'], 4)
+        self.assertTrue(any('checksum' in message.lower() for message in preview['rows'][0]['errors']))
+        self.assertTrue(any('PAN does not match' in message for message in preview['rows'][1]['errors']))
+        self.assertTrue(any('cancelled or suspended' in message for message in preview['rows'][2]['errors']))
+        self.assertTrue(any('cancelled or suspended' in message for message in preview['rows'][3]['errors']))
+
+    def test_missing_domestic_treatment_requires_review_before_import(self):
+        record = {
+            'name': 'Domestic Supplier',
+            'company': 'Domestic Supplier Ltd',
+            'first_name': 'Asha',
+            'last_name': 'Nair',
+            'contact_person': 'Asha Nair',
+            'billing_country': 'India',
+            'state': 'KA',
+            'payment_terms': '45',
+            'opening_balance': '1250.00',
+        }
+        preview = self.client.post('/api/vendors/', data=json.dumps({
+            'preview_only': True,
+            'import_records': [record],
+        }), content_type='application/json').json()
+        row = preview['rows'][0]
+        self.assertEqual(row['status'], 'warning')
+        self.assertEqual(row['record']['gst_treatment'], 'unregistered')
+        self.assertEqual(row['record']['place_of_supply'], '[29] Karnataka')
+        self.assertEqual(row['record']['first_name'], 'Asha')
+        self.assertEqual(row['record']['last_name'], 'Nair')
+
+        blocked = self.client.post('/api/vendors/', data=json.dumps({
+            'import_records': [row['record']],
+        }), content_type='application/json').json()
+        self.assertEqual(blocked['imported'], 0)
+        self.assertEqual(blocked['failed'], 1)
+        self.assertFalse(Vendor.objects.filter(name='Domestic Supplier').exists())
+
+        confirmed = dict(row['record'], import_review_confirmed=True)
+        imported = self.client.post('/api/vendors/', data=json.dumps({
+            'import_records': [confirmed],
+        }), content_type='application/json').json()
+        self.assertEqual(imported['imported'], 1)
+        vendor = Vendor.objects.get(name='Domestic Supplier')
+        self.assertEqual(vendor.first_name, 'Asha')
+        self.assertEqual(vendor.last_name, 'Nair')
+        self.assertEqual(vendor.contact_person, 'Asha Nair')
+        self.assertEqual(vendor.gst_treatment, 'unregistered')
+        self.assertEqual(vendor.place_of_supply, '[29] Karnataka')
+        self.assertEqual(vendor.payment_terms, 45)
+        self.assertEqual(vendor.opening_balance, Decimal('1250.00'))
+        details = self.client.get(f'/api/vendors/{vendor.pk}/').json()
+        self.assertEqual(details['place_of_supply'], '[29] Karnataka')
+        self.assertEqual(details['first_name'], 'Asha')
+
+    def test_conflicting_gstin_billing_and_place_states_require_review(self):
+        preview = self.client.post('/api/vendors/', data=json.dumps({
+            'preview_only': True,
+            'import_records': [self.registered_vendor(
+                name='Conflicting States',
+                state='MH',
+                place_of_supply='Maharashtra',
+            )],
+        }), content_type='application/json').json()
+        row = preview['rows'][0]
+        self.assertEqual(row['status'], 'warning')
+        self.assertTrue(any('GSTIN state differs from billing state' in message for message in row['warnings']))
+        self.assertTrue(any('Place of Supply differs from GSTIN state' in message for message in row['warnings']))
+
+    def test_update_import_does_not_replace_existing_values_with_blank_cells(self):
+        original = self.registered_vendor(
+            name='Preserved Vendor',
+            company='Existing Company',
+            first_name='Asha',
+            last_name='Nair',
+            contact_person='Asha Nair',
+            email='existing@example.com',
+            payment_terms='45',
+            opening_balance='123.00',
+        )
+        updated = self.registered_vendor(
+            name='Preserved Vendor',
+            company='',
+            first_name='',
+            last_name='',
+            contact_person='',
+            email='',
+            state='',
+            place_of_supply='',
+            payment_terms='',
+            opening_balance='',
+        )
+        response = self.client.post('/api/vendors/', data=json.dumps({
+            'import_records': [original, updated],
+            'duplicate_mode': 'update',
+        }), content_type='application/json').json()
+        self.assertEqual(response['imported'], 1)
+        self.assertEqual(response['updated'], 1)
+        vendor = Vendor.objects.get(name='Preserved Vendor')
+        self.assertEqual(vendor.company, 'Existing Company')
+        self.assertEqual(vendor.first_name, 'Asha')
+        self.assertEqual(vendor.last_name, 'Nair')
+        self.assertEqual(vendor.contact_person, 'Asha Nair')
+        self.assertEqual(vendor.email, 'existing@example.com')
+        self.assertEqual(vendor.payment_terms, 45)
+        self.assertEqual(vendor.opening_balance, Decimal('123.00'))
+        self.assertEqual(vendor.place_of_supply, '[29] Karnataka')
 

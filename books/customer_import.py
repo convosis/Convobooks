@@ -127,6 +127,127 @@ CUSTOMER_IMPORT_FIELDS = [
     },
 ]
 
+VENDOR_IMPORT_FIELDS = [
+    {
+        'key': 'name',
+        'label': 'Vendor Name',
+        'csv_header': 'Name',
+        'req': True,
+        'aliases': ['name', 'vendor_name', 'vendor', 'supplier', 'supplier_name', 'payee', 'merchant', 'display_name', 'full_name'],
+    },
+    {
+        'key': 'company',
+        'label': 'Company Name',
+        'csv_header': 'Company',
+        'aliases': ['company', 'company_name', 'business_name', 'organization', 'org'],
+    },
+    {
+        'key': 'email',
+        'label': 'Email Address',
+        'csv_header': 'Email',
+        'aliases': ['email', 'email_address', 'mail', 'contact_email'],
+    },
+    {
+        'key': 'phone',
+        'label': 'Phone Number',
+        'csv_header': 'Phone',
+        'aliases': ['phone', 'phone_number', 'mobile', 'mobile_number', 'telephone', 'contact_number', 'phone_no'],
+    },
+    {
+        'key': 'state',
+        'label': 'Billing State',
+        'csv_header': 'State',
+        'aliases': ['state', 'state_name', 'billing_state', 'region'],
+    },
+    {
+        'key': 'gstin',
+        'label': 'GSTIN',
+        'csv_header': 'GSTIN',
+        'aliases': ['gstin', 'gst_number', 'gst_no', 'gst', 'tax_id', 'tax_number'],
+    },
+    {
+        'key': 'pan',
+        'label': 'PAN',
+        'csv_header': 'PAN',
+        'aliases': ['pan', 'pan_number', 'pan_no'],
+    },
+    {
+        'key': 'billing_address',
+        'label': 'Billing Address',
+        'csv_header': 'Billing Address',
+        'aliases': ['billing_address', 'address', 'street', 'street_address'],
+    },
+    {
+        'key': 'billing_city',
+        'label': 'City',
+        'csv_header': 'City',
+        'aliases': ['billing_city', 'city', 'town'],
+    },
+    {
+        'key': 'billing_pincode',
+        'label': 'Pincode',
+        'csv_header': 'Pincode',
+        'aliases': ['billing_pincode', 'pincode', 'pin_code', 'postal_code', 'zip', 'zip_code'],
+    },
+    {
+        'key': 'payment_terms',
+        'label': 'Payment Terms (Days)',
+        'csv_header': 'Payment terms (days)',
+        'aliases': ['payment_terms', 'payment_terms_days', 'terms', 'payment_term', 'credit_days'],
+    },
+    {
+        'key': 'opening_balance',
+        'label': 'Opening Balance',
+        'csv_header': 'Opening Balance',
+        'aliases': ['opening_balance', 'balance', 'opening_bal', 'initial_balance'],
+    },
+    {
+        'key': 'first_name',
+        'label': 'First Name',
+        'csv_header': 'First Name',
+        'aliases': ['first_name', 'firstname', 'given_name', 'contact_first_name'],
+    },
+    {
+        'key': 'last_name',
+        'label': 'Last Name',
+        'csv_header': 'Last Name',
+        'aliases': ['last_name', 'lastname', 'surname', 'contact_last_name'],
+    },
+    {
+        'key': 'contact_person',
+        'label': 'Contact Person',
+        'csv_header': 'Contact Person',
+        'aliases': ['contact_person', 'contact', 'primary_contact', 'attention'],
+    },
+    {
+        'key': 'gst_treatment',
+        'label': 'GST Treatment',
+        'csv_header': 'GST Treatment',
+        'aliases': ['gst_treatment', 'tax_treatment', 'gst_category'],
+    },
+    {
+        'key': 'place_of_supply',
+        'label': 'Place of Supply',
+        'csv_header': 'Place of Supply',
+        'aliases': ['place_of_supply', 'pos', 'placeofsupply'],
+    },
+    {
+        'key': 'billing_country',
+        'label': 'Billing Country',
+        'aliases': ['billing_country', 'country'],
+    },
+    {
+        'key': 'active',
+        'label': 'Status (Active/Inactive)',
+        'aliases': ['active', 'status', 'is_active'],
+    },
+    {
+        'key': 'gst_registration_status',
+        'label': 'GST Registration Status',
+        'aliases': ['gst_registration_status', 'gst_status', 'registration_status'],
+    },
+]
+
 GST_TREATMENTS = [
     ('business_regular', 'Registered Business – Regular'),
     ('business_composition', 'Registered Business – Composition'),
@@ -163,6 +284,10 @@ _GSTIN_EMPTY_VALUES = {
     'URP', 'UNREGISTERED', 'CONSUMER', 'NONE', 'NIL', 'NA', 'N/A', '-',
     'NULL', 'NO', 'NOT AVAILABLE', 'NOT REGISTERED',
 }
+VENDOR_GST_TREATMENTS = [
+    item for item in GST_TREATMENTS
+    if item[0] in {'business_regular', 'business_composition', 'unregistered', 'overseas', 'sez'}
+]
 
 
 def _normalized_token(value):
@@ -447,6 +572,190 @@ def prepare_customer_import_record(record, base_record):
         rec['state'] = ''
 
     rec['_import_errors'] = errors
+    rec['_import_warnings'] = list(dict.fromkeys(warnings))
+    rec['_import_suggestions'] = suggestions
+    rec['_import_requires_confirmation'] = requires_confirmation or bool(errors)
+    return rec
+
+
+def prepare_vendor_import_record(record, base_record, default_place_of_supply=''):
+    rec = dict(base_record)
+    errors = []
+    warnings = []
+    suggestions = {}
+    requires_confirmation = record.get('import_review_required') is True
+
+    raw_name = _clean_display_name(record.get('name'))
+    company = str(record.get('company') or '').strip()
+    first_name = str(record.get('first_name') or '').strip()[:100]
+    last_name = str(record.get('last_name') or '').strip()[:100]
+    rec.update({
+        'company': company,
+        'first_name': first_name,
+        'last_name': last_name,
+    })
+    if raw_name:
+        rec['name'] = raw_name
+    elif company:
+        rec['name'] = _clean_display_name(company)
+        suggestions['name'] = {'source': 'company name', 'confirmed': False}
+    elif first_name or last_name:
+        rec['name'] = _clean_display_name(' '.join(part for part in (first_name, last_name) if part))
+        suggestions['name'] = {'source': 'first and last name', 'confirmed': False}
+    elif str(record.get('contact_person') or '').strip():
+        rec['name'] = _clean_display_name(record.get('contact_person'))
+        suggestions['name'] = {'source': 'contact person', 'confirmed': False}
+    else:
+        rec['name'] = ''
+        errors.append('Vendor Name is required; provide Name, Company, or a personal name.')
+
+    contact_person = str(record.get('contact_person') or '').strip()
+    if not contact_person and (first_name or last_name):
+        contact_person = ' '.join(part for part in (first_name, last_name) if part)
+        suggestions['contact_person'] = {'source': 'first and last name', 'confirmed': False}
+    if contact_person:
+        contact_person = ''.join(
+            char if (char.isalnum() or char in " .'-") else ' '
+            for char in contact_person
+        )
+        contact_person = re.sub(r'\s+', ' ', contact_person).strip()[:120]
+    rec['contact_person'] = contact_person
+
+    gstin_source = str(record.get('gstin') or '').strip().upper()
+    gstin = '' if gstin_source in _GSTIN_EMPTY_VALUES else re.sub(r'[^A-Z0-9]', '', gstin_source)
+    rec['gstin'] = gstin
+    gstin_state = None
+    gstin_valid = False
+    if gstin:
+        if not _GSTIN_PATTERN.fullmatch(gstin):
+            errors.append('GSTIN must be a valid 15-character GSTIN.')
+        else:
+            gstin_state = services.GST_STATE_CODES.get(gstin[:2])
+            if not gstin_state:
+                errors.append('GSTIN contains an invalid state code.')
+            if not _PAN_PATTERN.fullmatch(gstin[2:12]):
+                errors.append('GSTIN contains an invalid embedded PAN.')
+            if not gstin_checksum_is_valid(gstin):
+                errors.append('GSTIN checksum is invalid.')
+            gstin_valid = bool(gstin_state and _PAN_PATTERN.fullmatch(gstin[2:12]) and gstin_checksum_is_valid(gstin))
+
+    pan_source = str(record.get('pan') or '').strip().upper()
+    pan = '' if pan_source in {'NONE', 'NIL', 'NA', 'N/A', '-', 'NULL', 'NO', 'NOT AVAILABLE'} else re.sub(r'[^A-Z0-9]', '', pan_source)
+    rec['pan'] = pan
+    if pan and not _PAN_PATTERN.fullmatch(pan):
+        errors.append('PAN must be a valid 10-character PAN.')
+    elif gstin and _GSTIN_PATTERN.fullmatch(gstin) and pan and pan != gstin[2:12]:
+        errors.append('PAN does not match the PAN embedded in GSTIN.')
+    elif gstin_valid and not pan:
+        rec['pan'] = gstin[2:12]
+        suggestions['pan'] = {'source': 'GSTIN embedded PAN', 'confirmed': False}
+
+    registration_status = _normalized_token(record.get('gst_registration_status'))
+    if registration_status in {'cancelled', 'canceled', 'suspended', 'inactive', 'inactivegstin'}:
+        errors.append('GST registration is marked cancelled or suspended; verify its current status before importing.')
+    elif registration_status and registration_status not in {'active', 'valid', 'registered'}:
+        warnings.append('GST Registration Status is not recognized; verify it before importing.')
+        requires_confirmation = True
+
+    country = str(record.get('billing_country') or '').strip()
+    country_known = bool(country)
+    domestic = country_known and _normalized_token(country) in {'india', 'in'}
+    raw_treatment = str(record.get('gst_treatment') or '').strip()
+    treatment = normalize_gst_treatment(raw_treatment) if raw_treatment else None
+    if raw_treatment and (not treatment or treatment not in dict(VENDOR_GST_TREATMENTS)):
+        errors.append('GST Treatment must be one of the supported vendor treatments.')
+    elif treatment:
+        rec['gst_treatment'] = treatment
+        suggestions['gst_treatment'] = {'source': 'file', 'confirmed': True}
+        if treatment in {'business_regular', 'business_composition', 'sez'} and not gstin_valid:
+            errors.append('A valid GSTIN is required for this registered vendor GST Treatment.')
+        if gstin and treatment in {'unregistered', 'overseas'}:
+            errors.append('GSTIN conflicts with the selected GST Treatment; verify the vendor tax details.')
+        if treatment == 'overseas' and domestic:
+            errors.append('Overseas GST Treatment conflicts with a domestic billing country.')
+    elif gstin:
+        rec['gst_treatment'] = ''
+        errors.append('GST Treatment must be selected because GSTIN does not identify Regular, Composition, or SEZ status.')
+        warnings.append('GSTIN format cannot verify registration type; select the vendor GST Treatment.')
+    elif not gstin_source or gstin_source in _GSTIN_EMPTY_VALUES:
+        if country_known and not domestic:
+            rec['gst_treatment'] = 'overseas'
+            suggestions['gst_treatment'] = {'source': 'billing country', 'confirmed': False}
+            requires_confirmation = True
+            warnings.append('Overseas GST Treatment was suggested from Billing Country; confirm before importing.')
+        elif domestic:
+            rec['gst_treatment'] = 'unregistered'
+            suggestions['gst_treatment'] = {'source': 'no GSTIN supplied', 'confirmed': False}
+            requires_confirmation = True
+            warnings.append('Unregistered Business was suggested because no GSTIN was supplied; confirm the vendor registration status.')
+        else:
+            rec['gst_treatment'] = ''
+            errors.append('GST Treatment must be selected because no country or registration status is available.')
+            warnings.append('The vendor may be domestic or overseas; select a GST Treatment after confirming its country.')
+    else:
+        rec['gst_treatment'] = ''
+
+    raw_billing_state = str(record.get('state') or '').strip()
+    billing_state = normalize_indian_state(raw_billing_state) if raw_billing_state else None
+    if raw_billing_state and not billing_state:
+        errors.append('Billing State must match an Indian state/UT name, abbreviation, or GST state code.')
+    if billing_state:
+        rec['state'] = billing_state[1]
+    elif gstin_state:
+        rec['state'] = gstin_state
+        suggestions['state'] = {'source': 'GSTIN state code', 'confirmed': False}
+    elif not raw_billing_state:
+        rec['state'] = ''
+
+    raw_pos = str(record.get('place_of_supply') or '').strip()
+    place_of_supply = normalize_indian_state(raw_pos) if raw_pos else None
+    normalized_pos = _normalized_token(raw_pos)
+    if raw_pos and not place_of_supply:
+        if normalized_pos in {'overseas', 'international'}:
+            place_of_supply = ('', 'Overseas')
+        elif normalized_pos in {'otherterritory', '97'}:
+            place_of_supply = ('97', 'Other Territory')
+        elif country_known and not domestic:
+            place_of_supply = ('', raw_pos)
+        else:
+            errors.append('Place of Supply must match a supported state/UT, state code, or overseas value.')
+
+    if place_of_supply:
+        rec['place_of_supply'] = f'[{place_of_supply[0]}] {place_of_supply[1]}' if place_of_supply[0] else place_of_supply[1]
+        suggestions['place_of_supply'] = {'source': 'file', 'confirmed': True}
+    elif gstin_state and gstin:
+        rec['place_of_supply'] = f'[{gstin[:2]}] {gstin_state}'
+        suggestions['place_of_supply'] = {'source': 'GSTIN state code', 'confirmed': False}
+    elif billing_state:
+        rec['place_of_supply'] = f'[{billing_state[0]}] {billing_state[1]}'
+        suggestions['place_of_supply'] = {'source': 'billing state', 'confirmed': False}
+    elif country_known and not domestic:
+        rec['place_of_supply'] = country
+        suggestions['place_of_supply'] = {'source': 'billing country', 'confirmed': False}
+    elif default_place_of_supply:
+        default_state = normalize_indian_state(default_place_of_supply)
+        if default_state:
+            rec['place_of_supply'] = f'[{default_state[0]}] {default_state[1]}'
+            suggestions['place_of_supply'] = {'source': 'default purchase branch', 'confirmed': False}
+            requires_confirmation = True
+            warnings.append('Place of Supply was suggested from the default purchase branch; confirm that it is appropriate for this vendor.')
+    if not rec.get('place_of_supply'):
+        errors.append('Place of Supply is required when no reliable state, address, or configured purchase default is available.')
+        warnings.append('Place of Supply cannot be determined; select a supported value.')
+
+    selected_pos_state = normalize_indian_state(rec.get('place_of_supply'))
+    conflicts = []
+    if gstin_state and selected_pos_state and selected_pos_state[0] != gstin[:2]:
+        conflicts.append('Place of Supply differs from GSTIN state')
+    if billing_state and selected_pos_state and selected_pos_state[0] != billing_state[0]:
+        conflicts.append('Place of Supply differs from billing state')
+    if gstin_state and billing_state and gstin[:2] != billing_state[0]:
+        conflicts.append('GSTIN state differs from billing state')
+    if conflicts:
+        warnings.extend(conflicts)
+        requires_confirmation = True
+
+    rec['_import_errors'] = list(dict.fromkeys(errors))
     rec['_import_warnings'] = list(dict.fromkeys(warnings))
     rec['_import_suggestions'] = suggestions
     rec['_import_requires_confirmation'] = requires_confirmation or bool(errors)
