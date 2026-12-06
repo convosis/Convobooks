@@ -2836,7 +2836,15 @@ class IdempotencyRecord(models.Model):
 
 class CommunicationEvent(models.Model):
     CHANNEL_CHOICES = [('email', 'Email'), ('sms', 'SMS'), ('scheduled_email', 'Scheduled Email')]
-    STATUS_CHOICES = [('pending', 'Pending'), ('delivered', 'Delivered'), ('failed', 'Failed'), ('cancelled', 'Cancelled')]
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('sending', 'Sending'),
+        ('sent', 'Accepted by provider'),
+        ('unknown', 'Delivery status unknown'),
+        ('delivered', 'Delivered'),
+        ('failed', 'Failed'),
+        ('cancelled', 'Cancelled'),
+    ]
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='communication_events')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')

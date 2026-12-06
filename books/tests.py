@@ -17,6 +17,7 @@ from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.db import ProgrammingError
 from django.test import Client, RequestFactory, TestCase
 from django.test.utils import override_settings
@@ -27,7 +28,7 @@ from books.services import advance_recurring_date
 from books.models import (
     Account, Attachment, AuditLog, BankAccount, BankReconciliation, BankRule, BankStatementBatch, BankTransaction, BankTransfer,
     Bill, BusinessLocation, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
-    LockDate, Organization, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
+    LockDate, Organization, CommunicationEvent, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
     UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone, SalesOrder,
     ProjectTask, TimeLog, CustomField
 )
@@ -3411,8 +3412,8 @@ class TestRetainerAndRecurringInvoiceModules(BaseAccountingTestCase):
         self.admin_user.save(update_fields=['is_superuser'])
         self.client.force_login(self.admin_user)
 
-    @override_settings(PASSWORD_RESET_EMAIL_CONFIGURED=True)
-    @patch('books.services.EmailMessage.send', return_value=0)
+    @override_settings(PASSWORD_RESET_EMAIL_CONFIGURED=True, BREVO_API_KEY='')
+    @patch('books.services.EmailMultiAlternatives.send', return_value=0)
     def test_retainer_email_rejection_is_audited_without_marking_invoice_sent(self, send_email):
         created = self.client.post(
             '/api/retainer-invoices/',
@@ -3778,6 +3779,7 @@ class TestRetainerAndRecurringInvoiceModules(BaseAccountingTestCase):
 
     @override_settings(
         PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
         EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
     )
     def test_retainer_email_attaches_generated_pdf(self):
@@ -4698,6 +4700,7 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
 
     @override_settings(
         PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
         DEFAULT_FROM_EMAIL='billing@example.com',
         EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend'
     )
@@ -4752,6 +4755,143 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
 
     @override_settings(
         PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
+        DEFAULT_FROM_EMAIL='billing@example.com',
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    )
+    def test_generic_email_uses_html_attachment_and_idempotency(self):
+        payload = {
+            'kind': 'invoices',
+            'id': self.inv.pk,
+            'channel': 'email',
+            'to': 'client@example.com',
+            'subject': 'Invoice attached',
+            'body': '<p>Please see the invoice.</p>',
+            'attachments': [{
+                'filename': 'support.txt',
+                'mime_type': 'text/plain',
+                'file_data': f'data:text/plain;base64,{base64.b64encode(b"supporting info").decode("ascii")}',
+            }],
+            'idempotency_key': 'test-generic-email-once',
+        }
+        response = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['delivery_status'], 'accepted')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['client@example.com'])
+        self.assertEqual(mail.outbox[0].attachments[0][0], 'support.txt')
+        self.assertIn('<p>Please see the invoice.</p>', mail.outbox[0].alternatives[0][0])
+        event = CommunicationEvent.objects.get(idempotency_key='test-generic-email-once')
+        self.assertEqual(event.status, 'sent')
+
+        duplicate = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(duplicate.status_code, 200, duplicate.content)
+        self.assertTrue(duplicate.json()['duplicate'])
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_generic_communication_rejects_invalid_channel_and_attachment(self):
+        base_payload = {
+            'kind': 'invoices',
+            'id': self.inv.pk,
+            'to': 'client@example.com',
+            'subject': 'Invoice',
+            'body': 'Message',
+        }
+        invalid_channel = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps({**base_payload, 'channel': 'fax'}),
+            content_type='application/json',
+        )
+        self.assertEqual(invalid_channel.status_code, 400, invalid_channel.content)
+        self.assertFalse(CommunicationEvent.objects.exists())
+
+        invalid_attachment = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps({
+                **base_payload,
+                'channel': 'email',
+                'attachments': [{'filename': 'broken.txt', 'file_data': 'not-base64'}],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(invalid_attachment.status_code, 400, invalid_attachment.content)
+        self.assertFalse(CommunicationEvent.objects.exists())
+
+    @override_settings(PASSWORD_RESET_EMAIL_CONFIGURED=False, BREVO_API_KEY='')
+    def test_failed_email_idempotency_does_not_return_success(self):
+        payload = {
+            'kind': 'invoices',
+            'id': self.inv.pk,
+            'channel': 'email',
+            'to': 'client@example.com',
+            'subject': 'Invoice',
+            'body': 'Message',
+            'idempotency_key': 'test-failed-email-once',
+        }
+        first = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        repeated = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(first.status_code, 503)
+        self.assertEqual(repeated.status_code, 503)
+        self.assertEqual(CommunicationEvent.objects.filter(idempotency_key='test-failed-email-once').count(), 1)
+
+    @override_settings(
+        PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
+        DEFAULT_FROM_EMAIL='billing@example.com',
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    )
+    def test_scheduled_email_worker_sends_saved_attachments_and_records_acceptance(self):
+        scheduled_at = (timezone.now() + timedelta(hours=1)).isoformat()
+        response = self.client.post(
+            '/api/communications/schedule/',
+            data=json.dumps({
+                'kind': 'invoices',
+                'id': self.inv.pk,
+                'to': 'client@example.com',
+                'subject': 'Scheduled invoice',
+                'body': '<p>Scheduled content</p>',
+                'scheduled_at': scheduled_at,
+                'idempotency_key': 'test-scheduled-email',
+                'attachments': [{
+                    'filename': 'scheduled.txt',
+                    'mime_type': 'text/plain',
+                    'file_data': f'data:text/plain;base64,{base64.b64encode(b"queued attachment").decode("ascii")}',
+                }],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        event = CommunicationEvent.objects.get(pk=response.json()['id'])
+        event.scheduled_at = timezone.now() - timedelta(seconds=1)
+        event.save(update_fields=['scheduled_at'])
+
+        call_command('process_scheduled_communications')
+
+        event.refresh_from_db()
+        self.assertEqual(event.status, 'sent')
+        self.assertEqual(event.provider_message_id, '')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].attachments[0][0], 'scheduled.txt')
+
+    @override_settings(
+        PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
         DEFAULT_FROM_EMAIL='billing@example.com',
         EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend'
     )
@@ -4785,7 +4925,7 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
         self.assertEqual(res_sms.status_code, 503)
         self.assertIn('SMS gateway', res_sms.json()['error'])
 
-    @override_settings(PASSWORD_RESET_EMAIL_CONFIGURED=False)
+    @override_settings(PASSWORD_RESET_EMAIL_CONFIGURED=False, BREVO_API_KEY='')
     def test_invoice_email_fails_explicitly_without_smtp(self):
         res = self.client.post(
             f'/api/invoices/{self.inv.id}/email/',
@@ -4810,6 +4950,7 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
 
     @override_settings(
         PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
         DEFAULT_FROM_EMAIL='billing@example.com',
         EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend'
     )

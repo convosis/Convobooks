@@ -17,7 +17,7 @@ import urllib.request
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.mail import EmailMessage
+from django.core.mail import EmailMessage, EmailMultiAlternatives
 from django.core.validators import validate_email
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum, Value
@@ -2311,8 +2311,8 @@ def send_document_email(doc, to_email, subject='', message='', user=None, cc='')
             validate_email(cc)
         except ValidationError:
             raise ApiError(400, 'Valid CC email address is required.')
-    if not settings.PASSWORD_RESET_EMAIL_CONFIGURED:
-        raise ApiError(503, 'Email delivery is unavailable because SMTP is not configured.')
+    if not (settings.PASSWORD_RESET_EMAIL_CONFIGURED or getattr(settings, 'BREVO_API_KEY', '')):
+        raise ApiError(503, 'Email delivery is unavailable because SMTP is not configured and no Brevo provider is configured.')
 
     if not isinstance(subject, str) or not isinstance(message, str):
         raise ApiError(400, 'Email subject and message must be text.')
@@ -2329,42 +2329,172 @@ def send_document_email(doc, to_email, subject='', message='', user=None, cc='')
     if amount is not None:
         document_details += f"\nTotal: {amount}"
     body = f"{message or ''}\n\n{document_details}".strip()
-    email = EmailMessage(
-        subject=subj,
-        body=body,
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        to=[to_email],
-        cc=[cc] if cc else []
-    )
+    attachments = []
     if isinstance(doc, RetainerInvoice):
-        email.attach(
+        attachments.append((
             f'{doc.number}.pdf',
             generate_retainer_invoice_pdf(doc),
             'application/pdf',
+        ))
+    try:
+        delivery = send_transactional_email(
+            subject=subj,
+            text_body=body,
+            from_email=(org.email_settings or {}).get('from_email') or settings.DEFAULT_FROM_EMAIL,
+            to=[to_email],
+            cc=[cc] if cc else [],
+            attachments=attachments,
         )
+    except CommunicationDispatchError as error:
+        log_audit(
+            user, 'send_email', doc.__class__.__name__, doc.pk,
+            f'Email submission failed for {doc.number} to {to_email}.',
+            details={
+                'recipient': to_email,
+                'subject': subj,
+                'delivery_status': error.status,
+            },
+            org=org, status='failure',
+        )
+        raise ApiError(503, str(error)) from error
+    log_audit(user, 'send_email', doc.__class__.__name__, doc.pk,
+              f"Submitted email for {doc.number} to {to_email}. Subject: {subj}", org=org,
+              details={
+                  'recipient': to_email,
+                  'subject': subj,
+                  'delivery_status': 'accepted',
+                  'provider': delivery['provider'],
+                  'provider_message_id': delivery['message_id'],
+              })
+    return {
+        'status': 'ok',
+        'delivery_status': 'accepted',
+        'recipient': to_email,
+        'message': f"Email accepted for delivery for {doc.number} to {to_email}.",
+    }
+
+
+class CommunicationDispatchError(Exception):
+    def __init__(self, message, status='failed', provider_message_id=''):
+        super().__init__(message)
+        self.status = status
+        self.provider_message_id = provider_message_id
+
+
+def send_transactional_email(
+    subject, text_body, from_email, to, cc=None, bcc=None,
+    html_body='', attachments=None,
+):
+    """Submit an email through the configured provider and report acceptance, not receipt."""
+    attachments = attachments or []
+    api_key = getattr(settings, 'BREVO_API_KEY', '').strip()
+    if api_key:
+        from email.utils import parseaddr
+
+        sender_email, sender_name = parseaddr(from_email or '')
+        if not sender_email:
+            sender_email = getattr(settings, 'BREVO_SENDER_EMAIL', '').strip()
+        sender_name = (
+            sender_name
+            or getattr(settings, 'BREVO_SENDER_NAME', '').strip()
+            or 'CONVOSIS Books'
+        )
+        if not sender_email:
+            raise CommunicationDispatchError('Email sender is not configured.')
+
+        payload = {
+            'sender': {'email': sender_email, 'name': sender_name},
+            'to': [{'email': recipient} for recipient in to],
+            'subject': subject,
+            'textContent': text_body or '',
+        }
+        if html_body:
+            payload['htmlContent'] = html_body
+        if cc:
+            payload['cc'] = [{'email': recipient} for recipient in cc]
+        if bcc:
+            payload['bcc'] = [{'email': recipient} for recipient in bcc]
+        if attachments:
+            payload['attachment'] = [{
+                'name': filename,
+                'content': base64.b64encode(content).decode('ascii'),
+            } for filename, content, _mime_type in attachments]
+
+        request = urllib.request.Request(
+            'https://api.brevo.com/v3/smtp/email',
+            data=json.dumps(payload).encode('utf-8'),
+            headers={
+                'accept': 'application/json',
+                'api-key': api_key,
+                'content-type': 'application/json',
+            },
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=getattr(settings, 'EMAIL_TIMEOUT', 15)
+            ) as response:
+                response_body = response.read()
+                if not 200 <= response.status < 300:
+                    raise CommunicationDispatchError(
+                        f'Email provider rejected the request (HTTP {response.status}).'
+                    )
+            try:
+                response_data = json.loads(response_body.decode('utf-8')) if response_body else {}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                response_data = {}
+            return {
+                'provider': 'brevo',
+                'message_id': str(response_data.get('messageId') or ''),
+                'status': 'accepted',
+            }
+        except CommunicationDispatchError:
+            raise
+        except urllib.error.HTTPError as error:
+            logger.warning('Email provider rejected request with HTTP %s.', error.code)
+            raise CommunicationDispatchError(
+                f'Email provider rejected the request (HTTP {error.code}).'
+            ) from error
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            logger.warning(
+                'Email provider response unavailable (%s); delivery status is unknown.',
+                type(error).__name__,
+            )
+            raise CommunicationDispatchError(
+                'The email provider response was not received. Delivery status is unknown; verify provider history before retrying.',
+                status='unknown',
+            ) from error
+
+    if not settings.PASSWORD_RESET_EMAIL_CONFIGURED:
+        raise CommunicationDispatchError(
+            'Email delivery is unavailable because SMTP is not configured and no Brevo provider is configured.'
+        )
+
+    email = EmailMultiAlternatives(
+        subject=subject,
+        body=text_body or subject,
+        from_email=from_email or settings.DEFAULT_FROM_EMAIL,
+        to=to,
+        cc=cc or [],
+        bcc=bcc or [],
+    )
+    if html_body:
+        email.attach_alternative(html_body, 'text/html')
+    for filename, content, mime_type in attachments:
+        email.attach(filename, content, mime_type or 'application/octet-stream')
     try:
         sent_count = email.send(fail_silently=False)
-    except (OSError, SMTPException):
-        logger.exception('Document email delivery failed for document %s', doc.pk)
-        log_audit(
-            user, 'send_email', doc.__class__.__name__, doc.pk,
-            f'Email delivery failed for {doc.number} to {to_email}.',
-            details={'recipient': to_email, 'subject': subj, 'delivery_status': 'failed'},
-            org=org, status='failure',
-        )
-        raise ApiError(503, 'Email delivery failed. Verify SMTP configuration and try again.')
+    except (OSError, SMTPException) as error:
+        logger.exception('Email transport failed during message submission.')
+        raise CommunicationDispatchError(
+            'The email transport failed before acceptance; delivery status is unknown.',
+            status='unknown',
+        ) from error
     if sent_count != 1:
-        log_audit(
-            user, 'send_email', doc.__class__.__name__, doc.pk,
-            f'Email delivery failed for {doc.number} to {to_email}.',
-            details={'recipient': to_email, 'subject': subj, 'delivery_status': 'failed'},
-            org=org, status='failure',
+        raise CommunicationDispatchError(
+            'The email backend did not accept the message.'
         )
-        raise ApiError(503, 'Email delivery did not complete. Verify SMTP configuration and try again.')
-    log_audit(user, 'send_email', doc.__class__.__name__, doc.pk,
-              f"Sent email for {doc.number} to {to_email}. Subject: {subj}", org=org,
-              details={'recipient': to_email, 'subject': subj, 'delivery_status': 'delivered'})
-    return {'status': 'ok', 'recipient': to_email, 'message': f"Email sent for {doc.number} to {to_email}."}
+    return {'provider': 'smtp', 'message_id': '', 'status': 'accepted'}
 
 
 def generate_retainer_invoice_pdf(retainer):
@@ -2581,7 +2711,11 @@ def generate_retainer_invoice_pdf(retainer):
 
 
 def send_document_sms(doc, to_phone, message='', user=None):
-    raise ApiError(503, 'SMS delivery is unavailable because no SMS gateway is configured.')
+    org = getattr(doc, 'organization', None) or (get_user_org(user) if user else Organization.get())
+    sms_config = org.sms_settings or {}
+    if not sms_config.get('enabled') or not sms_config.get('provider'):
+        raise ApiError(503, 'SMS delivery is unavailable because no SMS gateway is configured.')
+    raise ApiError(503, 'The configured SMS gateway has no transactional DLT-compliant sending adapter.')
 
 
 def send_payment_reminder(inv, user=None):
@@ -2591,7 +2725,7 @@ def send_payment_reminder(inv, user=None):
     party_email = getattr(inv.customer, 'email', '')
     party_phone = getattr(inv.customer, 'phone', '')
     if party_email:
-        send_document_email(
+        delivery = send_document_email(
             inv,
             party_email,
             subject=f"Payment reminder for invoice {inv.number}",
@@ -2599,19 +2733,30 @@ def send_payment_reminder(inv, user=None):
             user=user
         )
         dest = party_email
+        channel = 'email'
     elif party_phone:
         dest = party_phone
-        send_document_sms(
+        delivery = send_document_sms(
             inv,
             party_phone,
             f"Payment reminder for invoice {inv.number}: outstanding balance {inv.balance_due}.",
             user=user
         )
+        channel = 'sms'
     else:
         raise ApiError(400, 'A customer email address or phone number is required.')
     log_audit(user, 'send_reminder', 'Invoice', inv.pk,
-              f"Sent payment reminder for invoice {inv.number} (Balance Due: ₹{inv.balance_due}) to {dest}", org=org)
-    return {'status': 'ok', 'message': f'Payment reminder for invoice {inv.number} sent to {dest}.'}
+              f"Submitted payment reminder for invoice {inv.number} (Balance Due: ₹{inv.balance_due}) to {dest}", org=org,
+              details={
+                  'recipient': dest,
+                  'channel': channel,
+                  'delivery_status': delivery.get('delivery_status', 'accepted'),
+              })
+    return {
+        'status': 'ok',
+        'delivery_status': delivery.get('delivery_status', 'accepted'),
+        'message': f'Payment reminder for invoice {inv.number} was accepted by the {channel} provider for {dest}.',
+    }
 
 
 def stop_payment_reminders(inv, user=None):

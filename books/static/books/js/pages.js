@@ -4789,12 +4789,8 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
   try {
     data = await api(`communications/compose/?${qs({ kind, id: doc.id })}`);
   } catch (error) {
-    data = {
-      from_email: APP.org?.email || '',
-      recipient: { name: doc.party || 'Valued Customer', email: doc.customer_email || doc.email || '', phone: doc.customer_phone || doc.phone || '' },
-      subject: `${kind.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())} ${doc.number || doc.profile_name || ''} from ${APP.org?.name || 'Convosis'}`,
-      body: `<p>Dear ${esc(doc.party || 'Customer')},</p><p>Thank you for your business.</p>`,
-    };
+    toast(error.message || 'Could not load the email composer.', 'err');
+    return;
   }
   const recipientName = data.recipient?.name || doc.party || 'Customer';
   const recipientEmail = data.recipient?.email || '';
@@ -4845,6 +4841,8 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
   m.el.setAttribute('data-communication-dialog', 'sms');
   m.el.setAttribute('data-communication-dialog', 'email');
   const editor = $('#communication-body', m.el);
+  let communicationIdempotencyFingerprint = '';
+  let communicationIdempotencyKey = '';
   m.el.addEventListener('click', async event => {
     const command = event.target.closest('[data-editor-command]');
     if (command) {
@@ -4873,8 +4871,16 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
   let uploadedAttachmentIds = [];
   m.el.querySelector('#communication-files')?.addEventListener('change', async event => {
     const list = $('#communication-attachment-list', m.el);
-    list.innerHTML = '';
-    for (const file of Array.from(event.target.files || [])) {
+    const files = Array.from(event.target.files || []);
+    const currentSize = uploadedAttachmentIds.reduce((total, item) => total + item.file.size, 0);
+    if (files.some(file => file.size > 8 * 1024 * 1024) ||
+        currentSize + files.reduce((total, file) => total + file.size, 0) > 20 * 1024 * 1024 ||
+        uploadedAttachmentIds.length + files.length > 10) {
+      toast('Attachments are limited to 10 files, 8 MB each and 20 MB total.', 'err');
+      event.target.value = '';
+      return;
+    }
+    for (const file of files) {
       const id = `upload-${uploadedAttachmentIds.length}-${Date.now()}`;
       list.insertAdjacentHTML('beforeend', `<span data-upload-id="${esc(id)}"><i class="fa-solid fa-paperclip"></i> ${esc(file.name)} <button type="button" data-remove-upload="${esc(id)}">×</button></span>`);
       uploadedAttachmentIds.push({ id, file });
@@ -4906,25 +4912,56 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     }
     button.disabled = true;
     try {
+      let scheduledAt = '';
+      let timezoneName = '';
+      if (scheduled) {
+        const selectedTime = $('#communication-scheduled-at', m.el).value;
+        if (!selectedTime) throw new Error('Select a scheduled date and time.');
+        scheduledAt = new Date(selectedTime).toISOString();
+        timezoneName = $('#communication-timezone', m.el).value;
+      }
+      const attachments = await Promise.all(uploadedAttachmentIds.map(item => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({
+          filename: item.file.name,
+          mime_type: item.file.type || 'application/octet-stream',
+          file_data: reader.result,
+        });
+        reader.onerror = () => reject(new Error(`Could not read attachment "${item.file.name}".`));
+        reader.readAsDataURL(item.file);
+      })));
+      const requestFingerprint = JSON.stringify({
+        kind, id: doc.id, to, cc, bcc, subject, bodyHtml, scheduledAt, timezoneName,
+        attachDocumentPdf: !!$('#communication-document-pdf', m.el)?.checked,
+        attachCustomerStatement: !!$('#communication-statement', m.el)?.checked,
+        attachments: uploadedAttachmentIds.map(item => [
+          item.file.name, item.file.size, item.file.lastModified,
+        ]),
+      });
+      if (requestFingerprint !== communicationIdempotencyFingerprint) {
+        communicationIdempotencyFingerprint = requestFingerprint;
+        const uniqueId = typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        communicationIdempotencyKey = `email-${kind}-${doc.id}-${uniqueId}`;
+      }
       const payload = {
         kind, id: doc.id, channel: 'email',
         to, cc, bcc, subject, body: bodyHtml,
         attach_document_pdf: !!$('#communication-document-pdf', m.el)?.checked,
         attach_customer_statement: !!$('#communication-statement', m.el)?.checked,
         attachment_ids: [],
-        idempotency_key: `email-${kind}-${doc.id}-${Date.now()}`,
+        attachments,
+        idempotency_key: communicationIdempotencyKey,
       };
       if (scheduled) {
-        const scheduledAt = $('#communication-scheduled-at', m.el).value;
-        if (!scheduledAt) throw new Error('Select a scheduled date and time.');
-        payload.scheduled_at = new Date(scheduledAt).toISOString();
-        payload.timezone = $('#communication-timezone', m.el).value;
-        payload.attachments = [];
+        payload.scheduled_at = scheduledAt;
+        payload.timezone = timezoneName;
         await api('communications/schedule/', { method: 'POST', body: payload });
         toast('Email scheduled successfully.', 'ok');
       } else {
         await api('communications/send/', { method: 'POST', body: payload });
-        toast(`Email sent to ${recipientName}.`, 'ok');
+        toast(`Email accepted by the provider for ${recipientName}.`, 'ok');
       }
       m.close();
       if (onDone) onDone();
@@ -4979,6 +5016,8 @@ function openSendSmsModal(doc, kind, onDone) {
   });
   ensureCommunicationStyles();
   const textarea = $('#communication-sms-message', m.el);
+  let smsIdempotencyFingerprint = '';
+  let smsIdempotencyKey = '';
   textarea.addEventListener('input', () => {
     $('#communication-sms-count', m.el).textContent = textarea.value.length;
   });
@@ -4993,14 +5032,22 @@ function openSendSmsModal(doc, kind, onDone) {
       toast('Phone number and message are required.', 'err');
       return;
     }
+    const requestFingerprint = `${phoneValue}\u0000${messageValue}`;
+    if (requestFingerprint !== smsIdempotencyFingerprint) {
+      smsIdempotencyFingerprint = requestFingerprint;
+      const uniqueId = typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      smsIdempotencyKey = `sms-${kind}-${doc.id}-${uniqueId}`;
+    }
     button.disabled = true;
     try {
       await api('communications/send/', {
         method: 'POST',
         body: { kind, id: doc.id, channel: 'sms', phone: phoneValue, recipient: phoneValue, message: messageValue,
-          idempotency_key: `sms-${kind}-${doc.id}-${Date.now()}` }
+          idempotency_key: smsIdempotencyKey }
       });
-      toast(`SMS sent to ${phoneValue}.`, 'ok');
+      toast(`SMS accepted by the provider for ${phoneValue}.`, 'ok');
       m.close();
       if (onDone) onDone();
     } catch (error) {

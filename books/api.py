@@ -11,7 +11,6 @@ import logging
 import re
 import uuid
 import zipfile
-from smtplib import SMTPException
 from types import SimpleNamespace
 from html import escape
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -26,10 +25,10 @@ from django.core.paginator import Paginator
 from django.core.serializers.json import DjangoJSONEncoder
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.core.mail import EmailMessage
 from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Count, Exists, F, Max, OuterRef, ProtectedError, Q, Sum
 from django.http import FileResponse, HttpResponse, JsonResponse
+from django.utils.html import strip_tags
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -182,6 +181,24 @@ def body(request):
     if not isinstance(data, dict):
         raise ApiError(400, 'Expected a JSON object.')
     return data
+
+
+MAX_COMMUNICATION_REQUEST_SIZE = 30 * 1024 * 1024
+
+
+def _communication_body(request):
+    content_length = request.META.get('CONTENT_LENGTH')
+    try:
+        if content_length and int(content_length) > MAX_COMMUNICATION_REQUEST_SIZE:
+            raise ApiError(413, 'Communication request exceeds the 30 MB limit.')
+    except ValueError:
+        raise ApiError(400, 'Invalid content length.')
+    if not hasattr(request, '_body'):
+        request._body = request.read(MAX_COMMUNICATION_REQUEST_SIZE + 1)
+    if len(request._body) > MAX_COMMUNICATION_REQUEST_SIZE:
+        raise ApiError(413, 'Communication request exceeds the 30 MB limit.')
+    return body(request)
+
 
 CASHIER_ALLOWED_RESOURCES = {
     'customers', 'items', 'item_categories', 'quotes', 'invoices', 'payments_received',
@@ -17427,31 +17444,96 @@ def communication_compose_view(request):
         'supports_statement': kind in ('invoices', 'payments-received', 'credit-notes'),
     })
 
+
+def _decode_communication_attachments(items):
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ApiError(400, 'Attachments must be a list of files.')
+    if len(items) > 10:
+        raise ApiError(400, 'A maximum of 10 attachments is allowed.')
+
+    decoded = []
+    total_size = 0
+    for item in items:
+        if not isinstance(item, dict):
+            raise ApiError(400, 'Each attachment must include a filename and file content.')
+        filename = str(item.get('filename') or '').strip()
+        filename = filename.replace('\\', '/').split('/')[-1].replace('\r', '').replace('\n', '')
+        mime_type = str(item.get('mime_type') or 'application/octet-stream').strip()[:100]
+        encoded = item.get('file_data') or item.get('data')
+        if not filename or not isinstance(encoded, str):
+            raise ApiError(400, 'Each attachment needs a filename and file content.')
+        if encoded.startswith('data:'):
+            encoded = encoded.split(',', 1)[1] if ',' in encoded else ''
+        try:
+            file_bytes = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            raise ApiError(400, f'Attachment "{filename}" is not valid base64 data.')
+        if not file_bytes:
+            raise ApiError(400, f'Attachment "{filename}" is empty.')
+        if len(file_bytes) > 8 * 1024 * 1024:
+            raise ApiError(413, f'Attachment "{filename}" exceeds the 8 MB size limit.')
+        total_size += len(file_bytes)
+        if total_size > 20 * 1024 * 1024:
+            raise ApiError(413, 'The total attachment size exceeds the 20 MB limit.')
+        encoded_data = base64.b64encode(file_bytes).decode('ascii')
+        decoded.append({
+            'filename': filename[:255],
+            'mime_type': mime_type,
+            'file_bytes': file_bytes,
+            'stored_file_data': f'data:{mime_type};base64,{encoded_data}',
+        })
+    return decoded
+
+
+def _serialize_communication_attachments(attachments):
+    return [{
+        'filename': item['filename'],
+        'mime_type': item['mime_type'],
+        'file_size': len(item['file_bytes']),
+        'sha256': hashlib.sha256(item['file_bytes']).hexdigest(),
+        **({'file_data': item['stored_file_data']} if item.get('stored_file_data') else {}),
+    } for item in attachments]
+
+
+def _validate_communication_attachment_limits(attachments):
+    if len(attachments) > 10:
+        raise ApiError(400, 'A maximum of 10 attachments is allowed.')
+    total_size = 0
+    for item in attachments:
+        file_size = len(item['file_bytes'])
+        if file_size > 8 * 1024 * 1024:
+            raise ApiError(413, f'Attachment "{item["filename"]}" exceeds the 8 MB size limit.')
+        total_size += file_size
+    if total_size > 20 * 1024 * 1024:
+        raise ApiError(413, 'The total attachment size exceeds the 20 MB limit.')
+
+
+def _normalize_communication_phone(value, country_code='+91'):
+    raw = str(value or '').strip()
+    digits = re.sub(r'\D', '', raw)
+    if raw.startswith('+'):
+        normalized = f'+{digits}'
+    else:
+        code = str(country_code or '+91').strip()
+        code_digits = re.sub(r'\D', '', code)
+        local_digits = digits
+        if code_digits == '91' and len(local_digits) == 11 and local_digits.startswith('0'):
+            local_digits = local_digits[1:]
+        normalized = f'+{code_digits}{local_digits}'
+    if not re.fullmatch(r'\+[1-9]\d{7,14}', normalized):
+        raise ApiError(400, 'Enter a valid phone number in international format.')
+    if normalized.startswith('+91') and not re.fullmatch(r'\+91[6-9]\d{9}', normalized):
+        raise ApiError(400, 'Enter a valid 10-digit Indian mobile number.')
+    return normalized
+
+
 @api_view
 def communication_send_view(request):
-    data = body(request)
-    comment_id = data.get('comment_id')
-    if request.method in ('PATCH', 'DELETE'):
-        if not comment_id:
-            raise ApiError(400, 'Comment id is required.')
-        comment = CustomerComment.objects.filter(pk=comment_id, organization=user_org, customer=customer).first()
-        if not comment:
-            raise ApiError(404, 'Comment not found.')
-        if request.method == 'DELETE':
-            comment.delete()
-            services.log_audit(request.user, 'delete', 'CustomerComment', comment_id, f'Deleted comment for customer {customer.name}', org=user_org, module='sales', submodule='customers')
-            return j({'status': 'deleted'})
-        content = str(data.get('content') or '').strip()
-        if not content:
-            raise ApiError(400, 'Comment content is required.')
-        if len(content) > 5000:
-            raise ApiError(400, 'Comment content must be 5000 characters or fewer.')
-        comment.content = content
-        comment.save(update_fields=['content'])
-        services.log_audit(request.user, 'update', 'CustomerComment', comment.pk, f'Updated comment for customer {customer.name}', org=user_org, module='sales', submodule='customers')
-        return j({'status': 'updated', 'id': comment.pk})
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
+    data = _communication_body(request)
     kind = str(data.get('kind') or '')
     try:
         resource_id = int(data.get('id'))
@@ -17461,126 +17543,265 @@ def communication_send_view(request):
     if not doc:
         raise ApiError(404, 'Document not found.')
     org = get_user_org(request.user)
-    channel = str(data.get('channel') or 'email')
+    channel = str(data.get('channel') or 'email').strip().lower()
+    if channel not in ('email', 'sms'):
+        raise ApiError(400, 'Communication channel must be email or sms.')
+    check_permission(request, resource_name=kind, action_name=channel)
     idempotency = str(data.get('idempotency_key') or '').strip()
-    if idempotency:
-        existing = CommunicationEvent.objects.filter(organization=org, idempotency_key=idempotency).first()
-        if existing:
-            return j({'status': existing.status, 'id': existing.pk, 'message': 'This communication was already submitted.', 'duplicate': True})
-    event = CommunicationEvent.objects.create(
-        organization=org, created_by=request.user, channel=channel,
-        status='pending', resource_type=kind, resource_id=resource_id,
-        recipients=data.get('recipients') or {}, subject=str(data.get('subject') or '')[:240],
-        body=str(data.get('body') or '')[:100000], attachments=data.get('attachments') or [],
-        idempotency_key=idempotency,
-    )
+    if len(idempotency) > 255:
+        raise ApiError(400, 'Idempotency key must be 255 characters or fewer.')
+
+    subject = ''
+    body_content = ''
+    recipients = {}
+    cc = []
+    bcc = []
+    attachments = []
+    sms_error = ''
     try:
         if channel == 'sms':
-            recipient = str(data.get('phone') or data.get('recipient') or '').strip()
-            recipient_digits = re.sub(r'\D', '', recipient)
-            if recipient.startswith('+'):
-                recipient = '+' + recipient_digits
-            else:
-                country_code = str(data.get('country_code') or '+91').strip()
-                recipient = (country_code if country_code.startswith('+') else '+' + re.sub(r'\D', '', country_code)) + recipient_digits
-            if len(recipient_digits) < 7 or len(recipient_digits) > 15:
-                event.status = 'failed'
-                event.error_message = 'A valid international phone number is required.'
-                event.save(update_fields=['status', 'error_message', 'updated_at'])
-                raise ApiError(400, event.error_message)
-            if not recipient:
-                raise ApiError(400, 'A recipient phone number is required.')
+            recipient = _normalize_communication_phone(
+                data.get('phone') or data.get('recipient'),
+                data.get('country_code') or '+91',
+            )
+            body_content = str(data.get('message') or '').strip()
+            if not body_content:
+                raise ApiError(400, 'SMS message is required.')
+            if len(body_content) > 1600:
+                raise ApiError(400, 'SMS message must be 1600 characters or fewer.')
+            recipients = {'phone': recipient}
             sms_config = org.sms_settings or {}
             if not sms_config.get('enabled') or not sms_config.get('provider'):
-                event.status = 'failed'
-                event.error_message = 'SMS delivery is unavailable because no SMS gateway is configured.'
-                event.save(update_fields=['status', 'error_message', 'updated_at'])
-                services.log_audit(request.user, 'send_sms', doc.__class__.__name__, doc.pk, f'SMS delivery failed for {doc.number}', org=org, status='failure')
-                raise ApiError(503, event.error_message)
-            raise ApiError(501, 'The configured SMS provider adapter is not installed.')
-
-        recipients = _split_recipients(data.get('to') or data.get('to_email'))
-        if not recipients:
-            raise ApiError(400, 'At least one recipient email address is required.')
-        cc = _split_recipients(data.get('cc'))
-        bcc = _split_recipients(data.get('bcc'))
-        _validate_communication_recipients(recipients + cc + bcc)
-        if not settings.PASSWORD_RESET_EMAIL_CONFIGURED:
-            raise ApiError(503, 'Email delivery is unavailable because SMTP is not configured.')
-        subject = str(data.get('subject') or '').strip()
-        if not subject or '\r' in subject or '\n' in subject:
-            raise ApiError(400, 'A valid single-line subject is required.')
-        html_body = str(data.get('body') or '').strip()
-        email = EmailMessage(
-            subject=subject[:240], body=html_body or subject,
-            from_email=(org.email_settings or {}).get('from_email') or settings.DEFAULT_FROM_EMAIL,
-            to=recipients, cc=cc, bcc=bcc,
-        )
-        if html_body:
-            email.attach_alternative(html_body, 'text/html')
-
-        if kind == 'retainer-invoices':
-            email.attach(f'{getattr(doc, "number", doc.pk)}.pdf', services.generate_retainer_invoice_pdf(doc), 'application/pdf')
-        elif data.get('attach_document_pdf'):
-            pdf_bytes = _generic_document_pdf(doc, kind, org)
-            email.attach(f'{getattr(doc, "number", doc.pk)}.pdf', pdf_bytes, 'application/pdf')
-
-        if data.get('attach_customer_statement') and getattr(doc, 'customer', None):
-            today = timezone.localdate()
-            start = today.replace(month=4, day=1) if today.month >= 4 else today.replace(year=today.year - 1, month=4, day=1)
-            statement = services.customer_statement_report(doc.customer.pk, start, today, org=org)
-            text = '\n'.join([
-                f'Customer statement - {statement["customer"]["name"]}',
-                f'Period: {start} to {today}',
-                f'Closing balance: {statement["closing_balance"]}',
-                f'Outstanding invoices: {statement["outstanding_total"]}',
-            ])
-            email.attach(f'customer_statement_{doc.customer.pk}.txt', text, 'text/plain')
-
-        for attachment_id in data.get('attachment_ids') or []:
-            attachment = Attachment.objects.filter(pk=attachment_id, organization=org).first()
-            if not attachment:
-                raise ApiError(404, 'One of the selected attachments was not found.')
-            if attachment.file:
-                try:
-                    attachment.file.open('rb')
-                    attachment_bytes = attachment.file.read()
-                finally:
-                    attachment.file.close()
+                sms_error = 'SMS delivery is unavailable because no SMS gateway is configured.'
             else:
-                raw = str(attachment.file_data or '')
-                if raw.startswith('data:'):
-                    raw = raw.split(',', 1)[1] if ',' in raw else ''
-                attachment_bytes = base64.b64decode(raw) if raw else b''
-            if attachment_bytes:
-                email.attach(attachment.filename, attachment_bytes, attachment.mime_type or 'application/octet-stream')
-
-        sent = email.send(fail_silently=False)
-        if sent != 1:
-            raise ApiError(503, 'Email delivery did not complete.')
-        event.status = 'delivered'
-        event.sent_at = timezone.now()
-        event.recipients = {'to': recipients, 'cc': cc, 'bcc': bcc}
-        event.save(update_fields=['status', 'sent_at', 'recipients', 'updated_at'])
-        log_audit(request.user, 'send_email', doc.__class__.__name__, doc.pk,
-                  f'Sent email for {getattr(doc, "number", doc.pk)} to {", ".join(recipients)}.',
-                  org=org, details={'recipient': recipients, 'cc': cc, 'bcc': bcc, 'subject': subject, 'delivery_status': 'delivered'})
-        return j({'status': 'ok', 'id': event.pk, 'recipient': recipients, 'message': 'Email sent successfully.'})
+                sms_error = 'The configured SMS gateway has no transactional DLT-compliant sending adapter.'
+            attachments = []
+        else:
+            recipients_list = _split_recipients(data.get('to') or data.get('to_email'))
+            if not recipients_list:
+                raise ApiError(400, 'At least one recipient email address is required.')
+            cc = _split_recipients(data.get('cc'))
+            bcc = _split_recipients(data.get('bcc'))
+            _validate_communication_recipients(recipients_list + cc + bcc)
+            recipients = {'to': recipients_list, 'cc': cc, 'bcc': bcc}
+            subject = str(data.get('subject') or '').strip()
+            if not subject or '\r' in subject or '\n' in subject:
+                raise ApiError(400, 'A valid single-line subject is required.')
+            if len(subject) > 240:
+                raise ApiError(400, 'Email subject must be 240 characters or fewer.')
+            body_content = str(data.get('body') or '').strip()
+            if not body_content or len(body_content) > 100000:
+                raise ApiError(400, 'Email body is required and must be 100,000 characters or fewer.')
+            attachments = _decode_communication_attachments(data.get('attachments'))
+            attachment_ids = data.get('attachment_ids') or []
+            if not isinstance(attachment_ids, list) or len(attachment_ids) > 10:
+                raise ApiError(400, 'Attachment ids must be a list of up to 10 files.')
+            for attachment_id in attachment_ids:
+                attachment = Attachment.objects.filter(
+                    pk=attachment_id, organization=org
+                ).first()
+                if not attachment:
+                    raise ApiError(404, 'One of the selected attachments was not found.')
+                if attachment.file:
+                    try:
+                        attachment.file.open('rb')
+                        attachment_bytes = attachment.file.read(8 * 1024 * 1024 + 1)
+                    finally:
+                        attachment.file.close()
+                else:
+                    raw = str(attachment.file_data or '')
+                    raw = raw.split(',', 1)[1] if raw.startswith('data:') and ',' in raw else raw
+                    try:
+                        attachment_bytes = base64.b64decode(raw, validate=True) if raw else b''
+                    except (binascii.Error, ValueError):
+                        raise ApiError(400, f'Attachment "{attachment.filename}" is invalid.')
+                if len(attachment_bytes) > 8 * 1024 * 1024:
+                    raise ApiError(413, f'Attachment "{attachment.filename}" exceeds the 8 MB size limit.')
+                attachments.append({
+                    'filename': attachment.filename,
+                    'mime_type': attachment.mime_type or 'application/octet-stream',
+                    'file_bytes': attachment_bytes,
+                    'stored_file_data': '',
+                })
+            if kind == 'retainer-invoices':
+                attachments.append({
+                    'filename': f'{getattr(doc, "number", doc.pk)}.pdf',
+                    'mime_type': 'application/pdf',
+                    'file_bytes': services.generate_retainer_invoice_pdf(doc),
+                    'stored_file_data': '',
+                })
+            elif data.get('attach_document_pdf'):
+                attachments.append({
+                    'filename': f'{getattr(doc, "number", doc.pk)}.pdf',
+                    'mime_type': 'application/pdf',
+                    'file_bytes': _generic_document_pdf(doc, kind, org),
+                    'stored_file_data': '',
+                })
+            if data.get('attach_customer_statement') and getattr(doc, 'customer', None):
+                today = timezone.localdate()
+                start = today.replace(month=4, day=1) if today.month >= 4 else today.replace(year=today.year - 1, month=4, day=1)
+                statement = services.customer_statement_report(doc.customer.pk, start, today, org=org)
+                statement_text = '\n'.join([
+                    f'Customer statement - {statement["customer"]["name"]}',
+                    f'Period: {start} to {today}',
+                    f'Closing balance: {statement["closing_balance"]}',
+                    f'Outstanding invoices: {statement["outstanding_total"]}',
+                ])
+                attachments.append({
+                    'filename': f'customer_statement_{doc.customer.pk}.txt',
+                    'mime_type': 'text/plain',
+                    'file_bytes': statement_text.encode('utf-8'),
+                    'stored_file_data': '',
+                })
     except ApiError:
-        if event.status != 'failed':
-            event.status = 'failed'
-            event.error_message = 'Communication delivery failed.'
-            event.save(update_fields=['status', 'error_message', 'updated_at'])
         raise
-    except (OSError, SMTPException):
-        event.status = 'failed'
-        event.error_message = 'Email delivery failed.'
+
+    _validate_communication_attachment_limits(attachments)
+    event_attachments = _serialize_communication_attachments(attachments)
+    for attachment in event_attachments:
+        attachment.pop('file_data', None)
+    event_defaults = {
+        'created_by': request.user,
+        'channel': channel,
+        'status': 'failed' if sms_error else 'sending',
+        'resource_type': kind,
+        'resource_id': resource_id,
+        'recipients': recipients,
+        'subject': subject,
+        'body': body_content,
+        'attachments': event_attachments,
+        'error_message': sms_error,
+    }
+    if idempotency:
+        event, created = CommunicationEvent.objects.get_or_create(
+            organization=org,
+            idempotency_key=idempotency,
+            defaults=event_defaults,
+        )
+        if not created:
+            same_request = (
+                event.channel == channel
+                and event.resource_type == kind
+                and event.resource_id == resource_id
+                and event.recipients == recipients
+                and event.subject == subject
+                and event.body == body_content
+                and event.attachments == event_attachments
+            )
+            if not same_request:
+                raise ApiError(409, 'Idempotency key was already used for a different communication.')
+            if (
+                event.status == 'sending'
+                and event.updated_at < timezone.now() - timedelta(minutes=10)
+            ):
+                CommunicationEvent.objects.filter(
+                    pk=event.pk,
+                    status='sending',
+                    updated_at__lt=timezone.now() - timedelta(minutes=10),
+                ).update(
+                    status='unknown',
+                    error_message='The previous submission did not finish. Check provider history before retrying.',
+                )
+                event.refresh_from_db()
+            if event.status in ('failed', 'unknown'):
+                raise ApiError(
+                    503,
+                    event.error_message or 'The previous communication attempt was not accepted.',
+                )
+            if event.status in ('pending', 'sending'):
+                return j({
+                    'status': event.status,
+                    'id': event.pk,
+                    'message': 'This communication is already being processed.',
+                    'duplicate': True,
+                }, status=202)
+            if event.status == 'cancelled':
+                raise ApiError(409, 'This communication was cancelled and cannot be resubmitted with the same idempotency key.')
+            return j({
+                'status': event.status,
+                'id': event.pk,
+                'delivery_status': 'accepted' if event.status in ('sent', 'delivered') else event.status,
+                'message': 'This communication was already submitted.',
+                'duplicate': True,
+            })
+    else:
+        event = CommunicationEvent.objects.create(
+            organization=org,
+            idempotency_key='',
+            **event_defaults,
+        )
+
+    if sms_error:
+        services.log_audit(
+            request.user, 'send_sms', doc.__class__.__name__, doc.pk,
+            f'SMS submission failed for {getattr(doc, "number", doc.pk)}.',
+            org=org, status='failure',
+            details={'recipient': recipients.get('phone'), 'delivery_status': 'failed'},
+        )
+        raise ApiError(503, sms_error)
+
+    email_attachments = [
+        (item['filename'], item['file_bytes'], item['mime_type'])
+        for item in attachments
+    ]
+    html_body = body_content
+    text_body = strip_tags(html_body).strip() or subject
+    try:
+        delivery = services.send_transactional_email(
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            from_email=(org.email_settings or {}).get('from_email') or settings.DEFAULT_FROM_EMAIL,
+            to=recipients['to'],
+            cc=cc,
+            bcc=bcc,
+            attachments=email_attachments,
+        )
+    except services.CommunicationDispatchError as error:
+        event.status = error.status
+        event.error_message = str(error)
         event.save(update_fields=['status', 'error_message', 'updated_at'])
-        raise ApiError(503, 'Email delivery failed. Verify SMTP configuration and try again.')
+        services.log_audit(
+            request.user, 'send_email', doc.__class__.__name__, doc.pk,
+            f'Email submission failed for {getattr(doc, "number", doc.pk)}.',
+            org=org, status='failure',
+            details={'recipient': recipients['to'], 'subject': subject, 'delivery_status': error.status},
+        )
+        raise ApiError(503, str(error)) from error
+
+    event.status = 'sent'
+    event.sent_at = timezone.now()
+    event.provider_message_id = delivery['message_id']
+    event.error_message = ''
+    event.save(update_fields=[
+        'status', 'sent_at', 'provider_message_id', 'error_message', 'updated_at',
+    ])
+    services.log_audit(
+        request.user, 'send_email', doc.__class__.__name__, doc.pk,
+        f'Email accepted for delivery for {getattr(doc, "number", doc.pk)}.',
+        org=org,
+        details={
+            'recipient': recipients['to'],
+            'cc': cc,
+            'bcc': bcc,
+            'subject': subject,
+            'delivery_status': 'accepted',
+            'provider': delivery['provider'],
+            'provider_message_id': delivery['message_id'],
+        },
+    )
+    return j({
+        'status': 'ok',
+        'delivery_status': 'accepted',
+        'id': event.pk,
+        'provider_message_id': event.provider_message_id,
+        'recipient': recipients['to'],
+        'message': 'Email was accepted by the configured provider; inbox delivery is not verified.',
+    })
 
 @api_view
 def communication_schedule_view(request):
-    if request.method not in ('POST', 'PATCH', 'DELETE', 'GET'):
+    if request.method not in ('POST', 'DELETE', 'GET'):
         raise ApiError(405, 'Method not allowed.')
     org = get_user_org(request.user)
     if request.method == 'GET':
@@ -17590,14 +17811,21 @@ def communication_schedule_view(request):
             'subject': row.subject, 'scheduled_at': row.scheduled_at.isoformat() if row.scheduled_at else None,
             'status': row.status, 'timezone': row.timezone_name,
         } for row in rows]})
-    data = body(request)
+    data = _communication_body(request)
     if request.method == 'DELETE':
         scheduled_id = data.get('id')
-        row = CommunicationEvent.objects.filter(organization=org, pk=scheduled_id, channel='scheduled_email').first()
-        if not row:
-            raise ApiError(404, 'Scheduled email not found.')
-        row.status = 'cancelled'
-        row.save(update_fields=['status', 'updated_at'])
+        with transaction.atomic():
+            row = CommunicationEvent.objects.select_for_update().filter(
+                organization=org,
+                pk=scheduled_id,
+                channel='scheduled_email',
+            ).first()
+            if not row:
+                raise ApiError(404, 'Scheduled email not found.')
+            if row.status != 'pending':
+                raise ApiError(409, 'Only a pending scheduled email can be cancelled.')
+            row.status = 'cancelled'
+            row.save(update_fields=['status', 'updated_at'])
         return j({'status': 'ok', 'id': row.pk})
     kind = str(data.get('kind') or '')
     try:
@@ -17607,12 +17835,19 @@ def communication_schedule_view(request):
     doc = _communication_document(request, kind, resource_id)
     if not doc:
         raise ApiError(404, 'Document not found.')
+    check_permission(request, resource_name=kind, action_name='email')
     recipients = _split_recipients(data.get('to') or data.get('to_email'))
     cc = _split_recipients(data.get('cc'))
     bcc = _split_recipients(data.get('bcc'))
     _validate_communication_recipients(recipients + cc + bcc)
     if not recipients:
         raise ApiError(400, 'At least one recipient email address is required.')
+    subject = str(data.get('subject') or '').strip()
+    if not subject or '\r' in subject or '\n' in subject or len(subject) > 240:
+        raise ApiError(400, 'A valid single-line email subject is required.')
+    email_body = str(data.get('body') or '').strip()
+    if not email_body or len(email_body) > 100000:
+        raise ApiError(400, 'Email body is required and must be 100,000 characters or fewer.')
     scheduled_at = data.get('scheduled_at')
     if not scheduled_at:
         raise ApiError(400, 'Scheduled date and time are required.')
@@ -17625,25 +17860,117 @@ def communication_schedule_view(request):
     if parsed <= timezone.now():
         raise ApiError(400, 'Scheduled time must be in the future.')
     idempotency = str(data.get('idempotency_key') or '').strip()
-    row, created = CommunicationEvent.objects.get_or_create(
-        organization=org,
-        idempotency_key=idempotency,
-        defaults={
-            'created_by': request.user, 'channel': 'scheduled_email', 'status': 'pending',
-            'resource_type': kind, 'resource_id': resource_id,
-            'recipients': {'to': recipients, 'cc': cc, 'bcc': bcc},
-            'subject': str(data.get('subject') or '')[:240], 'body': str(data.get('body') or '')[:100000],
-            'attachments': data.get('attachments') or [], 'scheduled_at': parsed,
-            'timezone_name': str(data.get('timezone') or timezone.get_current_timezone_name()),
-        },
-    ) if idempotency else (CommunicationEvent.objects.create(
-        organization=org, created_by=request.user, channel='scheduled_email', status='pending',
-        resource_type=kind, resource_id=resource_id,
-        recipients={'to': recipients, 'cc': cc, 'bcc': bcc},
-        subject=str(data.get('subject') or '')[:240], body=str(data.get('body') or '')[:100000],
-        attachments=data.get('attachments') or [], scheduled_at=parsed,
-        timezone_name=str(data.get('timezone') or timezone.get_current_timezone_name()),
-    ), True)
+    if len(idempotency) > 255:
+        raise ApiError(400, 'Idempotency key must be 255 characters or fewer.')
+
+    attachments = _decode_communication_attachments(data.get('attachments'))
+    attachment_ids = data.get('attachment_ids') or []
+    if not isinstance(attachment_ids, list) or len(attachment_ids) > 10:
+        raise ApiError(400, 'Attachment ids must be a list of up to 10 files.')
+    for attachment_id in attachment_ids:
+        attachment = Attachment.objects.filter(pk=attachment_id, organization=org).first()
+        if not attachment:
+            raise ApiError(404, 'One of the selected attachments was not found.')
+        if attachment.file:
+            try:
+                attachment.file.open('rb')
+                file_bytes = attachment.file.read(8 * 1024 * 1024 + 1)
+            finally:
+                attachment.file.close()
+        else:
+            raw = str(attachment.file_data or '')
+            raw = raw.split(',', 1)[1] if raw.startswith('data:') and ',' in raw else raw
+            try:
+                file_bytes = base64.b64decode(raw, validate=True) if raw else b''
+            except (binascii.Error, ValueError):
+                raise ApiError(400, f'Attachment "{attachment.filename}" is invalid.')
+        if len(file_bytes) > 8 * 1024 * 1024:
+            raise ApiError(413, f'Attachment "{attachment.filename}" exceeds the 8 MB size limit.')
+        attachments.append({
+            'filename': attachment.filename,
+            'mime_type': attachment.mime_type or 'application/octet-stream',
+            'file_bytes': file_bytes,
+            'stored_file_data': f'data:{attachment.mime_type or "application/octet-stream"};base64,{base64.b64encode(file_bytes).decode("ascii")}',
+        })
+    if kind == 'retainer-invoices':
+        pdf_bytes = services.generate_retainer_invoice_pdf(doc)
+        attachments.append({
+            'filename': f'{getattr(doc, "number", doc.pk)}.pdf',
+            'mime_type': 'application/pdf',
+            'file_bytes': pdf_bytes,
+            'stored_file_data': f'data:application/pdf;base64,{base64.b64encode(pdf_bytes).decode("ascii")}',
+        })
+    elif data.get('attach_document_pdf'):
+        pdf_bytes = _generic_document_pdf(doc, kind, org)
+        attachments.append({
+            'filename': f'{getattr(doc, "number", doc.pk)}.pdf',
+            'mime_type': 'application/pdf',
+            'file_bytes': pdf_bytes,
+            'stored_file_data': f'data:application/pdf;base64,{base64.b64encode(pdf_bytes).decode("ascii")}',
+        })
+    if data.get('attach_customer_statement') and getattr(doc, 'customer', None):
+        today = timezone.localdate()
+        start = today.replace(month=4, day=1) if today.month >= 4 else today.replace(year=today.year - 1, month=4, day=1)
+        statement = services.customer_statement_report(doc.customer.pk, start, today, org=org)
+        statement_bytes = '\n'.join([
+            f'Customer statement - {statement["customer"]["name"]}',
+            f'Period: {start} to {today}',
+            f'Closing balance: {statement["closing_balance"]}',
+            f'Outstanding invoices: {statement["outstanding_total"]}',
+        ]).encode('utf-8')
+        attachments.append({
+            'filename': f'customer_statement_{doc.customer.pk}.txt',
+            'mime_type': 'text/plain',
+            'file_bytes': statement_bytes,
+            'stored_file_data': f'data:text/plain;base64,{base64.b64encode(statement_bytes).decode("ascii")}',
+        })
+
+    _validate_communication_attachment_limits(attachments)
+    event_defaults = {
+        'created_by': request.user,
+        'channel': 'scheduled_email',
+        'status': 'pending',
+        'resource_type': kind,
+        'resource_id': resource_id,
+        'recipients': {'to': recipients, 'cc': cc, 'bcc': bcc},
+        'subject': subject,
+        'body': email_body,
+        'attachments': _serialize_communication_attachments(attachments),
+        'scheduled_at': parsed,
+        'timezone_name': str(data.get('timezone') or timezone.get_current_timezone_name()),
+    }
+    if idempotency:
+        row, created = CommunicationEvent.objects.get_or_create(
+            organization=org,
+            idempotency_key=idempotency,
+            defaults=event_defaults,
+        )
+        if not created:
+            same_request = (
+                row.channel == 'scheduled_email'
+                and row.resource_type == kind
+                and row.resource_id == resource_id
+                and row.recipients == event_defaults['recipients']
+                and row.subject == subject
+                and row.body == email_body
+                and row.scheduled_at == parsed
+                and row.attachments == event_defaults['attachments']
+                and row.timezone_name == event_defaults['timezone_name']
+            )
+            if not same_request:
+                raise ApiError(409, 'Idempotency key was already used for a different scheduled email.')
+            if row.status in ('failed', 'unknown'):
+                raise ApiError(503, row.error_message or 'The scheduled email is not active.')
+            if row.status == 'cancelled':
+                raise ApiError(409, 'This scheduled email was cancelled and cannot be recreated with the same idempotency key.')
+            return j({'status': 'ok', 'id': row.pk, 'duplicate': True})
+    else:
+        row = CommunicationEvent.objects.create(
+            organization=org,
+            idempotency_key='',
+            **event_defaults,
+        )
+        created = True
     if not created:
         return j({'status': 'ok', 'id': row.pk, 'duplicate': True})
     enqueue_job(org, 'communication_scheduled_email', {
