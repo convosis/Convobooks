@@ -368,6 +368,16 @@ class Invoice(Document):
     shipping_address_data = models.JSONField(default=dict, blank=True)
     sent_at = models.DateTimeField(null=True, blank=True)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['source_sales_order'], name='uniq_invoice_source_sales_order'),
+            models.UniqueConstraint(
+                fields=['source_quote'],
+                condition=models.Q(source_quote__isnull=False, source_sales_order__isnull=True),
+                name='uniq_invoice_direct_source_quote',
+            ),
+        ]
+
     def __str__(self):
         return self.number
 
@@ -1088,10 +1098,16 @@ class SalesOrder(Document):
     source_quote = models.ForeignKey('Quote', null=True, blank=True, on_delete=models.SET_NULL, related_name='derived_sales_orders')
     converted_to_invoice = models.ForeignKey('Invoice', null=True, blank=True, on_delete=models.SET_NULL, related_name='originating_sales_orders')
     converted_at = models.DateTimeField(null=True, blank=True)
+    status_before_conversion = models.CharField(max_length=20, blank=True, default='')
     expected_shipment_date = models.DateField(null=True, blank=True)
     custom_fields_data = models.JSONField(default=dict, blank=True)
     billing_address_data = models.JSONField(default=dict, blank=True)
     shipping_address_data = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['source_quote'], name='uniq_sales_order_source_quote'),
+        ]
 
 class SalesOrderLine(DocumentItemLine):
     order = models.ForeignKey(SalesOrder, on_delete=models.CASCADE, related_name='lines')
@@ -1111,6 +1127,7 @@ class Quote(Document):
     converted_to_invoice = models.ForeignKey('Invoice', null=True, blank=True, on_delete=models.SET_NULL, related_name='source_quotes')
     converted_to_sales_order = models.ForeignKey('SalesOrder', null=True, blank=True, on_delete=models.SET_NULL, related_name='source_quotes')
     converted_at = models.DateTimeField(null=True, blank=True)
+    status_before_conversion = models.CharField(max_length=20, blank=True, default='')
 
     def __str__(self):
         return self.number

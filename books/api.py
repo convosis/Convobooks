@@ -2923,6 +2923,61 @@ def _custom_fields_metadata(organization, module_name):
     return labels, pdf_labels
 
 
+def _restore_quote_conversion_after_delete(quote_id, organization_id):
+    quote = Quote.objects.select_for_update().filter(
+        pk=quote_id, organization_id=organization_id
+    ).first()
+    if not quote:
+        return
+    has_sales_order = SalesOrder.objects.filter(
+        organization_id=organization_id, source_quote_id=quote.pk
+    ).exists()
+    has_direct_invoice = Invoice.objects.filter(
+        organization_id=organization_id,
+        source_quote_id=quote.pk,
+        source_sales_order__isnull=True,
+    ).exists()
+    if has_sales_order or has_direct_invoice or quote.converted_to_sales_order_id or quote.converted_to_invoice_id:
+        return
+
+    restored_status = quote.status_before_conversion
+    if restored_status not in {'draft', 'sent', 'viewed', 'accepted'}:
+        restored_status = 'accepted'
+    quote.status = restored_status
+    quote.status_before_conversion = ''
+    quote.converted_to_sales_order = None
+    quote.converted_to_invoice = None
+    quote.converted_at = None
+    quote.save(update_fields=[
+        'status', 'status_before_conversion', 'converted_to_sales_order',
+        'converted_to_invoice', 'converted_at',
+    ])
+
+
+def _restore_sales_order_conversion_after_delete(sales_order_id, organization_id):
+    sales_order = SalesOrder.objects.select_for_update().filter(
+        pk=sales_order_id, organization_id=organization_id
+    ).first()
+    if not sales_order:
+        return
+    has_invoice = Invoice.objects.filter(
+        organization_id=organization_id, source_sales_order_id=sales_order.pk
+    ).exists()
+    if has_invoice or sales_order.converted_to_invoice_id:
+        return
+
+    restored_status = sales_order.status_before_conversion
+    if restored_status not in {'draft', 'open', 'confirmed'}:
+        restored_status = 'confirmed'
+    sales_order.status = restored_status
+    sales_order.status_before_conversion = ''
+    sales_order.converted_to_invoice = None
+    sales_order.converted_at = None
+    sales_order.save(update_fields=[
+        'status', 'status_before_conversion', 'converted_to_invoice', 'converted_at',
+    ])
+
+
 class DocResource(Resource):
     Model = Line = Party = None
     party_attr = line_fk = prefix = posted = ''
@@ -3048,7 +3103,9 @@ class DocResource(Resource):
         if self.Model is RetainerInvoice:
             return retainer_qs()
         if self.Model is Quote:
-            return Quote.objects.select_related('customer')
+            return Quote.objects.select_related(
+                'customer', 'converted_to_invoice', 'converted_to_sales_order'
+            )
         return bill_qs()
 
     def filter_qs(self, qs, request):
@@ -3185,15 +3242,69 @@ class DocResource(Resource):
             r['tax_type'] = o.tax_type
             r['tds_tcs_tax'] = o.tds_tcs_tax
             r['converted_to_invoice_id'] = o.converted_to_invoice_id
-            r['converted_to_invoice_number'] = o.converted_to_invoice.number if o.converted_to_invoice else ''
+            direct_invoice = o.converted_to_invoice
+            if not direct_invoice:
+                direct_invoice = Invoice.objects.filter(
+                    organization_id=o.organization_id,
+                    source_quote_id=o.pk,
+                    source_sales_order__isnull=True,
+                ).order_by('pk').first()
+            linked_sales_order = o.converted_to_sales_order
+            if not linked_sales_order:
+                linked_sales_order = SalesOrder.objects.filter(
+                    organization_id=o.organization_id, source_quote_id=o.pk
+                ).order_by('pk').first()
+            r['converted_to_invoice_number'] = direct_invoice.number if direct_invoice else ''
             r['converted_to_sales_order_id'] = o.converted_to_sales_order_id
-            r['converted_to_sales_order_number'] = o.converted_to_sales_order.number if o.converted_to_sales_order else ''
+            r['converted_to_sales_order_number'] = linked_sales_order.number if linked_sales_order else ''
+            r['has_active_sales_order'] = linked_sales_order is not None
+            r['has_active_direct_invoice'] = direct_invoice is not None
+            r['conversion_unavailable_reason'] = (
+                f'Already converted to Sales Order {linked_sales_order.number}.'
+                if linked_sales_order else (
+                    f'Already converted to Invoice {direct_invoice.number}.'
+                    if direct_invoice else ''
+                )
+            )
             r['converted_at'] = o.converted_at
         return r
 
     def detail(self, o):
         r = self.row(o)
         r['draft_data'] = getattr(o, 'draft_data', {}) or {}
+        if isinstance(o, Quote):
+            related_documents = []
+            linked_sales_order = o.converted_to_sales_order or SalesOrder.objects.filter(
+                organization_id=o.organization_id, source_quote_id=o.pk
+            ).order_by('pk').first()
+            linked_invoice = o.converted_to_invoice or Invoice.objects.filter(
+                organization_id=o.organization_id,
+                source_quote_id=o.pk,
+                source_sales_order__isnull=True,
+            ).order_by('pk').first()
+            if linked_sales_order:
+                related_documents.append({
+                    'kind': 'sales-orders',
+                    'type': 'Sales Order',
+                    'id': linked_sales_order.pk,
+                    'number': linked_sales_order.number,
+                    'date': linked_sales_order.date.isoformat(),
+                    'total': linked_sales_order.total,
+                    'status': linked_sales_order.status,
+                    'relation': 'Converted to',
+                })
+            if linked_invoice:
+                related_documents.append({
+                    'kind': 'invoices',
+                    'type': 'Invoice',
+                    'id': linked_invoice.pk,
+                    'number': linked_invoice.number,
+                    'date': linked_invoice.date.isoformat(),
+                    'total': linked_invoice.total,
+                    'status': linked_invoice.status,
+                    'relation': 'Converted to',
+                })
+            r['related_documents'] = related_documents
         etype = 'invoice' if isinstance(o, Invoice) else ('retainer_invoice' if isinstance(o, RetainerInvoice) else ('quote' if isinstance(o, Quote) else 'bill'))
         party = self.party(o)
         attachments = [
@@ -3732,6 +3843,17 @@ class DocResource(Resource):
     def destroy(self, obj):
         services.check_transaction_lock(obj.date)
         if isinstance(obj, Quote):
+            obj = Quote.objects.select_for_update().get(
+                pk=obj.pk, organization_id=obj.organization_id
+            )
+            has_sales_order = SalesOrder.objects.filter(
+                organization_id=obj.organization_id, source_quote_id=obj.pk
+            ).exists()
+            has_invoice = Invoice.objects.filter(
+                organization_id=obj.organization_id, source_quote_id=obj.pk
+            ).exists()
+            if has_sales_order or has_invoice:
+                raise ApiError(409, f'Cannot delete Quote {obj.number} while linked transactions exist. Delete the linked Sales Order or Invoice first.')
             Attachment.objects.filter(entity_type='quote', entity_id=obj.pk).delete()
             obj.delete()
             return
@@ -3745,6 +3867,20 @@ class DocResource(Resource):
             Attachment.objects.filter(entity_type='retainer_invoice', entity_id=obj.pk).delete()
             obj.delete()
             return
+        source_sales_order_id = obj.source_sales_order_id if is_inv else None
+        source_quote_id = obj.source_quote_id if is_inv else None
+        if source_quote_id:
+            Quote.objects.select_for_update().filter(
+                pk=source_quote_id, organization_id=obj.organization_id
+            ).first()
+        if source_sales_order_id:
+            SalesOrder.objects.select_for_update().filter(
+                pk=source_sales_order_id, organization_id=obj.organization_id
+            ).first()
+        if is_inv:
+            obj = Invoice.objects.select_for_update().get(
+                pk=obj.pk, organization_id=obj.organization_id
+            )
         source_delivery_challan = obj.source_delivery_challan if is_inv else None
         if obj.status != 'draft':
             if is_inv and obj.status == 'sent':
@@ -3756,6 +3892,14 @@ class DocResource(Resource):
         obj.delete()
         if source_delivery_challan:
             services.sync_delivery_challan_invoice_status(source_delivery_challan)
+        if source_sales_order_id:
+            _restore_sales_order_conversion_after_delete(
+                source_sales_order_id, obj.organization_id
+            )
+        if source_quote_id:
+            _restore_quote_conversion_after_delete(
+                source_quote_id, obj.organization_id
+            )
 
     def action(self, request, obj, name):
         if name == 'sign':
@@ -4488,12 +4632,20 @@ class QuoteResource(DocResource):
             ).first()
             if not obj:
                 raise ApiError(404, 'Quote not found in your organization.')
-            if obj.status == 'invoiced' or obj.converted_to_invoice_id:
-                target = obj.converted_to_invoice.number if obj.converted_to_invoice else ''
-                raise ApiError(400, f'Quote {obj.number} has already been converted to Invoice {target}. A quote cannot be converted multiple times.')
-            if obj.status == 'ordered' or obj.converted_to_sales_order_id:
-                target = obj.converted_to_sales_order.number if obj.converted_to_sales_order else ''
-                raise ApiError(400, f'Quote {obj.number} has already been converted to Sales Order {target}. A quote cannot be converted multiple times.')
+            linked_sales_order = SalesOrder.objects.filter(
+                organization=obj.organization, source_quote=obj
+            ).order_by('pk').first()
+            if obj.converted_to_sales_order_id or linked_sales_order:
+                target = obj.converted_to_sales_order or linked_sales_order
+                raise ApiError(409, f'Quote {obj.number} has already been converted to Sales Order {target.number if target else ""}. A quote cannot be converted multiple times.')
+            linked_invoice = Invoice.objects.filter(
+                organization=obj.organization,
+                source_quote=obj,
+                source_sales_order__isnull=True,
+            ).order_by('pk').first()
+            if obj.converted_to_invoice_id or linked_invoice:
+                target = obj.converted_to_invoice or linked_invoice
+                raise ApiError(409, f'Quote {obj.number} has already been converted to Invoice {target.number if target else ""}. A quote cannot be converted multiple times.')
             if obj.status == 'declined':
                 raise ApiError(400, f'Cannot convert declined quote {obj.number}.')
             numbering_context = _conversion_number_series_context(
@@ -4580,10 +4732,16 @@ class QuoteResource(DocResource):
                     line_total=l.line_total,
                     position=l.position
                 )
+            previous_status = obj.status
+            if previous_status not in {'draft', 'sent', 'viewed', 'accepted'}:
+                previous_status = 'accepted'
+            obj.status_before_conversion = previous_status
             obj.status = 'invoiced'
             obj.converted_to_invoice = inv
             obj.converted_at = timezone.now()
-            obj.save(update_fields=['status', 'converted_to_invoice', 'converted_at'])
+            obj.save(update_fields=[
+                'status', 'status_before_conversion', 'converted_to_invoice', 'converted_at',
+            ])
             services.log_audit(request.user, 'create', 'invoice', inv.pk, f'Converted Quote {obj.number} to Invoice {inv.number}')
             return j({'invoice_id': inv.pk, 'id': inv.pk, 'number': inv.number})
         elif name == 'convert-to-sales-order':
@@ -4592,12 +4750,20 @@ class QuoteResource(DocResource):
             ).first()
             if not obj:
                 raise ApiError(404, 'Quote not found in your organization.')
-            if obj.status == 'ordered' or obj.converted_to_sales_order_id:
-                target = obj.converted_to_sales_order.number if obj.converted_to_sales_order else ''
-                raise ApiError(400, f'Quote {obj.number} has already been converted to Sales Order {target}. A quote cannot be converted multiple times.')
-            if obj.status == 'invoiced' or obj.converted_to_invoice_id:
-                target = obj.converted_to_invoice.number if obj.converted_to_invoice else ''
-                raise ApiError(400, f'Quote {obj.number} has already been converted to Invoice {target}. A quote cannot be converted multiple times.')
+            linked_sales_order = SalesOrder.objects.filter(
+                organization=obj.organization, source_quote=obj
+            ).order_by('pk').first()
+            if obj.converted_to_sales_order_id or linked_sales_order:
+                target = obj.converted_to_sales_order or linked_sales_order
+                raise ApiError(409, f'Quote {obj.number} has already been converted to Sales Order {target.number if target else ""}. A quote cannot be converted multiple times.')
+            linked_invoice = Invoice.objects.filter(
+                organization=obj.organization,
+                source_quote=obj,
+                source_sales_order__isnull=True,
+            ).order_by('pk').first()
+            if obj.converted_to_invoice_id or linked_invoice:
+                target = obj.converted_to_invoice or linked_invoice
+                raise ApiError(409, f'Quote {obj.number} has already been converted to Invoice {target.number if target else ""}. A quote cannot be converted multiple times.')
             if obj.status == 'declined':
                 raise ApiError(400, f'Cannot convert declined quote {obj.number}.')
             numbering_context = _conversion_number_series_context(
@@ -4685,10 +4851,16 @@ class QuoteResource(DocResource):
                     line_total=l.line_total,
                     position=l.position
                 )
+            previous_status = obj.status
+            if previous_status not in {'draft', 'sent', 'viewed', 'accepted'}:
+                previous_status = 'accepted'
+            obj.status_before_conversion = previous_status
             obj.status = 'ordered'
             obj.converted_to_sales_order = so
             obj.converted_at = timezone.now()
-            obj.save(update_fields=['status', 'converted_to_sales_order', 'converted_at'])
+            obj.save(update_fields=[
+                'status', 'status_before_conversion', 'converted_to_sales_order', 'converted_at',
+            ])
             services.log_audit(request.user, 'create', 'sales_order', so.pk, f'Converted Quote {obj.number} to Sales Order {so.number}')
             return j({'id': so.pk, 'order_id': so.pk, 'sales_order_id': so.pk, 'number': so.number})
         else:
@@ -8468,6 +8640,11 @@ class SalesOrderResource(Resource):
                     doc_map[num] = doc_copy
         return grouped
 
+    def base_qs(self):
+        return SalesOrder.objects.select_related(
+            'customer', 'source_quote', 'converted_to_invoice'
+        )
+
     def extract_line_from_record(self, r):
         item_val = r.get('item') or r.get('item_name') or r.get('product') or r.get('sku') or ''
         desc = r.get('description') or r.get('line_description') or r.get('desc') or ''
@@ -8523,6 +8700,9 @@ class SalesOrderResource(Resource):
                 rec['lines'] = [line]
 
     def row(self, o):
+        linked_invoice = o.converted_to_invoice or Invoice.objects.filter(
+            organization_id=o.organization_id, source_sales_order_id=o.pk
+        ).order_by('pk').first()
         return {
             'id': o.pk, 'number': o.number, 'customer_id': o.customer_id,
             'customer_name': o.customer.name, 'party': o.customer.name,
@@ -8559,8 +8739,9 @@ class SalesOrderResource(Resource):
             'signed_by': getattr(o, 'signed_by', '') or '',
             'signed_at': o.signed_at.isoformat() if getattr(o, 'signed_at', None) else None,
             'signature_title': getattr(o, 'signature_title', '') or '',
-            'converted_to_invoice_id': o.converted_to_invoice_id,
-            'converted_to_invoice_number': o.converted_to_invoice.number if o.converted_to_invoice else '',
+            'converted_to_invoice_id': linked_invoice.pk if linked_invoice else None,
+            'converted_to_invoice_number': linked_invoice.number if linked_invoice else '',
+            'has_linked_invoice': linked_invoice is not None,
             'source_quote_id': o.source_quote_id,
             'source_quote_number': o.source_quote.number if o.source_quote else '',
             'converted_at': o.converted_at,
@@ -8573,9 +8754,12 @@ class SalesOrderResource(Resource):
             related_documents.append({
                 'kind': 'quotes', 'type': 'Quote', 'id': o.source_quote.pk, 'number': o.source_quote.number, 'date': o.source_quote.date.isoformat() if hasattr(o.source_quote.date, 'isoformat') else str(o.source_quote.date), 'total': o.source_quote.total, 'status': o.source_quote.status, 'relation': 'Source Quote'
             })
-        if o.converted_to_invoice:
+        linked_invoice = o.converted_to_invoice or Invoice.objects.filter(
+            organization_id=o.organization_id, source_sales_order_id=o.pk
+        ).order_by('pk').first()
+        if linked_invoice:
             related_documents.append({
-                'kind': 'invoices', 'type': 'Invoice', 'id': o.converted_to_invoice.pk, 'number': o.converted_to_invoice.number, 'date': o.converted_to_invoice.date.isoformat() if hasattr(o.converted_to_invoice.date, 'isoformat') else str(o.converted_to_invoice.date), 'total': o.converted_to_invoice.total, 'status': o.converted_to_invoice.status, 'relation': 'Converted to Invoice'
+                'kind': 'invoices', 'type': 'Invoice', 'id': linked_invoice.pk, 'number': linked_invoice.number, 'date': linked_invoice.date.isoformat() if hasattr(linked_invoice.date, 'isoformat') else str(linked_invoice.date), 'total': linked_invoice.total, 'status': linked_invoice.status, 'relation': 'Converted to Invoice'
             })
         cf_labels, cf_pdf = _custom_fields_metadata(o.organization, 'sales_orders')
         r.update({
@@ -8928,6 +9112,35 @@ class SalesOrderResource(Resource):
         services.log_audit(user, 'update', 'SalesOrder', obj.number, f"Updated sales order {obj.number} (₹{obj.total})")
         return obj
 
+    def destroy(self, obj):
+        sales_order = SalesOrder.objects.select_for_update().get(
+            pk=obj.pk, organization_id=obj.organization_id
+        )
+        linked_invoice = sales_order.converted_to_invoice_id or Invoice.objects.filter(
+            organization_id=sales_order.organization_id,
+            source_sales_order_id=sales_order.pk,
+        ).values_list('pk', flat=True).first()
+        if linked_invoice:
+            invoice = Invoice.objects.filter(
+                pk=linked_invoice, organization_id=sales_order.organization_id
+            ).only('number').first()
+            invoice_number = invoice.number if invoice else ''
+            raise ApiError(
+                409,
+                f'Cannot delete Sales Order {sales_order.number} while linked Invoice {invoice_number} exists. Delete or reverse the Invoice first.',
+            )
+
+        quote_id = sales_order.source_quote_id
+        if quote_id:
+            Quote.objects.select_for_update().filter(
+                pk=quote_id, organization_id=sales_order.organization_id
+            ).first()
+        sales_order.delete()
+        if quote_id:
+            _restore_quote_conversion_after_delete(
+                quote_id, sales_order.organization_id
+            )
+
     @transaction.atomic
     def action(self, request, obj, name):
         if name == 'sign':
@@ -8953,9 +9166,14 @@ class SalesOrderResource(Resource):
                 raise ApiError(404, 'Sales order not found in your organization.')
             if obj.status == 'void':
                 raise ApiError(400, f'Cannot convert void sales order {obj.number}.')
-            if obj.status == 'closed' or obj.converted_to_invoice_id:
-                target = obj.converted_to_invoice.number if obj.converted_to_invoice else ''
-                raise ApiError(400, f'Sales order {obj.number} has already been converted to an invoice {target}.')
+            linked_invoice = obj.converted_to_invoice or Invoice.objects.filter(
+                organization=obj.organization, source_sales_order=obj
+            ).order_by('pk').first()
+            if obj.converted_to_invoice_id or linked_invoice:
+                raise ApiError(
+                    409,
+                    f'Sales order {obj.number} has already been converted to Invoice {linked_invoice.number if linked_invoice else ""}.',
+                )
             numbering_context = _conversion_number_series_context(
                 obj.organization, 'sales_orders', obj.number, 'invoices',
                 getattr(obj, 'transaction_series', ''),
@@ -9038,10 +9256,16 @@ class SalesOrderResource(Resource):
                     line_total=l.line_total,
                     position=l.position
                 )
+            previous_status = obj.status
+            if previous_status not in {'draft', 'open', 'confirmed'}:
+                previous_status = 'confirmed'
+            obj.status_before_conversion = previous_status
             obj.status = 'closed'
             obj.converted_to_invoice = inv
             obj.converted_at = timezone.now()
-            obj.save(update_fields=['status', 'converted_to_invoice', 'converted_at'])
+            obj.save(update_fields=[
+                'status', 'status_before_conversion', 'converted_to_invoice', 'converted_at',
+            ])
             services.log_audit(request.user, 'convert', 'SalesOrder', obj.number, f"Converted sales order {obj.number} to Invoice {inv.number}")
             return j({'invoice_id': inv.pk, 'id': inv.pk, 'number': inv.number})
         elif name in ('convert-to-open', 'open'):

@@ -28,7 +28,7 @@ from books.models import (
     Account, Attachment, AuditLog, BankAccount, BankReconciliation, BankRule, BankStatementBatch, BankTransaction, BankTransfer,
     Bill, BusinessLocation, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
     LockDate, Organization, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
-    UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone,
+    UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone, SalesOrder,
     ProjectTask, TimeLog, CustomField
 )
 
@@ -2668,12 +2668,12 @@ class TestQuoteModule(BaseAccountingTestCase):
         # Test duplicate conversion prevention (Issue 4)
         # Cannot convert already converted quote to sales order again
         dup_so = self.client.post(f'/api/quotes/{quote_id}/convert-to-sales-order/')
-        self.assertEqual(dup_so.status_code, 400)
+        self.assertEqual(dup_so.status_code, 409)
         self.assertIn('already been converted', dup_so.json().get('error', ''))
 
         # Cannot convert quote already converted to SO into an invoice
         dup_inv = self.client.post(f'/api/quotes/{quote_id}/convert-to-invoice/')
-        self.assertEqual(dup_inv.status_code, 400)
+        self.assertEqual(dup_inv.status_code, 409)
         self.assertIn('already been converted', dup_inv.json().get('error', ''))
 
     def test_quote_sequence_configuration(self):
@@ -2734,8 +2734,93 @@ class TestQuoteModule(BaseAccountingTestCase):
 
         # Second conversion fails
         c2 = self.client.post(f'/api/quotes/{qid}/convert-to-invoice/')
-        self.assertEqual(c2.status_code, 400)
+        self.assertEqual(c2.status_code, 409)
         self.assertIn('already been converted', c2.json().get('error', ''))
+
+    def test_conversion_links_restore_only_after_successful_target_deletion(self):
+        payload = {
+            'customer_id': self.customer.id,
+            'date': timezone.localdate().isoformat(),
+            'lines': [{'item_id': self.item.id, 'quantity': '1', 'rate': '100.00'}],
+        }
+        created = self.client.post(
+            '/api/quotes/', data=json.dumps(payload), content_type='application/json'
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        quote_id = created.json()['id']
+
+        converted_order = self.client.post(
+            f'/api/quotes/{quote_id}/convert-to-sales-order/'
+        )
+        self.assertEqual(converted_order.status_code, 200, converted_order.content)
+        sales_order_id = converted_order.json()['sales_order_id']
+        sales_order = SalesOrder.objects.get(pk=sales_order_id)
+        self.assertEqual(sales_order.source_quote_id, quote_id)
+
+        duplicate_order_invoice = self.client.post(
+            f'/api/quotes/{quote_id}/convert-to-invoice/'
+        )
+        self.assertEqual(duplicate_order_invoice.status_code, 409)
+        self.assertIn('Sales Order', duplicate_order_invoice.json()['error'])
+
+        converted_invoice = self.client.post(
+            f'/api/sales-orders/{sales_order_id}/convert-to-invoice/'
+        )
+        self.assertEqual(converted_invoice.status_code, 200, converted_invoice.content)
+        invoice_id = converted_invoice.json()['invoice_id']
+        duplicate_invoice = self.client.post(
+            f'/api/sales-orders/{sales_order_id}/convert-to-invoice/'
+        )
+        self.assertEqual(duplicate_invoice.status_code, 409)
+
+        blocked_delete = self.client.delete(f'/api/sales-orders/{sales_order_id}/')
+        self.assertEqual(blocked_delete.status_code, 409)
+        self.assertTrue(SalesOrder.objects.filter(pk=sales_order_id).exists())
+        self.assertTrue(Invoice.objects.filter(pk=invoice_id).exists())
+        self.assertEqual(Quote.objects.get(pk=quote_id).status, 'ordered')
+
+        deleted_invoice = self.client.delete(f'/api/invoices/{invoice_id}/')
+        self.assertEqual(deleted_invoice.status_code, 204, deleted_invoice.content)
+        sales_order.refresh_from_db()
+        self.assertEqual(sales_order.status, 'draft')
+        self.assertIsNone(sales_order.converted_to_invoice_id)
+
+        reconverted_invoice = self.client.post(
+            f'/api/sales-orders/{sales_order_id}/convert-to-invoice/'
+        )
+        self.assertEqual(reconverted_invoice.status_code, 200, reconverted_invoice.content)
+        deleted_again = self.client.delete(
+            f"/api/invoices/{reconverted_invoice.json()['invoice_id']}/"
+        )
+        self.assertEqual(deleted_again.status_code, 204, deleted_again.content)
+
+        deleted_order = self.client.delete(f'/api/sales-orders/{sales_order_id}/')
+        self.assertEqual(deleted_order.status_code, 204, deleted_order.content)
+        quote = Quote.objects.get(pk=quote_id)
+        self.assertEqual(quote.status, 'draft')
+        self.assertEqual(quote.status_before_conversion, '')
+
+        direct_invoice = self.client.post(
+            f'/api/quotes/{quote_id}/convert-to-invoice/'
+        )
+        self.assertEqual(direct_invoice.status_code, 200, direct_invoice.content)
+        direct_invoice_id = direct_invoice.json()['invoice_id']
+        duplicate_direct_invoice = self.client.post(
+            f'/api/quotes/{quote_id}/convert-to-sales-order/'
+        )
+        self.assertEqual(duplicate_direct_invoice.status_code, 409)
+
+        deleted_direct_invoice = self.client.delete(
+            f'/api/invoices/{direct_invoice_id}/'
+        )
+        self.assertEqual(deleted_direct_invoice.status_code, 204, deleted_direct_invoice.content)
+        quote.refresh_from_db()
+        self.assertEqual(quote.status, 'draft')
+        self.assertEqual(quote.status_before_conversion, '')
+        retry_order = self.client.post(
+            f'/api/quotes/{quote_id}/convert-to-sales-order/'
+        )
+        self.assertEqual(retry_order.status_code, 200, retry_order.content)
 
     def test_sales_order_view_and_edit(self):
         # 1. Create Sales Order

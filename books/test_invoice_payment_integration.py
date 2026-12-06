@@ -296,7 +296,7 @@ class InvoicePaymentIntegrationTests(TestCase):
 
         # Attempt duplicate conversion should fail
         dup_resp = self.client.post(f'/api/sales-orders/{so.id}/convert-to-invoice/', data=json.dumps({}), content_type='application/json')
-        self.assertEqual(dup_resp.status_code, 400)
+        self.assertEqual(dup_resp.status_code, 409)
 
     def test_payment_requires_explicit_active_deposit_account(self):
         payload = {

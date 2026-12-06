@@ -276,7 +276,7 @@ class DocumentWorkflowIntegrationTests(TestCase):
             data=json.dumps({}),
             content_type='application/json',
         )
-        self.assertEqual(duplicate.status_code, 400, duplicate.content)
+        self.assertEqual(duplicate.status_code, 409, duplicate.content)
         self.assertEqual(Invoice.objects.filter(source_sales_order=so).count(), 1)
 
     def test_purchase_order_to_bill_conversion(self):

@@ -2635,17 +2635,21 @@ function listPage(root, cfg) {
       }
       const renderRowActions = (acts, rowId) => {
         if (!acts || !acts.length) return '';
+        const renderAction = ([a, l, k, disabledReason]) => {
+          const disabled = Boolean(disabledReason);
+          return `<button type="button" class="${k || ''}" data-act="${a}" data-id="${rowId}" ${disabled ? `disabled aria-disabled="true" title="${esc(disabledReason)}" style="opacity:.55;cursor:not-allowed;"` : ''}>${esc(l)}</button>`;
+        };
         if (acts.length <= 3) {
-          return acts.map(([a, l, k]) => `<button type="button" class="${k || ''}" data-act="${a}" data-id="${rowId}">${esc(l)}</button>`).join('');
+          return acts.map(renderAction).join('');
         }
         const pri = acts.slice(0, 2);
         const sec = acts.slice(2);
         return `<div class="rowa-wrap" style="display:inline-flex;align-items:center;gap:4px;">` +
-          pri.map(([a, l, k]) => `<button type="button" class="${k || ''}" data-act="${a}" data-id="${rowId}">${esc(l)}</button>`).join('') +
+          pri.map(renderAction).join('') +
           `<div class="rowa-more-wrap" style="position:relative;display:inline-block;">` +
             `<button type="button" class="btn-rowa-more" data-rowa-more style="padding:2px 8px;font-size:12px;border-radius:4px;border:1px solid var(--bd-glass,#cbd5e1);background:var(--bg-card,#fff);cursor:pointer;white-space:nowrap;">More ▾</button>` +
             `<div class="rowa-menu-pop" style="display:none;position:absolute;right:0;top:100%;margin-top:4px;min-width:145px;background:var(--bg-card,#ffffff);border:1px solid var(--bd-glass,#cbd5e1);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.14);z-index:100;padding:4px 0;text-align:left;">` +
-              sec.map(([a, l, k]) => `<button type="button" class="rowa-menu-item ${k || ''}" data-act="${a}" data-id="${rowId}" style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:pointer;color:var(--tx,#1e293b);">${esc(l)}</button>`).join('') +
+              sec.map(([a, l, k, disabledReason]) => `<button type="button" class="rowa-menu-item ${k || ''}" data-act="${a}" data-id="${rowId}" ${disabledReason ? `disabled aria-disabled="true" title="${esc(disabledReason)}" style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:not-allowed;opacity:.55;color:var(--tx,#1e293b);"` : 'style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:pointer;color:var(--tx,#1e293b);"'}>${esc(l)}</button>`).join('') +
             `</div>` +
           `</div>` +
         `</div>`;
@@ -3282,7 +3286,10 @@ const LISTS = {
           reversed: ['chip-rose', 'REVERSED']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        return `<span class="pastel-chip ${cls}">${label}</span>`;
+        const linkedNumber = r.has_active_sales_order
+          ? r.converted_to_sales_order_number
+          : (r.has_active_direct_invoice ? r.converted_to_invoice_number : '');
+        return `<span class="pastel-chip ${cls}">${label}</span>${linkedNumber ? `<div class="sub" style="margin-top:3px;">Linked: ${esc(linkedNumber)}</div>` : ''}`;
       }},
       { h: 'Created By', f: r => esc(r.created_by_name || '—') }
     ],
@@ -3333,13 +3340,21 @@ const LISTS = {
           invoiced: ['chip-indigo', 'INVOICED']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        return `<span class="pastel-chip ${cls}">${label}</span>`;
+        const linkedNumber = r.has_active_sales_order
+          ? r.converted_to_sales_order_number
+          : (r.has_active_direct_invoice ? r.converted_to_invoice_number : '');
+        return `<span class="pastel-chip ${cls}">${label}</span>${linkedNumber ? `<div class="sub" style="margin-top:3px;">Linked: ${esc(linkedNumber)}</div>` : ''}`;
       }},
       { h: 'Expiry Date', s: 'expiry_date', f: r => r.expiry_date ? fd(r.expiry_date) : '—' },
       { h: 'Amount', s: 'total', ...money(r => inr(r.total)) }
     ],
     actions: r => {
-      const isConverted = r.status === 'invoiced' || r.status === 'ordered' || !!r.converted_to_invoice_id || !!r.converted_to_sales_order_id;
+      const isConverted = Boolean(
+        r.has_active_sales_order || r.has_active_direct_invoice ||
+        r.converted_to_invoice_id || r.converted_to_sales_order_id
+      );
+      const conversionReason = r.conversion_unavailable_reason ||
+        (r.status === 'declined' ? 'Declined quotes cannot be converted.' : '');
       const acts = [
         ['view', 'View'],
         ['edit', 'Edit'],
@@ -3351,9 +3366,9 @@ const LISTS = {
       if (!isConverted && r.status !== 'declined') {
         if (r.status !== 'accepted') acts.push(['accept', 'Mark as Accepted']);
         acts.push(['decline', 'Mark as Declined']);
-        acts.push(['convert-inv', 'Convert to Invoice']);
-        acts.push(['convert-so', 'Convert to Sales Order']);
       }
+      acts.push(['convert-inv', 'Convert to Invoice', '', conversionReason]);
+      acts.push(['convert-so', 'Convert to Sales Order', '', conversionReason]);
       return acts;
     },
     onAction: async (a, r) => {
@@ -3405,19 +3420,22 @@ const LISTS = {
           void: ['chip-rose', 'VOID']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        return `<span class="pastel-chip ${cls}">${label}</span>`;
+        return `<span class="pastel-chip ${cls}">${label}</span>${r.has_linked_invoice ? `<div class="sub" style="margin-top:3px;">Invoice: ${esc(r.converted_to_invoice_number || '')}</div>` : ''}`;
       }},
       { h: 'Expected Ship', s: 'expected_shipment_date', f: r => r.expected_shipment_date ? fd(r.expected_shipment_date) : (r.due_date ? fd(r.due_date) : '—') },
       { h: 'Total', s: 'total', ...money(r => inr(r.total)) }
     ],
     actions: r => {
+      const conversionReason = r.has_linked_invoice
+        ? `Already converted to Invoice ${r.converted_to_invoice_number || ''}.`
+        : (r.status === 'void' ? 'Void sales orders cannot be converted.' : '');
       const acts = [
         ['view', 'View'],
         ['edit', 'Edit'],
         ['sign', r.signature_data ? 'Signed ✓' : 'Sign']
       ];
-      if (r.status !== 'void' && r.status !== 'closed') {
-        acts.push(['convert-inv', 'Convert to Invoice']);
+      acts.push(['convert-inv', 'Convert to Invoice', '', conversionReason]);
+      if (r.status !== 'void' && !r.has_linked_invoice) {
         acts.push(['convert-challan', 'Create Delivery Challan']);
         acts.push(['check-stock', 'Check Stock']);
         acts.push(['convert-po', 'Convert to Purchase Order']);
@@ -5612,11 +5630,19 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const d = curDoc;
     const posted = isRetainer ? (d.raw_status === 'sent' || d.raw_status === 'partial') : (d.raw_status === (inv ? 'sent' : 'open') || d.raw_status === 'partial');
     const attCount = (d.attachments ? d.attachments.length : (d.attachment_count || 0));
+    const quoteConversionReason = d.conversion_unavailable_reason ||
+      (d.status === 'declined' ? 'Declined quotes cannot be converted.' : '');
+    const salesOrderConversionReason = d.has_linked_invoice
+      ? `Already converted to Invoice ${d.converted_to_invoice_number || ''}.`
+      : (d.status === 'void' ? 'Void sales orders cannot be converted.' : '');
 
     detailBox.innerHTML = `
       <div class="doc-detail-bar doc-preview-toolbar${inv ? ' invoice-preview-toolbar' : ''}">
         <div class="doc-detail-title-grp">
           ${inv ? '' : `<h1 class="doc-detail-title">${esc(d.number || d.profile_name || 'Document')}</h1>`}
+          ${isQuote && d.has_active_sales_order ? `<span class="pastel-chip chip-indigo" title="Linked Sales Order">Sales Order ${esc(d.converted_to_sales_order_number || '')}</span>` : ''}
+          ${isQuote && d.has_active_direct_invoice ? `<span class="pastel-chip chip-indigo" title="Linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</span>` : ''}
+          ${isSO && d.has_linked_invoice ? `<span class="pastel-chip chip-indigo" title="Linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</span>` : ''}
           <div class="doc-detail-actions">
             ${inv ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
@@ -5681,8 +5707,8 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
                 <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;" type="button" data-pop-toggle="convert-pop"><i class="fa-solid fa-arrow-right-arrow-left" style="font-size:11px;margin-right:4px;"></i> Convert ▾</button>
                 <div class="pop right tb-pop-menu" id="convert-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:200px;z-index:120;padding:6px;background:var(--surface-glass-solid,#fff);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd-glass,#cbd5e1);">
-                  <button type="button" class="btn" data-act="convert-so" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-file-invoice" style="color:#2563eb;"></i> Convert to Sales Order</button>
-                  <button type="button" class="btn" data-act="convert-inv" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-file-invoice-dollar" style="color:#10b981;"></i> Convert to Invoice</button>
+                  <button type="button" class="btn" data-act="convert-so" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}"><i class="fa-solid fa-file-invoice" style="color:#2563eb;"></i> Convert to Sales Order</button>
+                  <button type="button" class="btn" data-act="convert-inv" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}"><i class="fa-solid fa-file-invoice-dollar" style="color:#10b981;"></i> Convert to Invoice</button>
                 </div>
               </div>
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
@@ -5713,7 +5739,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
               </div>
             ` : isSO ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
-              <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;" type="button" data-act="convert-so-inv"><i class="fa-solid fa-file-invoice-dollar" style="font-size:11px;margin-right:4px;"></i> Convert to Invoice</button>
+              <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;${salesOrderConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}" type="button" data-act="convert-so-inv" ${salesOrderConversionReason ? `disabled aria-disabled="true" title="${esc(salesOrderConversionReason)}"` : ''}><i class="fa-solid fa-file-invoice-dollar" style="font-size:11px;margin-right:4px;"></i> Convert to Invoice</button>
               ${d.status === 'draft' ? `<button class="btn" type="button" data-act="confirm-so" style="background:#2563eb;color:#fff;border-color:#2563eb;"><i class="fa-solid fa-check" style="font-size:11px;margin-right:4px;"></i> Confirm</button>` : ''}
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
                 <button class="btn" type="button" data-pop-toggle="send-pop"><i class="fa-regular fa-envelope" style="font-size:11px;margin-right:4px;"></i> Send ▾</button>
@@ -5855,17 +5881,17 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
             <span><b>WHAT'S NEXT?</b> Send this quote to your client, or convert directly to a Sales Order / Invoice.</span>
           </div>
           <div style="display:flex;gap:8px;">
-            <button class="btn" type="button" data-act="convert-so" style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:pointer;">To Sales Order</button>
-            <button class="btn p" type="button" data-act="convert-inv" style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:pointer;">To Invoice</button>
+            <button class="btn" type="button" data-act="convert-so" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:${quoteConversionReason ? 'not-allowed' : 'pointer'};${quoteConversionReason ? 'opacity:.55;' : ''}">To Sales Order</button>
+            <button class="btn p" type="button" data-act="convert-inv" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:${quoteConversionReason ? 'not-allowed' : 'pointer'};${quoteConversionReason ? 'opacity:.55;' : ''}">To Invoice</button>
           </div>
         </div>
-      ` : (isSO && d.status !== 'closed' && d.status !== 'void') ? `
+      ` : (isSO && d.status !== 'void') ? `
         <div class="whats-next-banner" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px 18px;margin:16px 24px 8px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#166534;">
             <span style="font-size:16px;">📦</span>
-            <span><b>WHAT'S NEXT?</b> Sales order is confirmed. Convert to an Invoice or dispatch goods.</span>
+            <span><b>${d.has_linked_invoice ? 'CONVERTED' : 'NEXT STEPS'}</b> ${d.has_linked_invoice ? `Linked Invoice ${esc(d.converted_to_invoice_number || '')}.` : 'Sales order is confirmed. Convert to an Invoice or dispatch goods.'}</span>
           </div>
-          <button class="btn p" type="button" data-act="convert-so-inv" style="background:#16a34a;border-color:#15803d;border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;white-space:nowrap;cursor:pointer;">Convert to Invoice</button>
+          <button class="btn p" type="button" data-act="convert-so-inv" ${salesOrderConversionReason ? `disabled aria-disabled="true" title="${esc(salesOrderConversionReason)}"` : ''} style="background:#16a34a;border-color:#15803d;border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;white-space:nowrap;cursor:${salesOrderConversionReason ? 'not-allowed' : 'pointer'};${salesOrderConversionReason ? 'opacity:.55;' : ''}">${d.has_linked_invoice ? `Invoice ${esc(d.converted_to_invoice_number || '')}` : 'Convert to Invoice'}</button>
         </div>
       ` : (isPO && d.status !== 'closed' && d.status !== 'void') ? `
         <div class="whats-next-banner" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px 18px;margin:16px 24px 8px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
@@ -16511,12 +16537,9 @@ async function developerPlatformPage(root, tab = 'keys') {
 async function convertQuoteToInvoice(id) {
   try {
     const q = await api(`quotes/${id}/`);
-    if (q.status === 'invoiced' || q.converted_to_invoice_id) {
-      toast('This quote has already been converted to an invoice.', 'err');
-      return;
-    }
-    if (q.status === 'ordered' || q.converted_to_sales_order_id) {
-      toast(`This quote has already been converted to Sales Order ${q.converted_to_sales_order_number || ''}. It cannot be converted multiple times.`, 'err');
+    if (q.has_active_sales_order || q.has_active_direct_invoice ||
+        q.converted_to_invoice_id || q.converted_to_sales_order_id) {
+      toast(q.conversion_unavailable_reason || 'This quote already has a linked transaction and cannot be converted again.', 'err');
       return;
     }
     if (q.status === 'declined') {
@@ -16539,12 +16562,9 @@ async function convertQuoteToInvoice(id) {
 async function convertQuoteToSalesOrder(id) {
   try {
     const q = await api(`quotes/${id}/`);
-    if (q.status === 'ordered' || q.converted_to_sales_order_id) {
-      toast('This quote has already been converted to a sales order.', 'err');
-      return;
-    }
-    if (q.status === 'invoiced' || q.converted_to_invoice_id) {
-      toast(`This quote has already been converted to Invoice ${q.converted_to_invoice_number || ''}. It cannot be converted multiple times.`, 'err');
+    if (q.has_active_sales_order || q.has_active_direct_invoice ||
+        q.converted_to_invoice_id || q.converted_to_sales_order_id) {
+      toast(q.conversion_unavailable_reason || 'This quote already has a linked transaction and cannot be converted again.', 'err');
       return;
     }
     if (q.status === 'declined') {
@@ -16587,7 +16607,10 @@ async function viewQuoteDetail(id) {
     };
     const billingAddress = resolveQuoteAddress(q.billing_address_data, q.party_details && q.party_details.billing_address);
     const shippingAddress = resolveQuoteAddress(q.shipping_address_data, q.party_details && q.party_details.shipping_address);
-    const isConverted = q.status === 'invoiced' || q.status === 'ordered' || !!q.converted_to_invoice_id || !!q.converted_to_sales_order_id;
+    const isConverted = Boolean(
+      q.has_active_sales_order || q.has_active_direct_invoice ||
+      q.converted_to_invoice_id || q.converted_to_sales_order_id
+    );
     Modal.open({
       title: `Quote ${q.number}`,
       dialog: true,
@@ -16738,9 +16761,9 @@ async function viewQuoteDetail(id) {
           <div style="display:flex;gap:8px;align-items:center;">
             ${q.status === 'declined' ? `
               <span class="pastel-chip chip-rose" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-ban"></i> Quote Declined (Cannot be converted)</span>
-            ` : (q.status === 'invoiced' || q.converted_to_invoice_number) ? `
+            ` : (q.has_active_direct_invoice || q.converted_to_invoice_number) ? `
               <span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Invoice ${esc(q.converted_to_invoice_number || '')}</span>
-            ` : (q.status === 'ordered' || q.converted_to_sales_order_number) ? `
+            ` : (q.has_active_sales_order || q.converted_to_sales_order_number) ? `
               <span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Sales Order ${esc(q.converted_to_sales_order_number || '')}</span>
             ` : `
               ${q.status === 'draft' ? `<button type="button" class="btn" id="btn-q-mark-sent"><i class="fa-solid fa-paper-plane"></i> Mark Sent</button>` : ''}
@@ -16957,12 +16980,12 @@ async function viewSalesOrderDetail(id) {
               <button type="button" class="btn" id="btn-so-mark-open"><i class="fa-solid fa-folder-open"></i> Convert to Open</button>
               <button type="button" class="btn" id="btn-so-mark-confirmed"><i class="fa-solid fa-check"></i> Confirm</button>
             ` : ''}
-            ${so.status !== 'void' && so.status !== 'closed' ? `
+            ${so.status !== 'void' ? `
               <button type="button" class="btn" id="btn-so-check-stock"><i class="fa-solid fa-boxes-stacked"></i> Check Stock</button>
               <button type="button" class="btn" id="btn-so-to-po"><i class="fa-solid fa-file-lines"></i> Convert to PO</button>
               <button type="button" class="btn" id="btn-so-to-challan"><i class="fa-solid fa-truck-ramp-box"></i> Delivery Challan</button>
-              <button type="button" class="btn p" id="btn-so-to-inv" style="background:#059669;border:none;">
-                <i class="fa-solid fa-file-invoice"></i> Convert to Invoice
+              <button type="button" class="btn p" id="btn-so-to-inv" ${so.has_linked_invoice ? `disabled aria-disabled="true" title="Already converted to Invoice ${esc(so.converted_to_invoice_number || '')}."` : ''} style="background:#059669;border:none;${so.has_linked_invoice ? 'opacity:.55;cursor:not-allowed;' : ''}">
+                <i class="fa-solid fa-file-invoice"></i> ${so.has_linked_invoice ? `Invoice ${esc(so.converted_to_invoice_number || '')}` : 'Convert to Invoice'}
               </button>
             ` : ''}
             ${so.status !== 'void' ? `<button type="button" class="btn" id="btn-so-mark-void" style="color:#dc2626;"><i class="fa-solid fa-ban"></i> Void</button>` : ''}
