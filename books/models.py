@@ -227,6 +227,8 @@ class Party(models.Model):
 
 class Customer(Party):
     customer_type = models.CharField(max_length=20, default='business', choices=[('business', 'Business'), ('individual', 'Individual')])
+    first_name = models.CharField(max_length=100, blank=True)
+    last_name = models.CharField(max_length=100, blank=True)
     customer_language = models.CharField(max_length=40, default='English', blank=True)
     place_of_supply = models.CharField(max_length=80, blank=True)
     shipping_address = models.TextField(blank=True)

@@ -2579,8 +2579,8 @@ async function partyForm(kind, id, onDone, onCancel) {
               <option value="Miss" ${r.primary_salutation === 'Miss' ? 'selected' : ''}>Miss</option>
               <option value="Dr." ${r.primary_salutation === 'Dr.' ? 'selected' : ''}>Dr.</option>
             </select>
-            <input class="in" id="contact_first_name" placeholder="First Name" style="flex:1;">
-            <input class="in" id="contact_last_name" placeholder="Last Name" style="flex:1;">
+            <input class="in" id="contact_first_name" name="first_name" placeholder="First Name" value="${esc(r.first_name || '')}" style="flex:1;">
+            <input class="in" id="contact_last_name" name="last_name" placeholder="Last Name" value="${esc(r.last_name || '')}" style="flex:1;">
             <input type="hidden" id="contact_person" name="contact_person" value="${esc(r.contact_person || '')}">
           </div>
         </div>
@@ -3009,13 +3009,16 @@ async function partyForm(kind, id, onDone, onCancel) {
         };
         fnInp.addEventListener('input', syncCp);
         lnInp.addEventListener('input', syncCp);
-        const parts = (cpInp.value || '').trim().split(/\s+/);
-        if (parts.length > 1) {
-          fnInp.value = parts[0];
-          lnInp.value = parts.slice(1).join(' ');
-        } else if (parts.length === 1 && parts[0]) {
-          fnInp.value = parts[0];
+        if (!fnInp.value && !lnInp.value) {
+          const parts = (cpInp.value || '').trim().split(/\s+/);
+          if (parts.length > 1) {
+            fnInp.value = parts[0];
+            lnInp.value = parts.slice(1).join(' ');
+          } else if (parts.length === 1 && parts[0]) {
+            fnInp.value = parts[0];
+          }
         }
+        if (!cpInp.value && (fnInp.value || lnInp.value)) syncCp();
       }
 
       if (isCust) {

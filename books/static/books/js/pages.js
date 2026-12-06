@@ -75,24 +75,7 @@ function parseCsvString(text) {
 }
 
 const IMPORT_SPECS = {
-  customers: [
-    { key: 'name', label: 'Customer Name', req: true, aliases: ['name', 'customer_name', 'customer', 'client', 'party', 'display_name', 'full_name'] },
-    { key: 'company', label: 'Company Name', aliases: ['company', 'company_name', 'business_name', 'organization', 'org'] },
-    { key: 'first_name', label: 'First Name', aliases: ['first_name', 'firstname', 'given_name', 'contact_first_name'] },
-    { key: 'last_name', label: 'Last Name', aliases: ['last_name', 'lastname', 'surname', 'contact_last_name'] },
-    { key: 'contact_person', label: 'Contact Person', aliases: ['contact_person', 'contact', 'primary_contact', 'attention'] },
-    { key: 'email', label: 'Email Address', aliases: ['email', 'email_address', 'mail', 'contact_email'] },
-    { key: 'phone', label: 'Phone Number', aliases: ['phone', 'phone_number', 'mobile', 'mobile_number', 'contact_number', 'phone_no'] },
-    { key: 'gstin', label: 'GSTIN', aliases: ['gstin', 'gst_number', 'gst_no', 'gst'] },
-    { key: 'pan', label: 'PAN', aliases: ['pan', 'pan_number', 'pan_no'] },
-    { key: 'state', label: 'State / Place of Supply', aliases: ['state', 'state_name', 'place_of_supply', 'pos', 'region'] },
-    { key: 'billing_address', label: 'Billing Address', aliases: ['billing_address', 'address', 'street', 'street_address'] },
-    { key: 'billing_city', label: 'City', aliases: ['billing_city', 'city', 'town'] },
-    { key: 'billing_pincode', label: 'Pincode', aliases: ['billing_pincode', 'pincode', 'pin_code', 'postal_code', 'zip'] },
-    { key: 'payment_terms', label: 'Payment Terms (Days)', aliases: ['payment_terms', 'terms', 'payment_terms_days', 'credit_days'] },
-    { key: 'opening_balance', label: 'Opening Balance', aliases: ['opening_balance', 'balance', 'opening_bal'] },
-    { key: 'active', label: 'Status (Active/Inactive)', aliases: ['active', 'status', 'is_active'] }
-  ],
+  customers: [],
   vendors: [
     { key: 'name', label: 'Vendor Name', req: true, aliases: ['name', 'vendor_name', 'vendor', 'supplier', 'payee', 'merchant'] },
     { key: 'company', label: 'Company Name', aliases: ['company', 'company_name', 'business_name', 'organization'] },
@@ -306,7 +289,16 @@ const IMPORT_SPECS = {
   ]
 };
 
-function openUniversalImportModal(resourceName, title) {
+async function openUniversalImportModal(resourceName, title) {
+  let customerImportSchema = null;
+  if (resourceName === 'customers') {
+    try {
+      customerImportSchema = await api('customers/?import_schema=1');
+    } catch (err) {
+      toast(err.message || 'Unable to load customer import fields.', 'err');
+      return;
+    }
+  }
   let rawHeaders = [];
   let rawRows = [];
   let fileObj = null;
@@ -314,12 +306,16 @@ function openUniversalImportModal(resourceName, title) {
   let columnMapping = {}; // systemKey -> fileHeaderIndex or -1
   let mappedRecords = [];
   let failedReportData = [];
+  let customerReviewRows = [];
+  let customerEdits = [];
+  let customerPreviewRequest = 0;
+  let customerPreviewPage = 0;
 
-  const fields = IMPORT_SPECS[resourceName] || [
+  const fields = customerImportSchema ? customerImportSchema.fields : (IMPORT_SPECS[resourceName] || [
     { key: 'name', label: 'Name / Title', req: true, aliases: ['name', 'title'] },
     { key: 'code', label: 'Code / Reference', aliases: ['code', 'ref', 'number'] },
     { key: 'description', label: 'Description', aliases: ['description', 'desc', 'notes'] }
-  ];
+  ]);
 
   let recordsImportedCount = 0;
   const modal = Modal.open({
@@ -450,13 +446,15 @@ function openUniversalImportModal(resourceName, title) {
               <div class="sub" style="font-size:11.5px;">Displaying the first 10 rows ready for ingestion.</div>
             </div>
             <div style="display:flex;gap:6px;">
+              <span class="pastel-chip chip-sky" id="uimp-preview-total-chip" style="font-size:11px;"></span>
               <span class="pastel-chip chip-mint" id="uimp-preview-valid-chip" style="font-size:11px;"></span>
               <span class="pastel-chip chip-amber" id="uimp-preview-warn-chip" style="font-size:11px;display:none;"></span>
+              <span class="pastel-chip chip-rose" id="uimp-preview-invalid-chip" style="font-size:11px;display:none;"></span>
             </div>
           </div>
 
           <div class="tw" style="max-height:260px;overflow:auto;border:1px solid var(--bd);border-radius:8px;">
-            <table id="uimp-preview-table" style="font-size:11.5px;width:100%;"></table>
+            <div id="uimp-preview-table" style="font-size:11.5px;width:100%;"></div>
           </div>
           <div id="uimp-alert-3" style="display:none;margin-top:12px;" class="er" role="alert"></div>
         </div>
@@ -590,6 +588,9 @@ function openUniversalImportModal(resourceName, title) {
     fileObj = null;
     rawHeaders = [];
     rawRows = [];
+    customerReviewRows = [];
+    customerEdits = [];
+    customerPreviewPage = 0;
     dropZone.style.display = 'block';
     if (dropDefault) dropDefault.style.display = 'block';
     if (dropLoading) dropLoading.style.display = 'none';
@@ -675,41 +676,33 @@ function openUniversalImportModal(resourceName, title) {
 
   function autoMatchColumns() {
     columnMapping = {};
-    const cleanHeaders = rawHeaders.map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
-    for (const f of fields) {
-      let matchedIdx = -1;
-      const targetKey = f.key.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const targetLabel = f.label.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const aliases = (f.aliases || []).map(a => a.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    const normalizeHeader = value => String(value || '').replace(/^\uFEFF/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const cleanHeaders = rawHeaders.map(normalizeHeader);
+    const usedHeaders = new Set();
+    fields.forEach(f => { columnMapping[f.key] = -1; });
 
-      // Check exact match on key or label
-      for (let i = 0; i < cleanHeaders.length; i++) {
-        if (cleanHeaders[i] === targetKey || cleanHeaders[i] === targetLabel) {
-          matchedIdx = i;
-          break;
-        }
+    for (let headerIdx = 0; headerIdx < cleanHeaders.length; headerIdx++) {
+      const field = fields.find(f => {
+        const exactNames = [f.key, f.label, f.csv_header].filter(Boolean).map(normalizeHeader);
+        return exactNames.includes(cleanHeaders[headerIdx]) && columnMapping[f.key] === -1;
+      });
+      if (field) {
+        columnMapping[field.key] = headerIdx;
+        usedHeaders.add(headerIdx);
       }
-      // Check aliases
-      if (matchedIdx === -1) {
-        for (let i = 0; i < cleanHeaders.length; i++) {
-          if (aliases.includes(cleanHeaders[i])) {
-            matchedIdx = i;
-            break;
-          }
-        }
-      }
-      // Check substring match
-      if (matchedIdx === -1) {
-        for (let i = 0; i < cleanHeaders.length; i++) {
-          if (cleanHeaders[i].length >= 3 && (targetKey.includes(cleanHeaders[i]) || cleanHeaders[i].includes(targetKey))) {
-            matchedIdx = i;
-            break;
-          }
-        }
-      }
-      columnMapping[f.key] = matchedIdx;
     }
-    if (columnMapping['name'] === -1) {
+
+    for (const f of fields) {
+      if (columnMapping[f.key] !== -1) continue;
+      const aliases = (f.aliases || []).map(normalizeHeader);
+      const matchedIdx = cleanHeaders.findIndex((header, index) => !usedHeaders.has(index) && aliases.includes(header));
+      if (matchedIdx >= 0) {
+        columnMapping[f.key] = matchedIdx;
+        usedHeaders.add(matchedIdx);
+      }
+    }
+
+    if (resourceName !== 'customers' && columnMapping['name'] === -1) {
       if (columnMapping['company'] >= 0) columnMapping['name'] = columnMapping['company'];
       else if (columnMapping['first_name'] >= 0) columnMapping['name'] = columnMapping['first_name'];
       else if (columnMapping['customer'] >= 0) columnMapping['name'] = columnMapping['customer'];
@@ -788,7 +781,7 @@ function openUniversalImportModal(resourceName, title) {
           rec[f.key] = row[colIdx];
         }
       }
-      if (!rec.name) {
+      if (!rec.name && resourceName !== 'customers') {
         const fn = rec.first_name || '';
         const ln = rec.last_name || '';
         const full = `${fn} ${ln}`.trim();
@@ -834,9 +827,50 @@ function openUniversalImportModal(resourceName, title) {
     return records;
   }
 
-  function renderStep3Preview() {
+  async function renderStep3Preview() {
     mappedRecords = buildMappedRecords();
     const table = $('#uimp-preview-table', modal.el);
+    if (resourceName === 'customers') {
+      const requestId = ++customerPreviewRequest;
+      const editedRecords = mappedRecords.map((record, index) => ({
+        ...record,
+        ...(customerEdits[index] || {}),
+      }));
+      try {
+        const preview = await api('customers/', {
+          method: 'POST',
+          body: { import_records: editedRecords, preview_only: true },
+        });
+        if (requestId !== customerPreviewRequest) return;
+        customerReviewRows = preview.rows || [];
+        mappedRecords = customerReviewRows.map(row => ({
+          ...row.record,
+          import_review_confirmed: row.confirmed,
+        }));
+        const counts = preview.counts || {};
+        $('#uimp-preview-total-chip', modal.el).textContent = `${counts.total || 0} total`;
+        $('#uimp-preview-valid-chip', modal.el).textContent = `${counts.valid || 0} valid`;
+        const warnChip = $('#uimp-preview-warn-chip', modal.el);
+        warnChip.textContent = `${counts.warning || 0} need confirmation`;
+        warnChip.style.display = counts.warning ? 'inline-block' : 'none';
+        const invalidChip = $('#uimp-preview-invalid-chip', modal.el);
+        invalidChip.textContent = `${counts.invalid || 0} invalid`;
+        invalidChip.style.display = counts.invalid ? 'inline-block' : 'none';
+        btnNext.disabled = counts.warning > 0 || counts.invalid > 0;
+        btnNext.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> <span>Import ${counts.total || 0} Records</span>`;
+        alert3.style.display = 'none';
+        renderCustomerPreview();
+      } catch (err) {
+        if (requestId !== customerPreviewRequest) return;
+        customerReviewRows = [];
+        mappedRecords = [];
+        btnNext.disabled = true;
+        alert3.textContent = err.message || 'Customer import validation could not be completed.';
+        alert3.style.display = 'block';
+      }
+      return;
+    }
+
     const mappedFields = fields.filter(f => (columnMapping[f.key] ?? -1) >= 0);
 
     const previewSubset = mappedRecords.slice(0, 10);
@@ -853,6 +887,7 @@ function openUniversalImportModal(resourceName, title) {
       else readyCount++;
     }
 
+    $('#uimp-preview-total-chip', modal.el).textContent = `${mappedRecords.length} total`;
     $('#uimp-preview-valid-chip', modal.el).textContent = `${readyCount} valid row${readyCount === 1 ? '' : 's'}`;
     const warnChip = $('#uimp-preview-warn-chip', modal.el);
     if (warnCount > 0) {
@@ -861,6 +896,8 @@ function openUniversalImportModal(resourceName, title) {
     } else {
       warnChip.style.display = 'none';
     }
+    const invalidChip = $('#uimp-preview-invalid-chip', modal.el);
+    invalidChip.style.display = 'none';
 
     table.innerHTML = `
       <thead>
@@ -889,6 +926,119 @@ function openUniversalImportModal(resourceName, title) {
         }).join('')}
       </tbody>
     `;
+  }
+
+  function renderCustomerPreview() {
+    const table = $('#uimp-preview-table', modal.el);
+    const pageSize = 10;
+    const pageCount = Math.max(1, Math.ceil(customerReviewRows.length / pageSize));
+    customerPreviewPage = Math.min(customerPreviewPage, pageCount - 1);
+    const pageRows = customerReviewRows.slice(customerPreviewPage * pageSize, (customerPreviewPage + 1) * pageSize);
+    const visibleKeys = [
+      'name', 'company', 'first_name', 'last_name', 'contact_person', 'customer_type',
+      'gst_treatment', 'gstin', 'place_of_supply', 'email', 'phone', 'state',
+      'billing_country', 'billing_address', 'billing_city', 'billing_pincode',
+      'active', 'payment_terms', 'opening_balance', 'pan',
+    ];
+    const visibleFields = visibleKeys.map(key => fields.find(field => field.key === key)).filter(Boolean);
+    const stateOptions = customerImportSchema.states || [];
+    const treatmentOptions = customerImportSchema.gst_treatments || [];
+    const formatValue = value => value === true ? 'Active' : value === false ? 'Inactive' : String(value || '—');
+
+    table.innerHTML = `
+      ${pageRows.map((row, index) => {
+        const rowIndex = row.row - 1;
+        const status = row.status === 'invalid'
+          ? ['Invalid', '#ef4444']
+          : row.status === 'warning'
+            ? ['Needs confirmation', '#d97706']
+            : ['Valid', '#059669'];
+        const messages = [...(row.errors || []), ...(row.warnings || [])];
+        const renderedFields = visibleFields.map(field => {
+          const value = row.record[field.key];
+          const suggestion = row.suggestions && row.suggestions[field.key];
+          const origin = suggestion
+            ? (suggestion.source === 'file' ? 'Imported' : `Detected: ${suggestion.source}`)
+            : 'Imported';
+          let control = `<div style="overflow-wrap:anywhere;color:var(--tx);">${esc(formatValue(value))}</div>`;
+          if (field.key === 'customer_type') {
+            control = `<select class="in" data-customer-field="customer_type" aria-label="Customer Type" style="width:100%;min-width:0;">
+              <option value="">Select Customer Type</option>
+              <option value="business" ${value === 'business' ? 'selected' : ''}>Business</option>
+              <option value="individual" ${value === 'individual' ? 'selected' : ''}>Individual</option>
+            </select>`;
+          } else if (field.key === 'gst_treatment') {
+            control = `<select class="in" data-customer-field="gst_treatment" aria-label="GST Treatment" style="width:100%;min-width:0;">
+              <option value="">Select GST Treatment</option>
+              ${treatmentOptions.map(option => `<option value="${esc(option.value)}" ${value === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}
+            </select>`;
+          } else if (field.key === 'place_of_supply') {
+            const currentValue = String(value || '');
+            const hasState = stateOptions.some(option => option.value === currentValue);
+            control = `<select class="in" data-customer-field="place_of_supply" aria-label="Place of Supply" style="width:100%;min-width:0;">
+              <option value="">Select Place of Supply</option>
+              ${!hasState && currentValue ? `<option value="${esc(currentValue)}" selected>${esc(currentValue)}</option>` : ''}
+              ${stateOptions.map(option => `<option value="${esc(option.value)}" ${currentValue === option.value ? 'selected' : ''}>${esc(option.value)}</option>`).join('')}
+            </select>`;
+          } else if (['name', 'gstin', 'state'].includes(field.key)) {
+            control = `<input class="in" data-customer-field="${esc(field.key)}" aria-label="${esc(field.label)}" value="${esc(value || '')}" style="width:100%;min-width:0;">`;
+          }
+          return `<div style="min-width:0;padding:7px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--surface-glass-subtle);">
+            <div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:4px;">
+              <span class="sub" style="font-size:10.5px;">${esc(field.label)}</span>
+              <span class="sub" style="font-size:9.5px;text-align:right;">${esc(origin)}</span>
+            </div>
+            ${control}
+          </div>`;
+        }).join('');
+        const canConfirm = row.requires_confirmation && !row.errors.length;
+        return `<section data-customer-row="${rowIndex}" style="padding:12px;margin:10px;border:1px solid var(--bd);border-radius:9px;background:var(--surface-glass);">
+          <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:9px;">
+            <strong style="color:var(--tx);">Row ${row.row}</strong>
+            <span style="font-size:11px;font-weight:700;color:${status[1]};">${status[0]}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:7px;">${renderedFields}</div>
+          ${messages.length ? `<ul style="margin:8px 0 0;padding-left:18px;color:${row.errors.length ? '#dc2626' : '#b45309'};font-size:11px;">${messages.map(message => `<li>${esc(message)}</li>`).join('')}</ul>` : ''}
+          ${canConfirm ? `<label style="display:flex;align-items:center;gap:7px;margin-top:9px;font-size:11px;color:var(--tx);">
+            <input type="checkbox" data-customer-confirm ${row.confirmed ? 'checked' : ''}>
+            I reviewed and confirm this row's suggested tax values
+          </label>` : ''}
+        </section>`;
+      }).join('')}
+      ${pageCount > 1 ? `<div style="display:flex;justify-content:center;align-items:center;gap:10px;padding:8px;">
+        <button type="button" class="btn" data-customer-page="${customerPreviewPage - 1}" ${customerPreviewPage === 0 ? 'disabled' : ''}>Previous</button>
+        <span class="sub">Page ${customerPreviewPage + 1} of ${pageCount}</span>
+        <button type="button" class="btn" data-customer-page="${customerPreviewPage + 1}" ${customerPreviewPage >= pageCount - 1 ? 'disabled' : ''}>Next</button>
+      </div>` : ''}
+    `;
+
+    table.onchange = async event => {
+      const rowEl = event.target.closest('[data-customer-row]');
+      if (!rowEl) return;
+      const rowIndex = Number(rowEl.dataset.customerRow);
+      customerEdits[rowIndex] = customerEdits[rowIndex] || {};
+      if (event.target.matches('[data-customer-confirm]')) {
+        customerEdits[rowIndex].import_review_confirmed = event.target.checked;
+      } else {
+        const field = event.target.dataset.customerField;
+        if (!field) return;
+        customerEdits[rowIndex][field] = event.target.value;
+        customerEdits[rowIndex].import_review_confirmed = false;
+        const suggestions = customerReviewRows[rowIndex].suggestions || {};
+        if (['customer_type', 'gstin', 'state', 'billing_country'].includes(field)) {
+          if (suggestions.gst_treatment && suggestions.gst_treatment.source !== 'file') delete customerEdits[rowIndex].gst_treatment;
+          if (suggestions.place_of_supply && suggestions.place_of_supply.source !== 'file') delete customerEdits[rowIndex].place_of_supply;
+        }
+      }
+      btnNext.disabled = true;
+      await renderStep3Preview();
+    };
+    table.onclick = event => {
+      const pageButton = event.target.closest('[data-customer-page]');
+      if (!pageButton || pageButton.disabled) return;
+      customerPreviewPage = Number(pageButton.dataset.customerPage);
+      renderCustomerPreview();
+    };
   }
 
   function goToStep(step) {
@@ -936,7 +1086,7 @@ function openUniversalImportModal(resourceName, title) {
       btnCancel.style.display = 'none';
       btnNext.style.display = 'inline-flex';
       btnNext.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> <span>Import ${rawRows.length} Records</span>`;
-      btnNext.disabled = false;
+      btnNext.disabled = resourceName === 'customers';
       btnDone.style.display = 'none';
       renderStep3Preview();
     } else if (step === 4) {
@@ -955,7 +1105,7 @@ function openUniversalImportModal(resourceName, title) {
       if (!fileObj) return;
       goToStep(2);
     } else if (currentStep === 2) {
-      if (columnMapping['name'] === -1) {
+      if (resourceName !== 'customers' && columnMapping['name'] === -1) {
         if (columnMapping['company'] >= 0) columnMapping['name'] = columnMapping['company'];
         else if (columnMapping['first_name'] >= 0) columnMapping['name'] = columnMapping['first_name'];
         else if (columnMapping['customer'] >= 0) columnMapping['name'] = columnMapping['customer'];

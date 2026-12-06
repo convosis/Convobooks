@@ -22,7 +22,143 @@ class TestUniversalImport(TestCase):
         content = res.content.decode('utf-8')
         self.assertIn('Name', content)
         self.assertIn('GSTIN', content)
+        for header in ('First Name', 'Last Name', 'Contact Person', 'Customer Type', 'GST Treatment', 'Place of Supply'):
+            self.assertIn(header, content)
+        header, sample = content.strip().splitlines()[:2]
+        self.assertEqual(len(header.split(',')), len(sample.split(',')))
+        self.assertEqual(sample.split(',')[5], 'Active')
         self.assertIn('Acme Infotech Ltd', content)
+
+    def test_customer_import_schema_keeps_customer_columns_distinct(self):
+        response = self.client.get('/api/customers/?import_schema=1')
+        self.assertEqual(response.status_code, 200)
+        schema = response.json()
+        fields = {field['key']: field for field in schema['fields']}
+        for key in ('name', 'company', 'first_name', 'last_name', 'contact_person', 'customer_type', 'gst_treatment', 'place_of_supply'):
+            self.assertIn(key, fields)
+
+        from books.api import CustomerResource
+        record = CustomerResource().normalize_record({
+            'Name': 'Customer Display Name',
+            'Company': 'Acme Pvt Ltd',
+            'First Name': 'Asha',
+            'Last Name': 'Nair',
+            'Contact Person': 'Asha Nair',
+            'Customer Type': 'Individual',
+            'GST Treatment': 'Consumer',
+            'State': 'Kerala',
+            'Place of Supply': 'KA',
+        })
+        self.assertEqual(record['name'], 'Customer Display Name')
+        self.assertEqual(record['company'], 'Acme Pvt Ltd')
+        self.assertEqual(record['first_name'], 'Asha')
+        self.assertEqual(record['last_name'], 'Nair')
+        self.assertEqual(record['contact_person'], 'Asha Nair')
+        self.assertEqual(record['customer_type'], 'individual')
+        self.assertEqual(record['gst_treatment'], 'consumer')
+        self.assertEqual(record['state'], 'Kerala')
+        self.assertEqual(record['place_of_supply'], '[29] Karnataka')
+
+    def test_customer_import_requires_review_for_detected_tax_values(self):
+        record = {
+            'name': 'Review Client',
+            'company': 'Review Client Ltd',
+            'state': 'KA',
+        }
+        preview = self.client.post('/api/customers/', data=json.dumps({
+            'import_records': [record],
+            'preview_only': True,
+        }), content_type='application/json').json()
+        self.assertEqual(preview['counts'], {'total': 1, 'valid': 0, 'warning': 1, 'invalid': 0})
+        row = preview['rows'][0]
+        self.assertEqual(row['record']['customer_type'], 'business')
+        self.assertEqual(row['record']['gst_treatment'], 'unregistered')
+        self.assertEqual(row['record']['place_of_supply'], '[29] Karnataka')
+        self.assertEqual(row['status'], 'warning')
+
+        blocked = self.client.post('/api/customers/', data=json.dumps({
+            'import_records': [row['record']],
+        }), content_type='application/json').json()
+        self.assertEqual(blocked['imported'], 0)
+        self.assertEqual(blocked['failed'], 1)
+        self.assertFalse(Customer.objects.filter(name='Review Client').exists())
+
+        confirmed_record = dict(row['record'], import_review_confirmed=True)
+        imported = self.client.post('/api/customers/', data=json.dumps({
+            'import_records': [confirmed_record],
+        }), content_type='application/json').json()
+        self.assertEqual(imported['imported'], 1)
+        customer = Customer.objects.get(name='Review Client')
+        self.assertEqual(customer.customer_type, 'business')
+        self.assertEqual(customer.gst_treatment, 'unregistered')
+        self.assertEqual(customer.place_of_supply, '[29] Karnataka')
+
+    def test_customer_import_rejects_bad_gstin_checksum_pan_and_missing_treatment(self):
+        invalid_records = [
+            {
+                'name': 'Bad Checksum',
+                'customer_type': 'Business',
+                'gst_treatment': 'Registered Business - Regular',
+                'gstin': '29AABCA1234B1Z5',
+                'pan': 'AABCA1234B',
+                'place_of_supply': 'Karnataka',
+            },
+            {
+                'name': 'PAN Mismatch',
+                'customer_type': 'Business',
+                'gst_treatment': 'Registered Business - Regular',
+                'gstin': '29AABCA1234B1ZD',
+                'pan': 'ABCDE1234F',
+                'place_of_supply': 'Karnataka',
+            },
+            {
+                'name': 'Missing GST Treatment',
+                'customer_type': 'Business',
+                'gstin': '29AABCA1234B1ZD',
+                'place_of_supply': 'Karnataka',
+            },
+        ]
+        preview = self.client.post('/api/customers/', data=json.dumps({
+            'import_records': invalid_records,
+            'preview_only': True,
+        }), content_type='application/json').json()
+        self.assertEqual(preview['counts']['invalid'], 3)
+        self.assertTrue(any('checksum' in message.lower() for message in preview['rows'][0]['errors']))
+        self.assertTrue(any('PAN does not match' in message for message in preview['rows'][1]['errors']))
+        self.assertTrue(any('GST Treatment must be selected' in message for message in preview['rows'][2]['errors']))
+
+    def test_customer_import_flags_conflicting_state_information(self):
+        preview = self.client.post('/api/customers/', data=json.dumps({
+            'preview_only': True,
+            'import_records': [{
+                'name': 'State Conflict Client',
+                'customer_type': 'Business',
+                'gst_treatment': 'Registered Business - Regular',
+                'gstin': '29AABCA1234B1ZD',
+                'pan': 'AABCA1234B',
+                'state': 'MH',
+            }],
+        }), content_type='application/json').json()
+        row = preview['rows'][0]
+        self.assertEqual(row['status'], 'warning')
+        self.assertEqual(row['record']['place_of_supply'], '[29] Karnataka')
+        self.assertTrue(any('GSTIN state differs from billing state' in message for message in row['warnings']))
+
+    def test_customer_gst_treatments_normalize_to_existing_enum_values(self):
+        from books.customer_import import normalize_gst_treatment
+
+        treatments = {
+            'Registered Business - Regular': 'business_regular',
+            'Registered Business - Composition': 'business_composition',
+            'Unregistered Business': 'unregistered',
+            'Consumer': 'consumer',
+            'Overseas': 'overseas',
+            'Special Economic Zone': 'sez',
+            'Deemed Export': 'deemed_export',
+        }
+        for label, expected in treatments.items():
+            with self.subTest(label=label):
+                self.assertEqual(normalize_gst_treatment(label), expected)
 
     def test_item_template_download(self):
         res = self.client.get('/api/items/?export=template')
@@ -37,13 +173,20 @@ class TestUniversalImport(TestCase):
                 'name': 'Test Client Alpha',
                 'email': 'alpha@client.com',
                 'phone': '9876543210',
-                'gstin': '29AABCT1234A1Z5',
+                'gstin': '29AABCA1234B1ZD',
+                'pan': 'AABCA1234B',
+                'customer_type': 'Business',
+                'gst_treatment': 'Registered Business - Regular',
+                'place_of_supply': 'KA',
                 'payment_terms': '45'
             },
             {
                 'name': 'Test Client Beta',
                 'email': 'beta@client.com',
                 'phone': '9876543211',
+                'customer_type': 'Business',
+                'gst_treatment': 'Unregistered Business',
+                'place_of_supply': 'Karnataka',
                 'payment_terms': '30'
             }
         ]
@@ -184,7 +327,10 @@ class TestUniversalImport(TestCase):
                 'name': 'Active Client Defaults',
                 'email': 'activeclient@test.com',
                 'active': '',
-                'phone': '9876543212'
+                'phone': '9876543212',
+                'customer_type': 'Business',
+                'gst_treatment': 'Unregistered Business',
+                'place_of_supply': 'Kerala',
             }
         ]
         res = self.client.post('/api/customers/', data=json.dumps({
@@ -200,7 +346,10 @@ class TestUniversalImport(TestCase):
                 'first_name': 'Ramesh',
                 'last_name': 'Patel',
                 'email': 'ramesh.patel@test.com',
-                'phone': '9876543213'
+                'phone': '9876543213',
+                'customer_type': 'Individual',
+                'gst_treatment': 'Consumer',
+                'place_of_supply': 'Kerala',
             }
         ]
         res = self.client.post('/api/customers/', data=json.dumps({
@@ -270,8 +419,10 @@ class TestUniversalImport(TestCase):
                 'customer_type': 'Business',
                 'opening_balance': '50,000.00',
                 'opening_balance_type': 'Debit',
-                'GSTIN': '27AAPCA1234A1Z5',
-                'PAN': 'AAPCA1234A'
+                'GSTIN': '29AABCA1234B1ZD',
+                'PAN': 'AABCA1234B',
+                'gst_treatment': 'Registered Business - Regular',
+                'place_of_supply': 'Karnataka',
             },
             {
                 'Customer Name': 'Mr. Rajesh Kumar',
@@ -279,12 +430,17 @@ class TestUniversalImport(TestCase):
                 'Phone': '0484-2345678 / 9876543210',
                 'Email': 'rajesh@kumar.com, accounts@kumar.com',
                 'GSTIN': 'URP',
-                'PAN': 'NA'
+                'PAN': 'NA',
+                'gst_treatment': 'Consumer',
+                'place_of_supply': 'Kerala',
             },
             {
                 'Company': 'Initech Software',
                 'First Name': 'Peter',
                 'Last Name': 'Gibbons',
+                'customer_type': 'Business',
+                'gst_treatment': 'Unregistered Business',
+                'place_of_supply': 'KA',
                 'payment_terms': 'Net 30',
                 'active': 'Yes'
             },
@@ -292,7 +448,10 @@ class TestUniversalImport(TestCase):
                 'Customer Name': 'Store #101 & Deli',
                 'contact_person': 'Bill Lumbergh (VP)',
                 'Phone': '+91 (80) 2345-6789',
-                'GSTIN': 'Unregistered'
+                'GSTIN': 'Unregistered',
+                'customer_type': 'Business',
+                'gst_treatment': 'Unregistered Business',
+                'place_of_supply': 'Karnataka',
             }
         ]
         res = self.client.post('/api/customers/', data=json.dumps({
@@ -303,6 +462,9 @@ class TestUniversalImport(TestCase):
         self.assertEqual(data['status'], 'ok')
         self.assertEqual(data['imported'], 4)
         self.assertEqual(data['failed'], 0)
+        initech = Customer.objects.get(name='Initech Software')
+        self.assertEqual((initech.first_name, initech.last_name), ('Peter', 'Gibbons'))
+        self.assertEqual(initech.contact_person, 'Peter Gibbons')
 
     def test_sales_orders_import(self):
         records = [
@@ -437,7 +599,10 @@ class TestUniversalImport(TestCase):
 
     def test_direct_multipart_file_upload_import(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
-        csv_content = b"Name,Email,Phone\nDirect File Upload Client,direct@upload.com,9876549999"
+        csv_content = (
+            b"Name,Email,Phone,Customer Type,GST Treatment,Place of Supply\n"
+            b"Direct File Upload Client,direct@upload.com,9876549999,Business,Unregistered Business,Karnataka"
+        )
         upload = SimpleUploadedFile("direct_clients.csv", csv_content, content_type="text/csv")
         res = self.client.post('/api/customers/', {'file': upload, 'duplicate_mode': 'skip'})
         self.assertEqual(res.status_code, 200)
@@ -460,7 +625,13 @@ class TestUniversalImport(TestCase):
         # User B logs in and imports client with same name for Org B
         client_b = Client()
         client_b.login(username='bravo_user', password='pass1234Secure!')
-        records = [{'name': 'Shared Name Client', 'email': 'bravo@shared.com'}]
+        records = [{
+            'name': 'Shared Name Client',
+            'email': 'bravo@shared.com',
+            'customer_type': 'Business',
+            'gst_treatment': 'Unregistered Business',
+            'place_of_supply': 'Karnataka',
+        }]
         res = client_b.post('/api/customers/', data=json.dumps({
             'import_records': records,
             'duplicate_mode': 'skip'

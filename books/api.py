@@ -39,6 +39,11 @@ slug = slugify
 REQUIRED = 'This field is required.'
 
 from . import services
+from .customer_import import (
+    CUSTOMER_IMPORT_FIELDS,
+    GST_TREATMENTS,
+    prepare_customer_import_record,
+)
 from .calc import GST_SLABS, compute, is_intra_state, q2, tcs_section_is_applicable
 from .cleaning import EXPENSE_REFERENCE_RE, GSTIN_RE, PAN_RE, ApiError, Cleaner
 from .features.module_gating import (
@@ -697,9 +702,16 @@ class Resource:
             'phone': ['phone', 'phone_number', 'mobile', 'mobile_number', 'telephone', 'contact_number', 'contact_no', 'phone_no'],
             'gstin': ['gstin', 'gst_number', 'gst_no', 'gst', 'tax_id', 'tax_number'],
             'pan': ['pan', 'pan_number', 'pan_no'],
-            'state': ['state', 'state_name', 'region', 'place_of_supply', 'pos'],
+            'state': ['state', 'state_name', 'billing_state', 'region'],
+            'first_name': ['first_name', 'firstname', 'given_name', 'contact_first_name'],
+            'last_name': ['last_name', 'lastname', 'surname', 'contact_last_name'],
+            'contact_person': ['contact_person', 'contact', 'primary_contact', 'attention'],
+            'customer_type': ['customer_type', 'type'],
+            'gst_treatment': ['gst_treatment', 'tax_treatment', 'gst_category'],
+            'place_of_supply': ['place_of_supply', 'pos', 'placeofsupply'],
             'billing_address': ['billing_address', 'address', 'street', 'street_address'],
             'billing_city': ['billing_city', 'city'],
+            'billing_country': ['billing_country', 'country'],
             'billing_pincode': ['billing_pincode', 'pincode', 'pin_code', 'postal_code', 'zip', 'zip_code'],
             'payment_terms': ['payment_terms', 'payment_terms_days', 'terms', 'payment_term', 'credit_days'],
             'sku': ['sku', 'item_code', 'product_code', 'code', 'barcode', 'part_number'],
@@ -829,6 +841,18 @@ class Resource:
         if request.method in ('POST', 'DELETE'):
             self.check_module_enabled(request)
         if request.method == 'GET':
+            if request.GET.get('import_schema') == '1' and isinstance(self, CustomerResource):
+                return j({
+                    'fields': CUSTOMER_IMPORT_FIELDS,
+                    'gst_treatments': [
+                        {'value': value, 'label': label}
+                        for value, label in GST_TREATMENTS
+                    ],
+                    'states': [
+                        {'code': code, 'name': name, 'value': f'[{code}] {name}'}
+                        for code, name in services.GST_STATE_CODES.items()
+                    ],
+                })
             qs = self.queryset(request)
             if request.GET.get('export') == 'csv':
                 return self.export(qs, request=request)
@@ -936,6 +960,8 @@ class Resource:
             if records is not None:
                 if not records:
                     return j({'status': 'failed', 'imported': 0, 'updated': 0, 'skipped': 0, 'duplicate_skus': 0, 'failed': 0, 'total': 0, 'errors': [{'row': 0, 'identifier': 'File', 'error': 'No records found in the imported file.'}], 'error_report_csv': '', 'message': 'No records found in the imported file.'})
+                if isinstance(self, CustomerResource) and isinstance(data, dict) and data.get('preview_only'):
+                    return j(self.preview_import_records(records))
 
                 dup_mode = 'skip'
                 if isinstance(data, dict) and 'duplicate_mode' in data:
@@ -968,6 +994,23 @@ class Resource:
                 for idx, raw_item in enumerate(records):
                     try:
                         clean_item = self.normalize_record(raw_item)
+                        if isinstance(self, CustomerResource):
+                            import_errors = clean_item.pop('_import_errors', [])
+                            import_warnings = clean_item.pop('_import_warnings', [])
+                            requires_confirmation = clean_item.pop('_import_requires_confirmation', False)
+                            requires_confirmation = requires_confirmation or (
+                                isinstance(raw_item, dict) and raw_item.get('import_review_required') is True
+                            )
+                            clean_item.pop('_import_suggestions', None)
+                            clean_item.pop('import_review_confirmed', None)
+                            clean_item.pop('import_review_required', None)
+                            if import_errors:
+                                raise ApiError(400, '; '.join(import_errors))
+                            if requires_confirmation and not (
+                                isinstance(raw_item, dict) and raw_item.get('import_review_confirmed') is True
+                            ):
+                                reason = '; '.join(import_warnings) or 'This customer row requires manual tax review.'
+                                raise ApiError(400, reason + ' Confirm the reviewed values in the import preview before importing.')
                         sku_val = (str(clean_item.get('sku') or '')).strip().upper()
                         code_val = (str(clean_item.get('code') or '')).strip().upper()
                         name_val = (str(clean_item.get('name') or '')).strip().lower()
@@ -1589,6 +1632,8 @@ class PartyResource(Resource):
         if self.kind == 'customer':
             r.update({
                 'customer_type': getattr(o, 'customer_type', 'business'),
+                'first_name': getattr(o, 'first_name', ''),
+                'last_name': getattr(o, 'last_name', ''),
                 'customer_language': getattr(o, 'customer_language', 'English'),
                 'place_of_supply': getattr(o, 'place_of_supply', o.state),
                 'shipping_address': o.shipping_address,
@@ -1622,16 +1667,84 @@ class CustomerResource(PartyResource):
     name = 'customers'
     model = Customer
     kind = 'customer'
-    csv_cols = [('Name', 'name'), ('Company', 'company'), ('Email', 'email'), ('Phone', 'phone'), ('State', 'state'),
-                ('Status', 'status'), ('GSTIN', 'gstin'), ('PAN', 'pan'), ('Billing Address', 'billing_address'), ('City', 'billing_city'),
-                ('Pincode', 'billing_pincode'), ('Payment terms (days)', 'payment_terms'), ('Opening Balance', 'opening_balance')]
+    csv_cols = [(field['csv_header'], field['key']) for field in CUSTOMER_IMPORT_FIELDS]
 
     def get_template_sample(self):
-        return ['Acme Infotech Ltd', 'Acme Infotech Private Limited', 'accounts@acmeinfotech.in', '9876543210', 'Karnataka', '29AABCA1234B1Z5', 'AABCA1234B', '123 MG Road', 'Bengaluru', '560001', '30', '0.00']
+        return [
+            'Acme Infotech Ltd', 'Acme Infotech Private Limited', 'accounts@acmeinfotech.in',
+            '9876543210', 'Karnataka', 'Active', '29AABCA1234B1ZD', 'AABCA1234B',
+            '123 MG Road', 'Bengaluru', 'India', '560001', '30', '0.00', 'Asha', 'Nair',
+            'Asha Nair', 'Business', 'Registered Business - Regular', 'Karnataka',
+        ]
+
+    def prepare_import_record(self, rec):
+        source_record = dict(rec)
+        super().prepare_import_record(rec)
+        prepared = prepare_customer_import_record(source_record, rec)
+        rec.clear()
+        rec.update(prepared)
+
+    def preview_import_records(self, records):
+        rows = []
+        valid_count = 0
+        warning_count = 0
+        invalid_count = 0
+        for index, raw in enumerate(records):
+            try:
+                record = self.normalize_record(raw)
+                errors = record.pop('_import_errors', [])
+                warnings = record.pop('_import_warnings', [])
+                suggestions = record.pop('_import_suggestions', {})
+                requires_confirmation = record.pop('_import_requires_confirmation', False)
+                record.pop('import_review_confirmed', None)
+                record['import_review_required'] = requires_confirmation
+                confirmed = isinstance(raw, dict) and raw.get('import_review_confirmed') is True
+                if errors:
+                    status = 'invalid'
+                    invalid_count += 1
+                elif requires_confirmation and not confirmed:
+                    status = 'warning'
+                    warning_count += 1
+                else:
+                    status = 'valid'
+                    valid_count += 1
+                rows.append({
+                    'row': index + 1,
+                    'record': record,
+                    'status': status,
+                    'errors': errors,
+                    'warnings': warnings,
+                    'suggestions': suggestions,
+                    'requires_confirmation': requires_confirmation,
+                    'confirmed': confirmed,
+                })
+            except Exception as exc:
+                invalid_count += 1
+                rows.append({
+                    'row': index + 1,
+                    'record': raw if isinstance(raw, dict) else {},
+                    'status': 'invalid',
+                    'errors': [str(exc)],
+                    'warnings': [],
+                    'suggestions': {},
+                    'requires_confirmation': True,
+                    'confirmed': False,
+                })
+        return {
+            'rows': rows,
+            'counts': {
+                'total': len(rows),
+                'valid': valid_count,
+                'warning': warning_count,
+                'invalid': invalid_count,
+            },
+        }
 
     def extra(self, c, data):
         return {
             'customer_type': c.choice('customer_type', ['business', 'individual'], default='business'),
+            'first_name': c.text('first_name', max_len=100),
+            'last_name': c.text('last_name', max_len=100),
             'customer_language': c.text('customer_language', max_len=40, default='English'),
             'place_of_supply': c.text('place_of_supply', max_len=80),
             'shipping_address': c.text('shipping_address', max_len=1000),
