@@ -862,9 +862,27 @@
         },
         {
           "key": "enableProjectsTimesheets",
-          "label": "Enable Projects & Billable Timesheets",
+          "label": "Enable Projects",
           "type": "toggle",
-          "help": "Track IT consulting hours, sprint milestones, and billable staff rates."
+          "help": "Keep Projects available. Tasks, milestones, and timesheets are controlled independently below."
+        },
+        {
+          "key": "enableTasks",
+          "label": "Enable Tasks",
+          "type": "toggle",
+          "help": "Show or hide Tasks under Time Tracking without changing project records."
+        },
+        {
+          "key": "enableMilestones",
+          "label": "Enable Milestones",
+          "type": "toggle",
+          "help": "Show or hide Milestones under Time Tracking without changing project records."
+        },
+        {
+          "key": "enableTimesheets",
+          "label": "Enable Timesheets",
+          "type": "toggle",
+          "help": "Show or hide Timesheets under Time Tracking without changing time entries."
         },
         {
           "key": "enableBillsOfEntry",

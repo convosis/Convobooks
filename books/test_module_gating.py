@@ -6,7 +6,8 @@ from django.utils import timezone
 
 from books.models import (
     Organization, UserProfile, Customer, Quote, SalesOrder,
-    DeliveryChallan, RetainerInvoice, Project, TimeLog, AuditLog,
+    DeliveryChallan, RetainerInvoice, Project, ProjectTask, ProjectMilestone,
+    TimeLog, AuditLog,
     CustomField
 )
 from books.features.module_gating import (
@@ -65,9 +66,103 @@ class ModuleGatingTestCase(TestCase):
         self.assertTrue(em['delivery_challans'])
         self.assertTrue(em['retainer_invoices'])
         self.assertTrue(em['projects'])
-        self.assertTrue(em['timesheets'])
+        self.assertFalse(em['tasks'])
+        self.assertFalse(em['milestones'])
+        self.assertFalse(em['timesheets'])
         self.assertFalse(em['bills_of_entry'])
         self.assertFalse(em['payment_retention'])
+
+    def test_time_tracking_submodules_default_disabled_and_independent(self):
+        self.org.general_settings = {}
+        self.org.save(update_fields=['general_settings'])
+
+        modules = get_organization_enabled_modules(self.org)
+        self.assertTrue(modules['projects'])
+        self.assertFalse(modules['tasks'])
+        self.assertFalse(modules['milestones'])
+        self.assertFalse(modules['timesheets'])
+
+        response = self.client.get('/api/settings/enterprise/preferences/generalModules/')
+        self.assertEqual(response.status_code, 200)
+        for key in ('enableTasks', 'enableMilestones', 'enableTimesheets'):
+            self.assertFalse(response.json()['values'][key])
+
+        project = Project.objects.create(organization=self.org, name='Existing project')
+        task = ProjectTask.objects.create(
+            organization=self.org, project=project, name='Existing task'
+        )
+        milestone = ProjectMilestone.objects.create(
+            organization=self.org, project=project, name='Existing milestone',
+            amount=Decimal('100.00'),
+        )
+        time_log = TimeLog.objects.create(
+            organization=self.org, project=project, task_record=task,
+            date=timezone.localdate(), hours=Decimal('1.00'), task='Existing work',
+        )
+
+        for key, expected_modules in (
+            ('enableTasks', {'tasks': True, 'milestones': False, 'timesheets': False}),
+            ('enableMilestones', {'tasks': True, 'milestones': True, 'timesheets': False}),
+            ('enableTimesheets', {'tasks': True, 'milestones': True, 'timesheets': True}),
+        ):
+            response = self.client.patch(
+                '/api/settings/enterprise/preferences/generalModules/',
+                data=json.dumps({'values': {key: True}}),
+                content_type='application/json',
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            for module_key, expected_enabled in expected_modules.items():
+                self.assertEqual(
+                    response.json()['enabled_modules'][module_key],
+                    expected_enabled,
+                )
+
+        enabled = response.json()['enabled_modules']
+        self.assertTrue(enabled['projects'])
+        self.assertTrue(enabled['tasks'])
+        self.assertTrue(enabled['milestones'])
+        self.assertTrue(enabled['timesheets'])
+
+        response = self.client.patch(
+            '/api/settings/enterprise/preferences/generalModules/',
+            data=json.dumps({'values': {'enableMilestones': False}}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()['enabled_modules']['tasks'])
+        self.assertFalse(response.json()['enabled_modules']['milestones'])
+        self.assertTrue(response.json()['enabled_modules']['timesheets'])
+        persisted_response = self.client.get(
+            '/api/settings/enterprise/preferences/generalModules/'
+        )
+        self.assertEqual(persisted_response.status_code, 200)
+        self.assertFalse(persisted_response.json()['values']['enableMilestones'])
+        self.assertTrue(persisted_response.json()['values']['enableTasks'])
+        self.assertTrue(persisted_response.json()['values']['enableTimesheets'])
+
+        self.org.refresh_from_db()
+        self.assertEqual(Project.objects.filter(pk=project.pk).count(), 1)
+        self.assertEqual(ProjectTask.objects.filter(pk=task.pk).count(), 1)
+        self.assertEqual(ProjectMilestone.objects.filter(pk=milestone.pk).count(), 1)
+        self.assertEqual(TimeLog.objects.filter(pk=time_log.pk).count(), 1)
+
+        other_org = Organization.objects.create(name='Other Time Tracking Tenant')
+        other_user = User.objects.create_user(
+            username='other_time_admin', password='testpassword123'
+        )
+        UserProfile.objects.create(
+            user=other_user, organization=other_org, role=UserProfile.ADMIN
+        )
+        other_client = Client()
+        other_client.force_login(other_user)
+        other_response = other_client.get(
+            '/api/settings/enterprise/preferences/generalModules/'
+        )
+        self.assertEqual(other_response.status_code, 200)
+        other_values = other_response.json()['values']
+        self.assertFalse(other_values['enableTasks'])
+        self.assertFalse(other_values['enableMilestones'])
+        self.assertFalse(other_values['enableTimesheets'])
 
     def test_is_module_enabled(self):
         self.assertTrue(is_module_enabled(self.org, 'quotes'))

@@ -4942,12 +4942,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
           <button class="btn" type="button" data-act="close" title="Close details" aria-label="Close details">✕</button>
         </div>
       </div>
-      ${(inv && (d.status === 'Overdue' || num(d.balance) > 0)) ? `
-        <div style="margin:0 24px 16px;font-size:12px;color:#475569;display:flex;align-items:center;gap:6px;">
-          <i class="fa-regular fa-file-lines" style="color:#64748b;"></i>
-          <span>Get paid faster by <a href="#/settings" style="color:#2563eb;text-decoration:none;">setting up payment gateways</a> or <a href="#/banking" style="color:#2563eb;text-decoration:none;">Display a UPI QR code</a>.</span>
-        </div>
-      ` : (isQuote && d.status === 'draft') ? `
+      ${(isQuote && d.status === 'draft') ? `
         <div class="whats-next-banner" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:12px 18px;margin:16px 24px 8px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#1e3a8a;">
             <span style="font-size:16px;">✨</span>

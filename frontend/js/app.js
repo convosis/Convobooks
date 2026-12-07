@@ -359,7 +359,9 @@ function isNavSubmoduleEnabled(groupKey, childTitle) {
     if (s === 'delivery-challans' && em.delivery_challans === false) return false;
     if (s === 'retainer-invoices' && em.retainer_invoices === false) return false;
   } else if (groupKey === 'time') {
-    if ((s === 'projects' || s === 'tasks' || s === 'milestones') && em.projects === false) return false;
+    if (s === 'projects' && em.projects === false) return false;
+    if (s === 'tasks' && em.tasks === false) return false;
+    if (s === 'milestones' && em.milestones === false) return false;
     if (s === 'timesheets' && em.timesheets === false) return false;
   }
   return true;
@@ -437,13 +439,17 @@ function route() {
     'sales/delivery-challans': { key: 'delivery_challans', name: 'Delivery Challans' },
     'sales/retainer-invoices': { key: 'retainer_invoices', name: 'Retainer Invoices' },
     'time/projects': { key: 'projects', name: 'Projects' },
-    'time/tasks': { key: 'projects', name: 'Project Tasks' },
-    'time/milestones': { key: 'projects', name: 'Project Milestones' },
-    'time/timesheets': { key: 'timesheets', name: 'Timesheets' },
+    'time/tasks': { key: 'tasks', name: 'Tasks', redirect: '#/time/projects' },
+    'time/milestones': { key: 'milestones', name: 'Milestones', redirect: '#/time/projects' },
+    'time/timesheets': { key: 'timesheets', name: 'Timesheets', redirect: '#/time/projects' },
   };
   for (const [prefix, modInfo] of Object.entries(directModuleCheck)) {
     if (h === prefix || h.startsWith(prefix + '/')) {
       if (window.APP && window.APP.org && window.APP.org.enabled_modules && window.APP.org.enabled_modules[modInfo.key] === false) {
+        if (modInfo.redirect) {
+          location.hash = modInfo.redirect;
+          return;
+        }
         root.innerHTML = `
           <div class="bc">Home / Gating / Locked</div>
           <div class="card" style="padding:40px;text-align:center;margin-top:20px;border-left:4px solid var(--warn,#f59e0b);">
