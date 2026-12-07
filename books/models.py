@@ -816,7 +816,7 @@ class JournalItem(models.Model):
 class LockDate(models.Model):
     """Enforce transaction locking prior to this date for compliance and auditing."""
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='lock_dates')
-    lock_date = models.DateField()
+    lock_date = models.DateField(null=True, blank=True)
     reason = models.CharField(max_length=255, blank=True, default='Books closed for accounting period')
     updated_at = models.DateTimeField(auto_now=True)
     locked_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
@@ -3011,10 +3011,12 @@ class Budget(models.Model):
     APPROVAL_STATUSES = [('draft', 'Draft'), ('submitted', 'Submitted'), ('approved', 'Approved'), ('rejected', 'Rejected')]
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='budgets')
     name = models.CharField(max_length=150)
-    financial_year = models.CharField(max_length=10)
+    financial_year = models.CharField(max_length=30)
     period = models.CharField(max_length=20, choices=PERIODS)
     period_start = models.DateField()
     account = models.ForeignKey(Account, null=True, blank=True, on_delete=models.PROTECT, related_name='budgets')
+    account_ids = models.JSONField(default=list, blank=True)
+    business_location = models.ForeignKey('Branch', null=True, blank=True, on_delete=models.SET_NULL, related_name='budgets')
     project = models.ForeignKey(Project, null=True, blank=True, on_delete=models.PROTECT, related_name='budgets')
     budget_amount = models.DecimalField(**MONEY)
     actual_amount = models.DecimalField(default=Decimal('0.00'), **MONEY)

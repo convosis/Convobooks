@@ -63,11 +63,11 @@ from .models import (
     Bill, BillAllocation, BillLine,
     Branch, BusinessLocation, CreditNote, CreditNoteLine, CurrencySetting, CustomField, Customer, CustomerComment, CustomerPortalAccess, DeliveryChallan,
     DeliveryChallanLine, DocumentFolder, DocumentNumberAllocation, DocumentNumberSeries, EInvoiceRecord, EWayBill, Expense, ExpenseComment, ExpenseSavedView, ExpenseSettings, FinancialAnomaly,
-    GSTRReturn, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem, LockDate,
+    GSTRReturn, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem, LockDate, Role,
     ManagedDocument, MODES, Organization, CommunicationEvent, PaymentMade, PaymentReceived, PaymentTermSetting, PaymentTransaction,
     PriceList, Project, ProjectMilestone, ProjectStaff, ProjectTask, ProjectTaskAssignment,
     PDFTemplate, PDFTemplateTheme, PurchaseOrder, PurchaseOrderLine, Quote, QuoteLine, ReceivedAllocation, RecurringInvoice,
-    RetainerInvoice, RetainerInvoiceAllocation, RetainerInvoiceLine, RetainerPayment, Role, SalesOrder,
+    RetainerInvoice, RetainerInvoiceAllocation, RetainerInvoiceLine, RetainerPayment, SalesOrder,
     SalesOrderLine, SecurityBackupRecord, Sequence, StockMovement, SubscriptionInvoice, TenantSubscription, TimeLog, UserInvitation, UserProfile, OTPVerification, Vendor, VendorCredit,
     VendorCreditLine, VendorPortalAccess, Warehouse, WebhookConfig, WorkflowRule,
     FixedAsset, DepreciationEntry, Budget, RecurringBill, RecurringExpense, ExchangeRate,
@@ -3746,7 +3746,10 @@ class DocResource(Resource):
     def _create(self, data, user, user_org):
         services.check_subscription_limits(user_org, 'record')
         head, lines = self.parse(data, user=user, user_org=user_org)
-        services.check_transaction_lock(head['date'], org=user_org)
+        services.check_transaction_lock(
+            head['date'], org=user_org,
+            module='purchases' if self.Model is Bill else 'sales',
+        )
         if self.Model is Bill:
             obj = Bill(
                 organization=user_org,
@@ -3830,7 +3833,10 @@ class DocResource(Resource):
             data['billing_address_data'] = obj.billing_address_data or self._customer_address_snapshot(getattr(obj, self.party_attr, None), 'billing')
         if hasattr(obj, 'shipping_address_data') and 'shipping_address_data' not in data:
             data['shipping_address_data'] = obj.shipping_address_data or self._customer_address_snapshot(getattr(obj, self.party_attr, None), 'shipping')
-        services.check_transaction_lock(obj.date, org=user_org)
+        services.check_transaction_lock(
+            obj.date, org=user_org,
+            module='purchases' if self.Model is Bill else 'sales',
+        )
         if isinstance(obj, Invoice) and obj.source_delivery_challan_id:
             raise ApiError(409, 'Edit the delivery challan and recreate its draft invoice to preserve the source quantities.')
         submitted_number = str(data.get('number') or '').strip()
@@ -3846,7 +3852,10 @@ class DocResource(Resource):
             elif not is_inv and not is_ret and obj.status == 'open':
                 services.apply_stock(obj, -1, 'purchase_void', user)
             head, lines = self.parse(data, user=user, user_org=user_org, current=obj)
-            services.check_transaction_lock(head['date'], org=user_org)
+            services.check_transaction_lock(
+                head['date'], org=user_org,
+                module='purchases' if self.Model is Bill else 'sales',
+            )
             self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
             if is_inv and obj.status == 'sent':
                 services.apply_stock(obj, -1, 'sale', user)
@@ -3854,11 +3863,17 @@ class DocResource(Resource):
                 services.apply_stock(obj, +1, 'purchase', user)
             return
         head, lines = self.parse(data, user=user, user_org=user_org, current=obj)
-        services.check_transaction_lock(head['date'], org=user_org)
+        services.check_transaction_lock(
+            head['date'], org=user_org,
+            module='purchases' if self.Model is Bill else 'sales',
+        )
         self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
 
     def destroy(self, obj):
-        services.check_transaction_lock(obj.date)
+        services.check_transaction_lock(
+            obj.date, org=obj.organization,
+            module='purchases' if self.Model is Bill else 'sales',
+        )
         if isinstance(obj, Quote):
             obj = Quote.objects.select_for_update().get(
                 pk=obj.pk, organization_id=obj.organization_id
@@ -5232,7 +5247,10 @@ class PaymentResource(Resource):
         mod_name = getattr(self, 'module_key', None) or (getattr(self, 'name', '') or '').replace('-', '_')
         cf_data = _clean_module_custom_fields(c, user_org, user, mod_name)
         c.done()
-        services.check_transaction_lock(out['date'], org=user_org)
+        services.check_transaction_lock(
+            out['date'], org=user_org,
+            module='sales' if self.Model is PaymentReceived else 'purchases',
+        )
         extra = {}
         if hasattr(self.Model, 'organization'):
             extra['organization'] = user_org
@@ -5368,7 +5386,10 @@ class PaymentResource(Resource):
             setattr(obj, self.party_attr, party)
         if 'date' in data:
             dt = c.date('date', required=True)
-            services.check_transaction_lock(dt)
+            services.check_transaction_lock(
+                dt, org=user_org,
+                module='sales' if self.Model is PaymentReceived else 'purchases',
+            )
             obj.date = dt
         if 'mode' in data:
             obj.mode = c.choice('mode', MODE_KEYS, default=obj.mode)
@@ -5476,7 +5497,10 @@ class PaymentResource(Resource):
         return obj
 
     def destroy(self, obj):
-        services.check_transaction_lock(obj.date)
+        services.check_transaction_lock(
+            obj.date, org=obj.organization,
+            module='sales' if self.Model is PaymentReceived else 'purchases',
+        )
         with transaction.atomic():
             affected_docs = []
             for a in obj.allocations.all():
@@ -5731,7 +5755,7 @@ class PaymentReceivedResource(PaymentResource):
                 c.err('thank_you_recipients', 'Recipients must be customer email addresses.')
         c.done()
 
-        services.check_transaction_lock(date, org=org)
+        services.check_transaction_lock(date, org=org, module='sales')
         if payment_type == 'customer_advance' and income_tds:
             raise ApiError(400, 'Income TDS applies to invoice payments, not customer advances.', {
                 'income_tds': 'Turn off Income TDS for a customer advance.'
@@ -6232,7 +6256,7 @@ class PaymentReceivedResource(PaymentResource):
         return result
 
     def destroy(self, obj):
-        services.check_transaction_lock(obj.date, org=obj.organization)
+        services.check_transaction_lock(obj.date, org=obj.organization, module='accountant')
         if getattr(obj, 'draft_data', None):
             draft_lines = obj.draft_data.get('lines', [])
             posting_items = []
@@ -6895,6 +6919,31 @@ def stock_move_action_view(request):
                                  reason=reason, notes=notes)
     return j(StockMovementResource().row(mv))
 
+def _custom_account_view_is_visible(view, user):
+    if view.created_by_id == user.pk or view.visibility == 'everyone':
+        return True
+    if view.visibility != 'only_selected_users':
+        return False
+    profile = getattr(user, 'profile', None)
+    shared_roles = {str(value) for value in (view.shared_role_ids or [])}
+    return (
+        str(user.pk) in {str(value) for value in (view.shared_user_ids or [])}
+        or bool(profile and (
+            str(profile.role) in shared_roles
+            or (profile.custom_role_id and str(profile.custom_role_id) in shared_roles)
+        ))
+    )
+
+
+def _custom_account_view_is_manageable(view, user):
+    profile = getattr(user, 'profile', None)
+    return (
+        view.created_by_id == user.pk
+        or user.is_superuser
+        or bool(profile and profile.role == UserProfile.ADMIN)
+    )
+
+
 class AccountResource(Resource):
     name = 'accounts'
     model = Account
@@ -6936,27 +6985,65 @@ class AccountResource(Resource):
             qs = qs.filter(account_type=v)
         elif v.startswith('custom_'):
             try:
-                cv_id = int(v.split('_')[1])
-                cv = CustomAccountView.objects.filter(pk=cv_id).first()
-                if cv and cv.criteria:
-                    for cr in cv.criteria:
-                        fld = cr.get('field')
-                        comp = cr.get('comparator', 'is')
-                        val = cr.get('value', '')
-                        if fld == 'name':
-                            if comp == 'contains': qs = qs.filter(name__icontains=val)
-                            elif comp == 'starts_with': qs = qs.filter(name__istartswith=val)
-                            elif comp == 'is': qs = qs.filter(name__iexact=val)
-                            elif comp == 'is_not': qs = qs.exclude(name__iexact=val)
-                        elif fld == 'code':
-                            if comp == 'contains': qs = qs.filter(code__icontains=val)
-                            elif comp == 'starts_with': qs = qs.filter(code__istartswith=val)
-                            elif comp == 'is': qs = qs.filter(code__iexact=val)
-                        elif fld == 'account_type':
-                            if comp == 'is': qs = qs.filter(account_type__iexact=val)
-                            elif comp == 'is_not': qs = qs.exclude(account_type__iexact=val)
-            except Exception:
-                pass
+                cv_id = int(v.split('_', 1)[1])
+            except (TypeError, ValueError):
+                return qs.none()
+            org = get_user_org(request.user, request)
+            cv = CustomAccountView.objects.filter(pk=cv_id, organization=org).first()
+            if not cv or not _custom_account_view_is_visible(cv, request.user):
+                return qs.none()
+            criteria = cv.criteria if isinstance(cv.criteria, list) else []
+            criteria_queries = []
+            lookup_fields = {
+                'name': 'name',
+                'code': 'code',
+                'account_type': 'account_type',
+                'description': 'description',
+                'parent_name': 'parent__name',
+                'is_system': 'is_system',
+                'active': 'active',
+            }
+            for criterion in criteria:
+                if not isinstance(criterion, dict):
+                    continue
+                field = lookup_fields.get(criterion.get('field'))
+                comparator = criterion.get('comparator', 'is')
+                value = criterion.get('value', '')
+                if not field or comparator not in {
+                    'is', 'is_not', 'contains', 'does_not_contain',
+                    'starts_with', 'ends_with', 'is_empty', 'is_not_empty',
+                }:
+                    continue
+                if comparator in ('is_empty', 'is_not_empty'):
+                    query = Q(**{field + '__exact': ''}) | Q(**{field + '__isnull': True})
+                    if comparator == 'is_not_empty':
+                        query = ~query
+                elif field in ('is_system', 'active'):
+                    truthy = str(value).strip().lower() in ('true', '1', 'yes')
+                    query = Q(**{field: truthy})
+                    if comparator == 'is_not':
+                        query = ~query
+                else:
+                    lookup = {
+                        'is': 'iexact',
+                        'is_not': 'iexact',
+                        'contains': 'icontains',
+                        'does_not_contain': 'icontains',
+                        'starts_with': 'istartswith',
+                        'ends_with': 'iendswith',
+                    }[comparator]
+                    query = Q(**{field + '__' + lookup: str(value)})
+                    if comparator in ('is_not', 'does_not_contain'):
+                        query = ~query
+                criteria_queries.append(query)
+            if criteria_queries:
+                combined = criteria_queries[0]
+                for criterion_query in criteria_queries[1:]:
+                    if cv.criteria_pattern == 'or':
+                        combined |= criterion_query
+                    else:
+                        combined &= criterion_query
+                qs = qs.filter(combined)
         a = request.GET.get('active')
         if a in ('0', '1'):
             qs = qs.filter(active=(a == '1'))
@@ -7091,6 +7178,19 @@ class CustomAccountViewResource(Resource):
     def base_qs(self):
         return CustomAccountView.objects.all()
 
+    def filter_qs(self, qs, request):
+        visible_ids = [
+            view.pk for view in qs
+            if _custom_account_view_is_visible(view, request.user)
+        ]
+        return qs.filter(pk__in=visible_ids)
+
+    def get_object(self, pk, request=None):
+        obj = super().get_object(pk, request)
+        if request and not _custom_account_view_is_visible(obj, request.user):
+            raise ApiError(404, 'Not found.')
+        return obj
+
     def row(self, o):
         return {
             'id': o.pk,
@@ -7123,19 +7223,15 @@ class CustomAccountViewResource(Resource):
         return out
 
     def create(self, data, user):
-        c = self.clean(data)
-        user_org = get_user_org(user)
-        return CustomAccountView.objects.create(organization=user_org, created_by=user, **c)
+        raise ApiError(405, 'Use the Accountant custom account views endpoint.')
 
     def update(self, obj, data, user):
-        c = self.clean(data)
-        for k, v in c.items():
-            setattr(obj, k, v)
-        obj.save()
-        return obj
+        if not _custom_account_view_is_manageable(obj, user):
+            raise ApiError(403, 'Only the view owner or an administrator can edit this custom view.')
+        raise ApiError(405, 'Use the Accountant custom account views endpoint.')
 
     def destroy(self, obj):
-        obj.delete()
+        raise ApiError(405, 'Use the Accountant custom account views endpoint.')
 
 
 class JournalResource(Resource):
@@ -7358,7 +7454,7 @@ class JournalResource(Resource):
         c = Cleaner(data)
         if 'date' in data:
             obj.date = c.date('date', required=True)
-            services.check_transaction_lock(obj.date, org=obj.organization)
+            services.check_transaction_lock(obj.date, org=obj.organization, module='accountant')
         if 'reference' in data:
             obj.reference = c.text('reference', max_len=80)
         if 'notes' in data:
@@ -7454,7 +7550,7 @@ class JournalResource(Resource):
             draft_lines = (getattr(obj, 'draft_data', {}) or {}).get('lines', [])
             if not isinstance(draft_lines, list):
                 raise ApiError(400, 'Draft journal lines are invalid.')
-            services.check_transaction_lock(obj.date, org=obj.organization)
+            services.check_transaction_lock(obj.date, org=obj.organization, module='accountant')
             publish_items = []
             total_debit = Z
             total_credit = Z
@@ -7549,7 +7645,7 @@ class JournalResource(Resource):
         )
         if getattr(obj, 'status', 'published') == 'published':
             raise ApiError(409, 'Published journals cannot be deleted. Create a reversal journal instead.')
-        services.check_transaction_lock(obj.date, org=obj.organization)
+        services.check_transaction_lock(obj.date, org=obj.organization, module='accountant')
         obj.items.all().delete()
         obj.delete()
 
@@ -8980,7 +9076,7 @@ class SalesOrderResource(Resource):
         return so
 
     def update(self, obj, data, user):
-        services.check_transaction_lock(obj.date)
+        services.check_transaction_lock(obj.date, org=obj.organization, module='sales')
         if obj.status == 'void':
             raise ApiError(409, 'Void sales orders cannot be edited.')
         c = Cleaner(data)
@@ -8992,7 +9088,7 @@ class SalesOrderResource(Resource):
             obj.customer = cust
         if 'date' in data and data['date']:
             obj.date = c.date('date', required=True)
-            services.check_transaction_lock(obj.date)
+            services.check_transaction_lock(obj.date, org=obj.organization, module='sales')
         if 'expected_shipment_date' in data:
             obj.expected_shipment_date = c.date('expected_shipment_date')
         if 'due_date' in data:
@@ -10610,7 +10706,7 @@ class ExpenseResource(Resource):
         user_org = obj.organization or get_user_org(user)
         if not user_org:
             raise ApiError(403, 'An active organization is required to edit an expense.')
-        services.check_transaction_lock(obj.date, org=user_org)
+        services.check_transaction_lock(obj.date, org=user_org, module='purchases')
         state = {
             'number': obj.number,
             'date': obj.date.isoformat(),
@@ -10785,7 +10881,7 @@ class ExpenseResource(Resource):
     def destroy(self, obj):
         if obj.invoice_id:
             raise ApiError(409, 'An expense included on a project invoice cannot be deleted.')
-        services.check_transaction_lock(obj.date, org=obj.organization)
+        services.check_transaction_lock(obj.date, org=obj.organization, module='purchases')
         services.reverse_expense_bank_transaction(obj)
         Journal.objects.filter(
             organization=obj.organization, reference=obj.number, entry_type='expense'
@@ -13001,7 +13097,7 @@ class DeliveryChallanResource(Resource):
         item = Item.objects.select_for_update().get(pk=line.item_id, organization=obj.organization)
         if item.item_type != Item.GOODS or not item.track_inventory:
             return
-        services.check_transaction_lock(obj.date, org=obj.organization)
+        services.check_transaction_lock(obj.date, org=obj.organization, module='sales')
         source = line.warehouse or obj.source_warehouse or item.warehouse
         source_code = line.warehouse_code or (source.code if source else item.warehouse_code)
         if obj.challan_type == 'relocating_goods':
@@ -14720,12 +14816,48 @@ class BudgetResource(Resource):
     search_fields = ('name', 'financial_year')
     default_ordering = ('-period_start', 'name')
 
+    def _account_ids(self, budget):
+        stored_ids = budget.account_ids if isinstance(budget.account_ids, list) else []
+        if stored_ids:
+            return [int(value) for value in stored_ids if str(value).isdigit()]
+        return [budget.account_id] if budget.account_id else []
+
+    def _period_end(self, budget):
+        period_months = {'monthly': 1, 'quarterly': 3, 'half_yearly': 6, 'annual': 12}
+        month_index = budget.period_start.year * 12 + budget.period_start.month - 1 + period_months[budget.period]
+        end_year, end_month_index = divmod(month_index, 12)
+        return datetime.date(end_year, end_month_index + 1, 1) - timedelta(days=1)
+
+    def _actual_amount(self, budget):
+        account_ids = self._account_ids(budget)
+        if not account_ids:
+            return Z
+        accounts = Account.objects.filter(
+            organization=budget.organization, pk__in=account_ids
+        )
+        actual = Z
+        for account in accounts:
+            items = JournalItem.objects.filter(
+                account=account,
+                journal__organization=budget.organization,
+                journal__status='published',
+                journal__date__range=(budget.period_start, self._period_end(budget)),
+            )
+            if budget.business_location_id:
+                items = items.filter(journal__business_location_id=budget.business_location_id)
+            totals = items.aggregate(debit=Sum('debit'), credit=Sum('credit'))
+            debit = totals['debit'] or Z
+            credit = totals['credit'] or Z
+            actual += debit - credit if account.account_type in ('asset', 'expense') else credit - debit
+        return q2(actual)
+
     def row(self, o):
-        actual = o.actual_amount
+        actual = self._actual_amount(o)
         return {
             'id': o.pk, 'name': o.name, 'financial_year': o.financial_year,
             'period': o.period, 'period_start': o.period_start,
-            'account_id': o.account_id, 'project_id': o.project_id,
+            'account_id': o.account_id, 'account_ids': self._account_ids(o),
+            'business_location_id': o.business_location_id, 'project_id': o.project_id,
             'budget_amount': o.budget_amount, 'actual_amount': actual,
             'variance': o.budget_amount - actual, 'revision': o.revision,
             'approval_status': o.approval_status,
@@ -14734,17 +14866,42 @@ class BudgetResource(Resource):
     def create(self, data, user):
         c = Cleaner(data)
         name = c.text('name', required=True, max_len=150)
-        financial_year = c.text('financial_year', required=True, max_len=10)
+        financial_year = c.text('financial_year', required=True, max_len=30)
         period = c.choice('period', ['monthly', 'quarterly', 'half_yearly', 'annual'], required=True)
         period_start = c.date('period_start', required=True)
-        budget_amount = c.number('budget_amount', required=True)
-        account_id = data.get('account') or data.get('account_id')
+        budget_amount = c.number('budget_amount', required=True, lo=Z)
+        account_ids = data.get('account_ids')
+        if account_ids is None:
+            account_id = data.get('account') or data.get('account_id')
+            account_ids = [account_id] if account_id else []
+        if not isinstance(account_ids, list):
+            raise ApiError(400, 'Account IDs must be a list.')
+        try:
+            account_ids = list(dict.fromkeys(int(value) for value in account_ids))
+        except (TypeError, ValueError):
+            raise ApiError(400, 'Select valid accounts for the budget.')
+        location_id = c.integer('business_location_id', lo=1)
         project_id = data.get('project') or data.get('project_id')
         c.done()
         org = get_user_org(user)
+        accounts = list(Account.objects.filter(
+            organization=org, pk__in=account_ids, active=True, children__isnull=True
+        ))
+        if len(accounts) != len(account_ids):
+            raise ApiError(400, 'Select active posting accounts in your organization.')
+        location = BusinessLocation.objects.filter(
+            organization=org, pk=location_id, active=True
+        ).first() if location_id else None
+        if location_id and not location:
+            raise ApiError(400, 'Select an active location in your organization.')
+        project = Project.objects.filter(organization=org, pk=project_id).first() if project_id else None
+        if project_id and not project:
+            raise ApiError(400, 'Select a project in your organization.')
         budget = Budget.objects.create(
             organization=org, name=name, financial_year=financial_year, period=period,
-            period_start=period_start, account_id=account_id or None, project_id=project_id or None,
+            period_start=period_start, account=accounts[0] if accounts else None,
+            account_ids=account_ids, business_location=location,
+            project=project,
             budget_amount=budget_amount,
         )
         services.log_audit(user, 'create', 'Budget', budget.pk, f"Created budget {budget.name}",
@@ -14752,18 +14909,47 @@ class BudgetResource(Resource):
         return budget
 
     def update(self, obj, data, user):
+        c = Cleaner(data)
         if 'name' in data:
-            obj.name = Cleaner(data).text('name', required=True, max_len=150)
+            obj.name = c.text('name', required=True, max_len=150)
+        if 'financial_year' in data:
+            obj.financial_year = c.text('financial_year', required=True, max_len=30)
+        if 'period' in data:
+            obj.period = c.choice('period', ['monthly', 'quarterly', 'half_yearly', 'annual'], required=True)
+        if 'period_start' in data:
+            obj.period_start = c.date('period_start', required=True)
+        if 'account_ids' in data:
+            if not isinstance(data['account_ids'], list):
+                raise ApiError(400, 'Account IDs must be a list.')
+            try:
+                account_ids = list(dict.fromkeys(int(value) for value in data['account_ids']))
+            except (TypeError, ValueError):
+                raise ApiError(400, 'Select valid accounts for the budget.')
+            accounts = list(Account.objects.filter(
+                organization=obj.organization, pk__in=account_ids,
+                active=True, children__isnull=True
+            ))
+            if len(accounts) != len(account_ids):
+                raise ApiError(400, 'Select active posting accounts in your organization.')
+            obj.account_ids = account_ids
+            obj.account = accounts[0] if accounts else None
+        if 'business_location_id' in data:
+            location_id = c.integer('business_location_id', lo=1)
+            location = BusinessLocation.objects.filter(
+                organization=obj.organization, pk=location_id, active=True
+            ).first() if location_id else None
+            if location_id and not location:
+                raise ApiError(400, 'Select an active location in your organization.')
+            obj.business_location = location
         if 'budget_amount' in data:
-            obj.budget_amount = q2(data['budget_amount'])
-        if 'actual_amount' in data:
-            obj.actual_amount = q2(data['actual_amount'])
+            obj.budget_amount = c.number('budget_amount', required=True, lo=Z)
         if 'revision' in data:
             obj.revision = max(int(data['revision'] or 1), 1)
         if 'approval_status' in data:
             if data['approval_status'] not in ('draft', 'submitted', 'approved', 'rejected'):
                 raise ApiError(400, 'Invalid budget approval status.')
             obj.approval_status = data['approval_status']
+        c.done()
         obj.save()
         services.log_audit(user, 'update', 'Budget', obj.pk, f"Updated budget {obj.name}",
                            org=obj.organization, module='accounting', submodule='budgets')
@@ -19494,11 +19680,12 @@ def transaction_locking_view(request):
     if request.method == 'GET':
         org = get_user_org(request.user, request)
         lock = LockDate.get_lock(org=org)
+        module_locks = lock.module_locks if lock and isinstance(lock.module_locks, dict) else {}
         return j({
-            'is_locked': bool(lock and lock.lock_date),
+            'is_locked': bool(lock and (lock.lock_date or module_locks)),
             'lock_date': lock.lock_date if lock else None,
             'reason': lock.reason if lock else '',
-            'module_locks': lock.module_locks if lock else {},
+            'module_locks': module_locks,
             'history': lock.lock_history if lock else [],
         })
     if request.method == 'POST':
@@ -19506,56 +19693,106 @@ def transaction_locking_view(request):
         c = Cleaner(d)
         ld = c.date('lock_date')
         reason = c.text('reason', default='Books closed for accounting period', max_len=255)
-        module_locks = d.get('module_locks')
+        scope = str(d.get('module') or '').strip().lower()
+        module_locks_input = d.get('module_locks')
         c.done()
+        allowed_modules = {'sales', 'purchases', 'banking', 'accountant'}
+        if scope not in allowed_modules | {'', 'all'}:
+            raise ApiError(400, 'Select a valid transaction-lock module.')
+        if module_locks_input is not None and not isinstance(module_locks_input, dict):
+            raise ApiError(400, 'Module lock configuration must be an object.')
 
         org = get_user_org(request.user, request)
+        if not org:
+            raise ApiError(403, 'An active organization is required to configure transaction locking.')
         lock = LockDate.objects.filter(organization=org).first() if org else None
-        if not ld:
-            if lock:
-                lock.delete()
-            services.log_audit(request.user, 'unlock', 'LockDate', 0, 'Transaction lock removed')
-            return j({'is_locked': False, 'lock_date': None, 'reason': ''})
-
         if not lock:
-            lock = LockDate.objects.create(
-                organization=org,
-                lock_date=ld,
-                reason=reason,
-                locked_by=request.user,
-                module_locks=module_locks if isinstance(module_locks, dict) else {},
-                lock_history=[{
-                    'lock_date': ld.isoformat(),
-                    'reason': reason,
-                    'module_locks': module_locks if isinstance(module_locks, dict) else {},
-                    'locked_by': request.user.username,
-                    'locked_at': timezone.now().isoformat(),
-                }],
-            )
+            if not ld:
+                return j({'is_locked': False, 'lock_date': None, 'reason': '', 'module_locks': {}})
+            lock = LockDate(organization=org, reason=reason, locked_by=request.user)
+        current_module_locks = dict(lock.module_locks) if isinstance(lock.module_locks, dict) else {}
+        if scope in allowed_modules:
+            if ld:
+                current_module_locks[scope] = {'lock_date': ld.isoformat(), 'reason': reason}
+            else:
+                current_module_locks.pop(scope, None)
+            lock.module_locks = current_module_locks
+            audit_action = 'lock' if ld else 'unlock'
+            audit_message = f"{scope.title()} transactions {'locked through ' + ld.isoformat() if ld else 'unlocked'}"
         else:
             lock.lock_date = ld
             lock.reason = reason
-            lock.locked_by = request.user
-            if isinstance(module_locks, dict):
-                lock.module_locks = module_locks
-            history = lock.lock_history if isinstance(lock.lock_history, list) else []
-            history.append({
-                'lock_date': ld.isoformat(),
-                'reason': reason,
-                'module_locks': module_locks if isinstance(module_locks, dict) else lock.module_locks,
-                'locked_by': request.user.username,
-                'locked_at': timezone.now().isoformat(),
-            })
-            lock.lock_history = history[-100:]
+            if module_locks_input is not None:
+                lock.module_locks = module_locks_input
+            audit_action = 'lock' if ld else 'unlock'
+            audit_message = f"All transactions {'locked through ' + ld.isoformat() if ld else 'unlocked'}"
+
+        lock.locked_by = request.user
+        history = lock.lock_history if isinstance(lock.lock_history, list) else []
+        history.append({
+            'module': scope or 'all',
+            'lock_date': ld.isoformat() if ld else None,
+            'reason': reason,
+            'module_locks': lock.module_locks if isinstance(lock.module_locks, dict) else {},
+            'locked_by': request.user.username,
+            'locked_at': timezone.now().isoformat(),
+        })
+        lock.lock_history = history[-100:]
+        if not lock.lock_date and not lock.module_locks:
+            lock.delete()
+            lock_date = None
+            module_locks = {}
+        else:
             lock.save()
-        services.log_audit(request.user, 'lock', 'LockDate', 0, f"Transactions locked prior to {ld} ({reason})")
-        return j({'is_locked': True, 'lock_date': lock.lock_date, 'reason': lock.reason})
+            lock_date = lock.lock_date
+            module_locks = lock.module_locks if isinstance(lock.module_locks, dict) else {}
+        services.log_audit(request.user, audit_action, 'LockDate', 0, audit_message, org=org)
+        return j({
+            'is_locked': bool(lock_date or module_locks),
+            'lock_date': lock_date,
+            'reason': reason,
+            'module_locks': module_locks,
+        })
     raise ApiError(405, 'Method not allowed.')
 
 @api_view
 @role_required(UserProfile.ADMIN, UserProfile.ACCOUNTANT)
 def accountant_bulk_update_view(request):
     org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'An active organization is required for bulk updates.')
+    document_modules = {
+        'invoices': {
+            'model': Invoice, 'party': 'customer', 'lock_module': 'sales',
+            'journal_types': ('invoice',), 'line_model': InvoiceLine,
+            'line_parent': 'invoice', 'account_types': (Account.INCOME,),
+        },
+        'credit_notes': {
+            'model': CreditNote, 'party': 'customer', 'lock_module': 'sales',
+            'journal_types': ('credit_note',), 'line_model': None,
+            'line_parent': '', 'account_types': (Account.INCOME,),
+        },
+        'purchase_orders': {
+            'model': PurchaseOrder, 'party': 'vendor', 'lock_module': 'purchases',
+            'journal_types': (), 'line_model': PurchaseOrderLine,
+            'line_parent': 'order', 'account_types': (Account.ASSET, Account.EXPENSE),
+        },
+        'bills': {
+            'model': Bill, 'party': 'vendor', 'lock_module': 'purchases',
+            'journal_types': ('bill',), 'line_model': None,
+            'line_parent': '', 'account_types': (Account.EXPENSE,),
+        },
+        'expenses': {
+            'model': Expense, 'party': '', 'lock_module': 'purchases',
+            'journal_types': ('expense',), 'line_model': None,
+            'line_parent': '', 'account_types': (Account.EXPENSE,),
+        },
+        'vendor_credits': {
+            'model': VendorCredit, 'party': 'vendor', 'lock_module': 'purchases',
+            'journal_types': ('vendor_credit',), 'line_model': None,
+            'line_parent': '', 'account_types': (Account.EXPENSE,),
+        },
+    }
     if request.method == 'GET':
         module = str(request.GET.get('module') or 'accountant').strip().lower()
         date_from = request.GET.get('date_from')
@@ -19593,7 +19830,7 @@ def accountant_bulk_update_view(request):
                 'amount': row.deposit or row.withdrawal,
             } for row in qs.select_related('category_account')[:200]]
         elif module == 'accountant':
-            qs = Journal.objects.filter(organization=org)
+            qs = Journal.objects.filter(organization=org, status='draft')
             if date_from:
                 qs = qs.filter(date__gte=date_from)
             if date_to:
@@ -19601,22 +19838,140 @@ def accountant_bulk_update_view(request):
             if location_id:
                 qs = qs.filter(business_location_id=location_id)
             results = []
-            for row in qs.select_related('business_location')[:200]:
-                total_debit = sum((item.debit for item in row.items.all()), Z)
+            for row in qs.select_related('business_location').order_by('-date', '-id')[:200]:
+                lines = (row.draft_data or {}).get('lines', [])
+                if not isinstance(lines, list):
+                    continue
+                valid_lines = [
+                    line for line in lines
+                    if isinstance(line, list) and len(line) >= 4
+                ]
+                total_debit = sum((Decimal(str(line[1] or 0)) for line in valid_lines), Z)
                 if amount_min and total_debit < Decimal(str(amount_min)):
                     continue
                 if amount_max and total_debit > Decimal(str(amount_max)):
                     continue
-                if account_id and not row.items.filter(account_id=account_id).exists():
+                if contact_id and not any(
+                    len(line) > 4 and str(line[4]) == str(contact_id)
+                    for line in valid_lines
+                ):
                     continue
+                matched_lines = [
+                    line for line in valid_lines
+                    if not account_id or str(line[0]) == str(account_id)
+                ]
+                if account_id and not matched_lines:
+                    continue
+                account_ids = {
+                    int(line[0]) for line in matched_lines
+                    if str(line[0]).isdigit()
+                }
+                account_names = dict(
+                    Account.objects.filter(organization=org, pk__in=account_ids)
+                    .values_list('pk', 'name')
+                )
                 results.append({
-                    'account_id': bank_account.pk,
+                    'account_id': int(account_id) if account_id else None,
                     'id': row.pk,
+                    'module': 'accountant',
                     'date': row.date,
                     'reference': row.number,
-                    'account': ', '.join(dict.fromkeys(item.account.name for item in row.items.select_related('account'))),
+                    'account': ', '.join(dict.fromkeys(
+                        account_names.get(int(line[0]), '')
+                        for line in matched_lines if str(line[0]).isdigit()
+                    )),
                     'amount': total_debit,
+                    'status': row.status,
                 })
+        elif module in document_modules:
+            spec = document_modules[module]
+            model = spec['model']
+            qs = model.objects.filter(organization=org)
+            if date_from:
+                qs = qs.filter(date__gte=date_from)
+            if date_to:
+                qs = qs.filter(date__lte=date_to)
+            if location_id:
+                qs = qs.filter(business_location_id=location_id)
+            if amount_min:
+                qs = qs.filter(total__gte=amount_min)
+            if amount_max:
+                qs = qs.filter(total__lte=amount_max)
+            if contact_id:
+                if spec['party'] == 'customer':
+                    qs = qs.filter(customer_id=contact_id)
+                elif spec['party'] == 'vendor':
+                    qs = qs.filter(vendor_id=contact_id)
+                else:
+                    qs = qs.filter(
+                        Q(customer_id=contact_id) | Q(vendor_id=contact_id)
+                    )
+            if module == 'expenses':
+                if amount_min:
+                    qs = qs.filter(total__gte=amount_min)
+                if amount_max:
+                    qs = qs.filter(total__lte=amount_max)
+            if account_id:
+                source_account = Account.objects.filter(
+                    organization=org, pk=account_id,
+                    account_type__in=spec['account_types'],
+                ).first()
+                if not source_account:
+                    qs = qs.none()
+                else:
+                    matching_numbers = set()
+                    line_model = spec['line_model']
+                    if line_model:
+                        parent = spec['line_parent']
+                        matching_numbers.update(
+                            line_model.objects.filter(
+                                **{
+                                    f'{parent}__organization': org,
+                                    'account_id': source_account.pk,
+                                }
+                            ).values_list(f'{parent}__number', flat=True)
+                        )
+                    if module == 'expenses':
+                        matching_numbers.update(
+                            Expense.objects.filter(
+                                organization=org,
+                                expense_account=source_account,
+                            ).values_list('number', flat=True)
+                        )
+                        for expense_number, line_items in qs.values_list(
+                            'number', 'line_items_data',
+                        ):
+                            if any(
+                                isinstance(line, dict)
+                                and str(
+                                    line.get('expense_account_id')
+                                    or line.get('expense_account')
+                                ) == str(source_account.pk)
+                                for line in (line_items if isinstance(line_items, list) else [])
+                            ):
+                                matching_numbers.add(expense_number)
+                    if spec['journal_types']:
+                        matching_numbers.update(
+                            JournalItem.objects.filter(
+                                journal__organization=org,
+                                journal__entry_type__in=spec['journal_types'],
+                                account=source_account,
+                            ).values_list('journal__reference', flat=True)
+                        )
+                    qs = qs.filter(number__in=matching_numbers)
+            rows = list(qs.order_by('-date', '-id')[:200])
+            results = [{
+                'id': row.pk,
+                'module': module,
+                'date': row.date,
+                'reference': row.number,
+                'account': (
+                    Account.objects.filter(pk=account_id).values_list('name', flat=True).first()
+                    if account_id else ''
+                ),
+                'amount': getattr(row, 'total', getattr(row, 'amount', Z)),
+                'status': getattr(row, 'status', ''),
+            } for row in rows]
         return j({'status': 'ok', 'results': results})
     if request.method == 'POST':
         d = body(request)
@@ -19624,12 +19979,40 @@ def accountant_bulk_update_view(request):
         account_id = d.get('account_id')
         if not isinstance(transaction_ids, list) or not transaction_ids:
             raise ApiError(400, 'Select at least one transaction.')
-        account = Account.objects.filter(organization=org, pk=account_id).first()
+        try:
+            transaction_ids = list(dict.fromkeys(int(value) for value in transaction_ids))
+        except (TypeError, ValueError):
+            raise ApiError(400, 'Transaction IDs must be valid integers.')
+        account = Account.objects.filter(
+            organization=org, pk=account_id, active=True, children__isnull=True
+        ).first()
         if not account:
-            raise ApiError(404, 'Destination account not found.')
+            raise ApiError(404, 'Destination posting account not found.')
         module = str(d.get('module') or 'accountant').strip().lower()
+        if module not in ('banking', 'accountant') and module not in document_modules:
+            raise ApiError(400, 'Select a supported transaction type for the bulk update.')
         successful = 0
         failed = []
+        source_account_id = d.get('source_account_id')
+        source_account = None
+        if module != 'banking':
+            if not source_account_id:
+                raise ApiError(400, 'Select the source account to update.')
+            source_account = Account.objects.filter(
+                organization=org, pk=source_account_id,
+                active=True, children__isnull=True,
+            ).first()
+            if not source_account:
+                raise ApiError(400, 'Select an active source posting account.')
+            if source_account.account_type != account.account_type:
+                raise ApiError(400, 'Source and destination accounts must have the same account type.')
+            if (
+                module in document_modules
+                and source_account.account_type not in document_modules[module]['account_types']
+            ):
+                raise ApiError(400, 'The source account type is not supported for this transaction type.')
+        if len(transaction_ids) > 200:
+            raise ApiError(400, 'Select no more than 200 transactions at a time.')
         with transaction.atomic():
             if module == 'banking':
                 for txn_id in transaction_ids:
@@ -19642,13 +20025,12 @@ def accountant_bulk_update_view(request):
                     if txn.status == 'reconciled':
                         failed.append({'id': txn_id, 'error': 'Locked/reconciled transactions cannot be updated.'})
                         continue
-                    services.check_transaction_lock(txn.date, org=org)
+                    services.check_transaction_lock(txn.date, org=org, module='banking')
                     txn.category_account = account
                     txn.status = 'categorized'
                     txn.save(update_fields=['category_account', 'status'])
                     successful += 1
             elif module == 'accountant':
-                source_account_id = d.get('source_account_id')
                 for txn_id in transaction_ids:
                     jrn = Journal.objects.select_for_update().filter(organization=org, pk=txn_id).first()
                     if not jrn:
@@ -19657,12 +20039,103 @@ def accountant_bulk_update_view(request):
                     if getattr(jrn, 'status', 'published') == 'published':
                         failed.append({'id': txn_id, 'error': 'Published journals cannot be bulk overwritten.'})
                         continue
-                    services.check_transaction_lock(jrn.date, org=org)
-                    qs = jrn.items.all()
-                    if source_account_id:
-                        qs = qs.filter(account_id=source_account_id)
-                    qs.update(account=account)
+                    services.check_transaction_lock(jrn.date, org=org, module='accountant')
+                    draft_data = jrn.draft_data if isinstance(jrn.draft_data, dict) else {}
+                    lines = draft_data.get('lines', [])
+                    updated_lines = []
+                    changed = False
+                    for line in lines if isinstance(lines, list) else []:
+                        if (
+                            isinstance(line, list) and len(line) >= 4
+                            and str(line[0]) == str(source_account_id)
+                        ):
+                            line = list(line)
+                            line[0] = account.pk
+                            changed = True
+                        updated_lines.append(line)
+                    if not changed:
+                        failed.append({'id': txn_id, 'error': 'No draft journal lines use the source account.'})
+                        continue
+                    draft_data['lines'] = updated_lines
+                    jrn.draft_data = draft_data
+                    jrn.save(update_fields=['draft_data'])
                     successful += 1
+            else:
+                spec = document_modules[module]
+                model = spec['model']
+                for txn_id in transaction_ids:
+                    try:
+                        with transaction.atomic():
+                            document = model.objects.select_for_update().filter(
+                                organization=org, pk=txn_id,
+                            ).first()
+                            if not document:
+                                failed.append({'id': txn_id, 'error': 'Transaction not found.'})
+                                continue
+                            if module == 'purchase_orders' and document.status != 'draft':
+                                failed.append({
+                                    'id': txn_id,
+                                    'error': 'Only draft purchase orders can be bulk updated.',
+                                })
+                                continue
+                            services.check_transaction_lock(
+                                document.date, org=org, module=spec['lock_module'],
+                            )
+                            changed = 0
+                            line_model = spec['line_model']
+                            if line_model:
+                                parent = spec['line_parent']
+                                changed += line_model.objects.filter(
+                                    **{
+                                        f'{parent}_id': document.pk,
+                                        'account_id': source_account.pk,
+                                    }
+                                ).update(account=account)
+                            if module == 'expenses':
+                                if document.expense_account_id == source_account.pk:
+                                    document.expense_account = account
+                                    document.save(update_fields=['expense_account'])
+                                    changed += 1
+                                line_items = (
+                                    document.line_items_data
+                                    if isinstance(document.line_items_data, list) else []
+                                )
+                                updated_line_items = []
+                                for line in line_items:
+                                    if not isinstance(line, dict):
+                                        updated_line_items.append(line)
+                                        continue
+                                    updated_line = dict(line)
+                                    line_account_id = (
+                                        updated_line.get('expense_account_id')
+                                        or updated_line.get('expense_account')
+                                    )
+                                    if str(line_account_id) == str(source_account.pk):
+                                        updated_line['expense_account_id'] = account.pk
+                                        if 'expense_account' in updated_line:
+                                            updated_line['expense_account'] = account.pk
+                                        changed += 1
+                                    updated_line_items.append(updated_line)
+                                if updated_line_items != line_items:
+                                    document.line_items_data = updated_line_items
+                                    document.save(update_fields=['line_items_data'])
+                            if spec['journal_types']:
+                                changed += JournalItem.objects.filter(
+                                    journal__organization=org,
+                                    journal__entry_type__in=spec['journal_types'],
+                                    journal__reference=document.number,
+                                    account=source_account,
+                                    account__account_type__in=spec['account_types'],
+                                ).update(account=account)
+                            if not changed:
+                                failed.append({
+                                    'id': txn_id,
+                                    'error': 'No matching account entries were found for this transaction.',
+                                })
+                                continue
+                            successful += 1
+                    except ApiError as exc:
+                        failed.append({'id': txn_id, 'error': exc.message})
         services.log_audit(request.user, 'bulk_update', 'Accountant', 0,
                            f"Bulk updated {successful} transactions to account {account.name}",
                            org=org, module='accounting', submodule='bulk_update')
@@ -19677,45 +20150,173 @@ def accountant_currency_adjustment_preview_view(request):
     if request.method != 'POST':
         if request.method == 'GET':
             org = get_user_org(request.user, request)
+            if not org:
+                raise ApiError(403, 'An active organization is required for currency adjustments.')
             journals = Journal.objects.filter(
                 organization=org,
                 entry_type='currency_adjustment',
             ).select_related('organization').order_by('-date', '-id')
-            return j({'results': [{
-                'id': journal.pk,
-                'date': journal.date,
-                'currency': journal.currency,
-                'exchange_rate': journal.reference.rsplit('-', 1)[-1] if '-' in journal.reference else '',
-                'gain_or_loss': str(sum((item.credit for item in journal.items.all()), Z) -
-                                     sum((item.debit for item in journal.items.all()), Z)),
-                'notes': journal.notes,
-            } for journal in journals]})
+            currencies = CurrencySetting.objects.filter(
+                organization=org, is_active=True, is_base=False,
+                code__in=BankAccount.objects.filter(
+                    organization=org, active=True,
+                ).values('currency'),
+            ).order_by('code')
+            results = []
+            for journal in journals:
+                items = list(journal.items.select_related('account'))
+                gain = sum(
+                    (item.credit for item in items if item.description.startswith('Exchange gain -')),
+                    Z,
+                )
+                loss = sum(
+                    (item.debit for item in items if item.description.startswith('Exchange loss -')),
+                    Z,
+                )
+                results.append({
+                    'id': journal.pk,
+                    'date': journal.date,
+                    'currency': journal.reference.split('-', 3)[1] if journal.reference.startswith('FX-') else journal.currency,
+                    'exchange_rate': journal.reference.rsplit('-', 1)[-1] if '-' in journal.reference else '',
+                    'gain_or_loss': str(gain - loss),
+                    'notes': journal.notes,
+                })
+            return j({
+                'currencies': [{
+                    'code': currency.code,
+                    'name': currency.name,
+                } for currency in currencies],
+                'results': results,
+            })
         raise ApiError(405, 'Method not allowed.')
     d = body(request)
     currency = str(d.get('currency') or '').strip().upper()
-    adjustment_date = d.get('adjustment_date')
+    try:
+        on_date = datetime.date.fromisoformat(str(d.get('adjustment_date') or ''))
+    except ValueError as exc:
+        raise ApiError(400, 'Enter a valid adjustment date.') from exc
     try:
         rate = Decimal(str(d.get('exchange_rate') or d.get('rate') or '0'))
-    except Exception:
-        raise ApiError(400, 'Enter a valid exchange rate.')
-    if not currency or rate <= 0:
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ApiError(400, 'Enter a valid exchange rate.') from exc
+    if not currency or not rate.is_finite() or rate <= 0:
         raise ApiError(400, 'Currency and a positive exchange rate are required.')
+    if rate > Decimal('99999999.9999'):
+        raise ApiError(400, 'Exchange rate is outside the supported range.')
     org = get_user_org(request.user, request)
-    accounts = BankAccount.objects.filter(organization=org, active=True, currency=currency)
-    results = []
-    for bank_account in accounts:
-        foreign_balance = Decimal(str(bank_account.current_balance or 0))
-        current = q2(foreign_balance)
-        adjusted = q2(foreign_balance * rate)
-        if foreign_balance:
-            results.append({
-                'account': bank_account.name,
-                'foreign_balance': str(foreign_balance),
-                'current_base_value': str(current),
-                'adjusted_base_value': str(adjusted),
-                'gain_loss': str(q2(adjusted - current)),
-            })
-    return j({'status': 'ok', 'results': results})
+    if not org:
+        raise ApiError(403, 'An active organization is required for currency adjustments.')
+    if on_date > timezone.localdate():
+        raise ApiError(400, 'Currency adjustments cannot be dated in the future.')
+    rows, _, _ = _currency_adjustment_calculation(org, currency, on_date, rate)
+    return j({'status': 'ok', 'results': rows})
+
+
+def _currency_adjustment_calculation(org, currency, on_date, rate):
+    if on_date != timezone.localdate():
+        raise ApiError(
+            400,
+            'Currency adjustments must be dated today because historical bank balances are unavailable.',
+        )
+    setting = CurrencySetting.objects.filter(
+        organization=org, code=currency, is_active=True,
+    ).first()
+    if not setting:
+        raise ApiError(400, 'Select an active currency configured for this organization.')
+    base_setting = CurrencySetting.objects.filter(
+        organization=org, is_base=True,
+    ).first()
+    base_currency = (base_setting.code if base_setting else getattr(org, 'base_currency', 'INR')).upper()
+    if currency == base_currency:
+        raise ApiError(400, 'Base currency cannot be revalued against itself.')
+
+    prior_rate = ExchangeRate.objects.filter(
+        organization=org,
+        currency_code=currency,
+        rate_date__lte=on_date,
+    ).order_by('-rate_date', '-id').values_list('rate', flat=True).first()
+    if prior_rate is None:
+        prior_rate = setting.exchange_rate
+    prior_rate = Decimal(str(prior_rate or 0))
+    if prior_rate <= 0:
+        raise ApiError(400, 'Configure a valid current exchange rate before posting an adjustment.')
+
+    rows = []
+    posting_lines = []
+    total_gain = Z
+    total_loss = Z
+    bank_accounts = BankAccount.objects.filter(
+        organization=org, active=True, currency=currency,
+    ).select_related('gl_account').order_by('id')
+    for bank_account in bank_accounts:
+        if bank_account.opening_balance_date and bank_account.opening_balance_date > on_date:
+            continue
+        later_activity = BankTransaction.objects.filter(
+            organization=org, bank_account=bank_account, date__gt=on_date,
+        ).aggregate(
+            amount=Sum(F('deposit') - F('withdrawal')),
+        )['amount'] or Z
+        foreign_balance = Decimal(str(bank_account.current_balance or 0)) - later_activity
+        if not foreign_balance:
+            continue
+        account = bank_account.gl_account
+        if not account or account.organization_id != org.pk or not account.active:
+            raise ApiError(
+                400,
+                f'Link active chart-of-accounts entries to every non-zero {currency} bank balance before adjusting.',
+            )
+        if account.account_type not in (Account.ASSET, Account.LIABILITY):
+            raise ApiError(
+                400,
+                f'The linked account for "{bank_account.name}" must be an asset or liability account.',
+            )
+
+        current_value = q2(foreign_balance * prior_rate)
+        adjusted_value = q2(foreign_balance * rate)
+        change = q2(adjusted_value - current_value)
+        if account.account_type == Account.ASSET:
+            gain_loss = change
+            if change > 0:
+                posting_lines.append((account, change, Z, f'Currency revaluation - {bank_account.name}'))
+            elif change < 0:
+                posting_lines.append((account, Z, -change, f'Currency revaluation - {bank_account.name}'))
+        else:
+            gain_loss = -change
+            if change > 0:
+                posting_lines.append((account, Z, change, f'Currency revaluation - {bank_account.name}'))
+            elif change < 0:
+                posting_lines.append((account, -change, Z, f'Currency revaluation - {bank_account.name}'))
+
+        if gain_loss > 0:
+            total_gain += gain_loss
+        elif gain_loss < 0:
+            total_loss += -gain_loss
+        rows.append({
+            'account': bank_account.name,
+            'foreign_balance': str(foreign_balance),
+            'current_base_value': str(current_value),
+            'adjusted_base_value': str(adjusted_value),
+            'gain_loss': str(gain_loss),
+        })
+
+    if not rows:
+        raise ApiError(400, f'No non-zero bank balances are configured for {currency}.')
+    if total_gain:
+        gain_account = Account.objects.filter(
+            organization=org, code='4900', active=True,
+        ).first()
+        if not gain_account or gain_account.account_type != Account.INCOME:
+            raise ApiError(400, 'Configure an active Other Income account with code 4900 for exchange gains.')
+        posting_lines.append((gain_account, Z, total_gain, f'Exchange gain - {currency}'))
+    if total_loss:
+        loss_account = Account.objects.filter(
+            organization=org, code='5050', active=True,
+        ).first()
+        if not loss_account or loss_account.account_type != Account.EXPENSE:
+            raise ApiError(400, 'Configure an active Expense account with code 5050 for exchange losses.')
+        posting_lines.append((loss_account, total_loss, Z, f'Exchange loss - {currency}'))
+    return rows, posting_lines, total_gain - total_loss
+
 
 @api_view
 @role_required(UserProfile.ADMIN, UserProfile.ACCOUNTANT)
@@ -19728,51 +20329,67 @@ def accountant_currency_adjustment_post_view(request):
     try:
         rate = Decimal(str(d.get('exchange_rate') or d.get('rate') or '0'))
         on_date = datetime.date.fromisoformat(str(adjustment_date))
-    except Exception:
-        raise ApiError(400, 'Enter a valid exchange rate and adjustment date.')
-    if not currency or rate <= 0:
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ApiError(400, 'Enter a valid exchange rate and adjustment date.') from exc
+    if not currency or not rate.is_finite() or rate <= 0:
         raise ApiError(400, 'Currency and a positive exchange rate are required.')
+    if rate > Decimal('99999999.9999'):
+        raise ApiError(400, 'Exchange rate is outside the supported range.')
+    notes = str(d.get('notes') or '').strip()
+    if len(notes) > 500:
+        raise ApiError(400, 'Notes cannot exceed 500 characters.')
     org = get_user_org(request.user, request)
-    reference = f"FX-{currency}-{on_date.isoformat()}-{rate}"
+    if not org:
+        raise ApiError(403, 'An active organization is required for currency adjustments.')
+    if on_date > timezone.localdate():
+        raise ApiError(400, 'Currency adjustments cannot be dated in the future.')
+    if on_date < timezone.localdate():
+        raise ApiError(
+            400,
+            'Currency adjustments must be dated today because historical bank balances are unavailable.',
+        )
+    reference = f"FX-{currency}-{on_date.isoformat()}-{format(rate.normalize(), 'f')}"
     with transaction.atomic():
-        services.check_transaction_lock(on_date, org=org)
-        existing = Journal.objects.filter(organization=org, entry_type='currency_adjustment', reference=reference).first()
+        services.check_transaction_lock(on_date, org=org, module='accountant')
+        setting = CurrencySetting.objects.select_for_update().filter(
+            organization=org, code=currency, is_active=True,
+        ).first()
+        if not setting:
+            raise ApiError(400, 'Select an active currency configured for this organization.')
+        existing = Journal.objects.filter(
+            organization=org,
+            entry_type='currency_adjustment',
+            reference__startswith=f'FX-{currency}-{on_date.isoformat()}-',
+        ).first()
         if existing:
-            raise ApiError(409, 'This currency adjustment has already been posted.')
-        gain_account = Account.objects.filter(organization=org, code='4900').first()
-        loss_account = Account.objects.filter(organization=org, code='5050').first()
-        if not gain_account or not loss_account:
-            raise ApiError(400, 'Configure exchange gain/loss accounts before posting.')
-        eligible = BankAccount.objects.filter(organization=org, active=True, currency=currency)
-        lines = []
-        total_gain = Z
-        total_loss = Z
-        for bank_account in eligible:
-            account = bank_account.gl_account
-            if not account:
-                continue
-            foreign_balance = Decimal(str(bank_account.current_balance or 0))
-            if foreign_balance == 0:
-                continue
-            adjusted = q2(foreign_balance * rate)
-            gain_loss = q2(adjusted - foreign_balance)
-            if gain_loss >= 0:
-                total_gain += gain_loss
-                lines.append((account, gain_loss, Z, f"Currency adjustment - {bank_account.name}"))
-            else:
-                total_loss += abs(gain_loss)
-        if total_gain == Z and total_loss == Z:
+            raise ApiError(409, 'A currency adjustment has already been posted for this currency and date.')
+        rows, lines, net_gain_loss = _currency_adjustment_calculation(org, currency, on_date, rate)
+        if not any(debit or credit for _, debit, credit, _ in lines):
             raise ApiError(400, 'No gain or loss is available for adjustment.')
-        if total_gain > Z:
-            lines.append((gain_account, Z, total_gain, f"Exchange gain - {currency}"))
-        if total_loss > Z:
-            lines.append((loss_account, total_loss, Z, f"Exchange loss - {currency}"))
+        if net_gain_loss == Z and not any(
+            row['gain_loss'] != '0.00' for row in rows
+        ):
+            raise ApiError(400, 'No gain or loss is available for adjustment.')
         journal = services.post_journal_entry(
             on_date, 'currency_adjustment', reference,
-            str(d.get('notes') or f"Foreign currency revaluation - {currency}")[:500],
+            notes or f"Foreign currency revaluation - {currency}",
             lines,
             request.user, org=org,
         )
+        if not journal:
+            raise ApiError(400, 'No currency adjustment journal was created.')
+        ExchangeRate.objects.update_or_create(
+            organization=org,
+            currency_code=currency,
+            rate_date=on_date,
+            defaults={'rate': rate, 'source': 'currency_adjustment'},
+        )
+        if on_date == timezone.localdate():
+            setting_rate = rate.quantize(Decimal('0.0001'))
+            if setting_rate > 0:
+                CurrencySetting.objects.filter(
+                    organization=org, code=currency,
+                ).update(exchange_rate=setting_rate)
         services.log_audit(request.user, 'post', 'CurrencyAdjustment', 0,
                            f"Posted {currency} currency adjustment at {rate}",
                            org=org, module='accounting', submodule='currency_adjustments')
@@ -19783,9 +20400,89 @@ def accountant_currency_adjustment_post_view(request):
 def accountant_custom_account_views_view(request, pk=None):
     org = get_user_org(request.user, request)
     qs = CustomAccountView.objects.filter(organization=org)
+
+    def validate_view_data(data, partial=False):
+        cleaned = {}
+        if not partial or 'name' in data:
+            name = str(data.get('name') or '').strip()
+            if not name or len(name) > 150:
+                raise ApiError(400, 'View Name is required and must be 150 characters or fewer.')
+            cleaned['name'] = name
+        for field in ('criteria', 'available_columns', 'selected_columns', 'shared_user_ids', 'shared_role_ids'):
+            if field in data:
+                if not isinstance(data[field], list):
+                    raise ApiError(400, f'{field} must be a list.')
+                cleaned[field] = data[field]
+        if 'criteria_pattern' in data:
+            pattern = str(data['criteria_pattern']).lower()
+            if pattern not in ('and', 'or'):
+                raise ApiError(400, 'Criteria pattern must be AND or OR.')
+            cleaned['criteria_pattern'] = pattern
+        if 'visibility' in data:
+            visibility = str(data['visibility'])
+            if visibility not in ('only_me', 'only_selected_users', 'everyone'):
+                raise ApiError(400, 'Select a valid view visibility.')
+            cleaned['visibility'] = visibility
+        if 'is_favorite' in data:
+            if not isinstance(data['is_favorite'], bool):
+                raise ApiError(400, 'is_favorite must be a boolean.')
+            cleaned['is_favorite'] = data['is_favorite']
+        allowed_fields = {'name', 'code', 'account_type', 'description', 'parent_name', 'is_system', 'active'}
+        allowed_comparators = {
+            'is', 'is_not', 'contains', 'does_not_contain',
+            'starts_with', 'ends_with', 'is_empty', 'is_not_empty',
+        }
+        for criterion in cleaned.get('criteria', []):
+            if (
+                not isinstance(criterion, dict)
+                or criterion.get('field') not in allowed_fields
+                or criterion.get('comparator') not in allowed_comparators
+                or (
+                    criterion.get('field') in ('is_system', 'active')
+                    and criterion.get('comparator') not in ('is', 'is_not')
+                )
+                or (criterion.get('comparator') not in ('is_empty', 'is_not_empty')
+                    and not isinstance(criterion.get('value', ''), (str, int, bool)))
+            ):
+                raise ApiError(400, 'One or more account-view criteria are invalid.')
+        columns = {'name', 'code', 'account_type', 'description', 'parent_name', 'is_system', 'active', 'balance', 'document_count'}
+        for field in ('available_columns', 'selected_columns'):
+            if any(not isinstance(value, str) or value not in columns for value in cleaned.get(field, [])):
+                raise ApiError(400, f'{field} contains an unsupported account column.')
+        if (
+            'selected_columns' in cleaned
+            and 'available_columns' in cleaned
+            and not set(cleaned['selected_columns']).issubset(cleaned['available_columns'])
+        ):
+            raise ApiError(400, 'Selected columns must be included in the available columns.')
+        shared_users = cleaned.get('shared_user_ids')
+        if shared_users is not None:
+            try:
+                supplied_user_ids = {int(value) for value in shared_users}
+            except (TypeError, ValueError):
+                raise ApiError(400, 'Shared users must belong to your organization.')
+            valid_user_ids = set(
+                UserProfile.objects.filter(organization=org, user_id__in=supplied_user_ids)
+                .values_list('user_id', flat=True)
+            )
+            if supplied_user_ids != valid_user_ids:
+                raise ApiError(400, 'Shared users must belong to your organization.')
+            cleaned['shared_user_ids'] = sorted(supplied_user_ids)
+        shared_roles = cleaned.get('shared_role_ids')
+        if shared_roles is not None:
+            allowed_roles = {role for role, _label in UserProfile.ROLES}
+            custom_role_ids = set(
+                str(role_id) for role_id in Role.objects.filter(organization=org)
+                .values_list('id', flat=True)
+            )
+            if any(str(value) not in allowed_roles | custom_role_ids for value in shared_roles):
+                raise ApiError(400, 'Shared roles must belong to your organization.')
+            cleaned['shared_role_ids'] = list(dict.fromkeys(str(value) for value in shared_roles))
+        return cleaned
+
     if pk:
         view = qs.filter(pk=pk).first()
-        if not view:
+        if not view or not _custom_account_view_is_visible(view, request.user):
             raise ApiError(404, 'Custom view not found.')
         if request.method == 'GET':
             return j({
@@ -19798,17 +20495,24 @@ def accountant_custom_account_views_view(request, pk=None):
                 'shared_role_ids': view.shared_role_ids,
             })
         if request.method in ('PUT', 'PATCH'):
+            if not _custom_account_view_is_manageable(view, request.user):
+                raise ApiError(403, 'Only the view owner or an administrator can edit this custom view.')
             d = body(request)
-            if 'name' in d:
-                view.name = str(d.get('name') or '').strip()
-                if not view.name:
-                    raise ApiError(400, 'View Name is required.')
-            for field in ('is_favorite', 'criteria', 'criteria_pattern', 'available_columns', 'selected_columns', 'visibility', 'shared_user_ids', 'shared_role_ids'):
-                if field in d:
-                    setattr(view, field, d[field])
+            cleaned = validate_view_data(d, partial=True)
+            visibility = cleaned.get('visibility', view.visibility)
+            shared_users = cleaned.get('shared_user_ids', view.shared_user_ids or [])
+            shared_roles = cleaned.get('shared_role_ids', view.shared_role_ids or [])
+            if visibility == 'only_selected_users' and not shared_users and not shared_roles:
+                raise ApiError(400, 'Select at least one user or role to share this view.')
+            if 'name' in cleaned and qs.filter(name__iexact=cleaned['name']).exclude(pk=view.pk).exists():
+                raise ApiError(409, 'A custom view with this name already exists.')
+            for field, value in cleaned.items():
+                setattr(view, field, value)
             view.save()
             return j({'status': 'ok', 'id': view.pk})
         if request.method == 'DELETE':
+            if not _custom_account_view_is_manageable(view, request.user):
+                raise ApiError(403, 'Only the view owner or an administrator can delete this custom view.')
             view.delete()
             return j({'status': 'deleted', 'id': pk})
         raise ApiError(405, 'Method not allowed.')
@@ -19817,29 +20521,49 @@ def accountant_custom_account_views_view(request, pk=None):
             'id': view.pk, 'name': view.name, 'is_favorite': view.is_favorite,
             'criteria': view.criteria, 'criteria_pattern': view.criteria_pattern,
             'selected_columns': view.selected_columns, 'visibility': view.visibility,
-        } for view in qs.order_by('-is_favorite', 'name')]})
+        } for view in qs.order_by('-is_favorite', 'name') if _custom_account_view_is_visible(view, request.user)]})
     if request.method == 'POST':
         d = body(request)
-        name = str(d.get('name') or '').strip()
-        if not name:
-            raise ApiError(400, 'View Name is required.')
+        cleaned = validate_view_data(d)
+        name = cleaned['name']
+        if cleaned.get('visibility') == 'only_selected_users' and not (
+            cleaned.get('shared_user_ids') or cleaned.get('shared_role_ids')
+        ):
+            raise ApiError(400, 'Select at least one user or role to share this view.')
         if qs.filter(name__iexact=name).exists():
             raise ApiError(409, 'A custom view with this name already exists.')
         view = CustomAccountView.objects.create(
             organization=org,
-            name=name,
-            is_favorite=bool(d.get('is_favorite')),
-            criteria=d.get('criteria') if isinstance(d.get('criteria'), list) else [],
-            criteria_pattern=str(d.get('criteria_pattern') or 'and'),
-            available_columns=d.get('available_columns') if isinstance(d.get('available_columns'), list) else [],
-            selected_columns=d.get('selected_columns') if isinstance(d.get('selected_columns'), list) else [],
-            visibility=str(d.get('visibility') or 'only_me'),
-            shared_user_ids=d.get('shared_user_ids') if isinstance(d.get('shared_user_ids'), list) else [],
-            shared_role_ids=d.get('shared_role_ids') if isinstance(d.get('shared_role_ids'), list) else [],
+            **cleaned,
             created_by=request.user,
         )
         return j({'status': 'ok', 'id': view.pk, 'name': view.name}, status=201)
     raise ApiError(405, 'Method not allowed.')
+
+@api_view
+@role_required(UserProfile.ADMIN, UserProfile.ACCOUNTANT)
+def accountant_custom_account_view_sharing_options_view(request):
+    org = get_user_org(request.user, request)
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    users = UserProfile.objects.filter(
+        organization=org, status=UserProfile.STATUS_ACTIVE
+    ).exclude(user_id=request.user.pk).select_related('user', 'custom_role').order_by('user__first_name', 'user__last_name', 'user__username')
+    return j({
+        'users': [{
+            'id': profile.user_id,
+            'name': profile.user.get_full_name() or profile.user.get_username(),
+            'email': profile.user.email,
+            'role': profile.custom_role.name if profile.custom_role_id else profile.get_role_display(),
+        } for profile in users],
+        'roles': [
+            {'id': role, 'name': label}
+            for role, label in UserProfile.ROLES
+        ] + [{
+            'id': str(role.pk),
+            'name': role.name,
+        } for role in Role.objects.filter(organization=org).order_by('name')],
+    })
 
 @api_view
 def convobot_doubt_clearance_view(request):

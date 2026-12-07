@@ -1577,17 +1577,35 @@ def log_audit(user, action, entity_type, entity_id, summary, details=None, ip_ad
     except Exception:
         pass
 
-def check_transaction_lock(doc_date, org=None):
+def check_transaction_lock(doc_date, org=None, module=None):
     if not doc_date:
         return
     lock = LockDate.get_lock(org=org)
-    if lock and lock.lock_date and doc_date <= lock.lock_date:
-        raise ApiError(403, f"Transactions dated on or prior to {lock.lock_date.strftime('%d/%m/%Y')} are locked for accounting compliance ({lock.reason}).")
+    if not lock:
+        return
+    lock_dates = []
+    if lock.lock_date:
+        lock_dates.append(('all transactions', lock.lock_date, lock.reason))
+    module_locks = lock.module_locks if isinstance(lock.module_locks, dict) else {}
+    module_lock = module_locks.get(str(module or '').lower())
+    if module and isinstance(module_lock, dict) and module_lock.get('lock_date'):
+        try:
+            module_date = date.fromisoformat(str(module_lock['lock_date']))
+        except ValueError as exc:
+            raise ApiError(500, f'The configured {module} transaction lock date is invalid.') from exc
+        lock_dates.append((module, module_date, module_lock.get('reason') or lock.reason))
+    for label, lock_date, reason in lock_dates:
+        if doc_date <= lock_date:
+            raise ApiError(
+                403,
+                f"Transactions dated on or prior to {lock_date.strftime('%d/%m/%Y')} are locked for {label} ({reason}).",
+            )
 
 def move_stock(item_id, change, kind, reference, on, user=None, reason='', notes='', warehouse=None, warehouse_code='', adjusted_at=None, to_warehouse=None, to_warehouse_code='', business_location=None):
     item = Item.objects.select_for_update().get(pk=item_id)
     org = getattr(item, 'organization', None)
-    check_transaction_lock(on, org=org)
+    lock_module = 'sales' if str(kind).startswith('sale') else 'purchases' if str(kind).startswith('purchase') else 'accountant'
+    check_transaction_lock(on, org=org, module=lock_module)
     new = item.stock + change
     if new < 0:
         raise ApiError(400, f'Insufficient stock for {item.name}: available {fmt_qty(item.stock)}, required {fmt_qty(-change)}.')
@@ -1620,7 +1638,7 @@ def move_stock(item_id, change, kind, reference, on, user=None, reason='', notes
 def transfer_stock(item_id, qty, from_warehouse_id, to_warehouse_id, on, adjusted_at=None, user=None, reason='Warehouse Transfer', notes='', reference=''):
     item = Item.objects.select_for_update().get(pk=item_id)
     org = getattr(item, 'organization', None)
-    check_transaction_lock(on, org=org)
+    check_transaction_lock(on, org=org, module='accountant')
     if from_warehouse_id == to_warehouse_id:
         raise ApiError(400, 'Source and destination warehouses cannot be the same.')
     if qty <= Decimal('0'):
@@ -1703,7 +1721,7 @@ def sync_delivery_challan_invoice_status(challan):
 
 @transaction.atomic
 def send_invoice(inv, user):
-    check_transaction_lock(inv.date)
+    check_transaction_lock(inv.date, org=inv.organization, module='sales')
     if inv.status != 'draft':
         raise ApiError(409, 'Only draft invoices can be sent.')
     if inv.tcs_amount > 0:
@@ -1744,7 +1762,7 @@ def send_invoice(inv, user):
 
 @transaction.atomic
 def void_invoice(inv, user):
-    check_transaction_lock(inv.date)
+    check_transaction_lock(inv.date, org=inv.organization, module='sales')
     if inv.status != 'sent':
         raise ApiError(409, 'Only sent invoices can be voided (delete drafts instead).')
     if inv.allocations.exists():
@@ -1761,7 +1779,7 @@ def void_invoice(inv, user):
 
 @transaction.atomic
 def approve_bill(bill, user):
-    check_transaction_lock(bill.date)
+    check_transaction_lock(bill.date, org=bill.organization, module='purchases')
     if bill.status != 'draft':
         raise ApiError(409, 'Only draft bills can be approved.')
     if bill.tds_amount > 0 or bill.tcs_amount > 0:
@@ -1777,7 +1795,7 @@ def approve_bill(bill, user):
 
 @transaction.atomic
 def void_bill(bill, user):
-    check_transaction_lock(bill.date)
+    check_transaction_lock(bill.date, org=bill.organization, module='purchases')
     if bill.status != 'open':
         raise ApiError(409, 'Only open bills can be voided (delete drafts instead).')
     if bill.allocations.exists():
@@ -1793,7 +1811,7 @@ def void_bill(bill, user):
 @transaction.atomic
 def send_retainer_invoice(retainer, user):
     retainer = RetainerInvoice.objects.select_for_update().get(pk=retainer.pk)
-    check_transaction_lock(retainer.date)
+    check_transaction_lock(retainer.date, org=retainer.organization, module='sales')
     if retainer.status != 'draft':
         raise ApiError(409, 'Only draft retainer invoices can be sent.')
     retainer.status = 'sent'
@@ -1802,7 +1820,7 @@ def send_retainer_invoice(retainer, user):
 
 @transaction.atomic
 def void_retainer_invoice(retainer, user):
-    check_transaction_lock(retainer.date)
+    check_transaction_lock(retainer.date, org=retainer.organization, module='sales')
     if retainer.status not in ('sent', 'partial', 'paid'):
         raise ApiError(409, 'Only sent or active retainer invoices can be voided (delete drafts instead).')
     if retainer.allocations.exists():
@@ -1817,7 +1835,7 @@ def void_retainer_invoice(retainer, user):
 @transaction.atomic
 def record_retainer_payment(retainer, amount, date_, mode='bank_transfer', account='Bank Account', reference='', notes='', user=None):
     user_org = getattr(retainer, 'organization', None) or (get_user_org(user) if user else Organization.get())
-    check_transaction_lock(date_, org=user_org)
+    check_transaction_lock(date_, org=user_org, module='sales')
     amount = q2(amount)
     if amount <= Decimal('0.00'):
         raise ApiError(400, 'Payment amount must be greater than zero.')
@@ -1910,7 +1928,7 @@ def apply_retainer_to_invoices(retainer, allocations, user, date_=None):
     user_org = getattr(retainer, 'organization', None) or (get_user_org(user) if user else Organization.get())
     if not date_:
         date_ = timezone.localdate()
-    check_transaction_lock(date_, org=user_org)
+    check_transaction_lock(date_, org=user_org, module='sales')
 
     paid_sum = sum((p.amount for p in retainer.payments.all()), Decimal('0.00'))
     applied_sum = sum((a.amount for a in retainer.allocations.all()), Decimal('0.00'))
@@ -1987,7 +2005,7 @@ def refund_retainer_payment(retainer, amount, date_=None, mode='bank_transfer', 
     user_org = getattr(retainer, 'organization', None) or (get_user_org(user) if user else Organization.get())
     if not date_:
         date_ = timezone.localdate()
-    check_transaction_lock(date_, org=user_org)
+    check_transaction_lock(date_, org=user_org, module='sales')
     amount = q2(amount)
     if amount <= Decimal('0.00'):
         raise ApiError(400, 'Refund amount must be greater than zero.')
@@ -2122,7 +2140,7 @@ def delete_retainer_allocation(alloc, user):
 @transaction.atomic
 def write_off_invoice(inv, reason='Bad Debt', notes='', user=None):
     org = getattr(inv, 'organization', None) or (get_user_org(user) if user else Organization.get())
-    check_transaction_lock(inv.date, org=org)
+    check_transaction_lock(inv.date, org=org, module='sales')
     bal = getattr(inv, 'balance_due', None)
     if bal is None:
         paid = sum((a.amount for a in inv.allocations.all()), Decimal('0.00'))
@@ -3533,7 +3551,21 @@ def post_journal_entry(date, entry_type, reference, notes, items, user=None, org
         if existing_jrn:
             return existing_jrn
 
-    check_transaction_lock(date, org=org)
+    if entry_type.startswith((
+        'invoice', 'credit_note', 'retainer', 'sales_order', 'customer',
+        'payment_received', 'payment_in', 'payment_advance',
+    )):
+        lock_module = 'sales'
+    elif entry_type.startswith((
+        'bill', 'purchase', 'vendor', 'expense', 'payment_made',
+        'payment_out', 'mileage_claim',
+    )):
+        lock_module = 'purchases'
+    elif entry_type.startswith(('bank', 'deposit', 'transfer', 'reconciliation')):
+        lock_module = 'banking'
+    else:
+        lock_module = 'accountant'
+    check_transaction_lock(date, org=org, module=lock_module)
     ensure_default_accounts(org=org)
     clean_items = []
     tot_debit = Decimal('0.00')
@@ -3598,7 +3630,7 @@ def post_journal_entry(date, entry_type, reference, notes, items, user=None, org
 def post_fixed_asset_depreciation(asset, period_date, user=None):
     if not isinstance(period_date, date):
         period_date = timezone.datetime.strptime(str(period_date), '%Y-%m-%d').date()
-    check_transaction_lock(period_date, org=asset.organization)
+    check_transaction_lock(period_date, org=asset.organization, module='accountant')
     asset = FixedAsset.objects.select_for_update().get(pk=asset.pk)
     if asset.status != 'active':
         raise ApiError(400, 'Depreciation can only be posted for active assets.')
@@ -3647,7 +3679,7 @@ def post_fixed_asset_depreciation(asset, period_date, user=None):
 
 @transaction.atomic
 def dispose_fixed_asset(asset, disposal_date, disposal_amount, details, user=None):
-    check_transaction_lock(disposal_date, org=asset.organization)
+    check_transaction_lock(disposal_date, org=asset.organization, module='accountant')
     asset = FixedAsset.objects.select_for_update().get(pk=asset.pk)
     if asset.status == 'disposed':
         raise ApiError(409, 'Fixed asset is already disposed.')
@@ -3707,7 +3739,7 @@ def generate_recurring_expense(profile, scheduled_date=None, user=None):
         profile.status = 'expired'
         profile.save(update_fields=['status'])
         raise ApiError(409, 'The recurring expense profile has expired.')
-    check_transaction_lock(scheduled_date, org=profile.organization)
+    check_transaction_lock(scheduled_date, org=profile.organization, module='purchases')
     total = q2(profile.amount + profile.tax_amount)
     number = next_number('EXP', org=profile.organization, date=scheduled_date)
     expense = Expense.objects.create(
@@ -3742,7 +3774,7 @@ def generate_recurring_bill(profile, scheduled_date=None, user=None):
         profile.status = 'expired'
         profile.save(update_fields=['status'])
         raise ApiError(409, 'The recurring bill profile has expired.')
-    check_transaction_lock(scheduled_date, org=profile.organization)
+    check_transaction_lock(scheduled_date, org=profile.organization, module='purchases')
     template = profile.template if isinstance(profile.template, dict) else {}
     number = next_number('BILL', org=profile.organization, date=scheduled_date)
     bill = Bill.objects.create(
@@ -3767,7 +3799,7 @@ def generate_recurring_bill(profile, scheduled_date=None, user=None):
 
 @transaction.atomic
 def reimburse_mileage_claim(claim, reimbursement_date, user=None):
-    check_transaction_lock(reimbursement_date, org=claim.organization)
+    check_transaction_lock(reimbursement_date, org=claim.organization, module='purchases')
     claim = MileageExpenseClaim.objects.select_for_update().get(pk=claim.pk)
     if claim.status != 'approved':
         raise ApiError(409, 'Only approved mileage claims can be reimbursed.')
@@ -3797,7 +3829,7 @@ def create_balance_netting(customer, vendor, invoice, bill, netting_date, amount
     org = invoice.organization
     if bill.organization_id != org.pk or vendor.pk != bill.vendor_id or customer.pk != invoice.customer_id:
         raise ApiError(400, 'Netting parties and documents do not belong to the same organization.')
-    check_transaction_lock(netting_date, org=org)
+    check_transaction_lock(netting_date, org=org, module='accountant')
     amount = q2(amount)
     receivable = q2(invoice.balance_due)
     payable = q2(bill.balance_due)
@@ -3844,7 +3876,7 @@ def post_bill_of_entry(boe, user=None):
     boe = BillOfEntry.objects.select_for_update().get(pk=boe.pk)
     if boe.status == 'posted':
         return boe
-    check_transaction_lock(boe.import_date, org=boe.organization)
+    check_transaction_lock(boe.import_date, org=boe.organization, module='purchases')
     assessable_base = q2(boe.assessable_value * boe.exchange_rate)
     boe.landed_cost = q2(assessable_base + boe.customs_duty + boe.import_igst + boe.other_charges)
     reference = f"{boe.boe_number}-POST"
@@ -4254,7 +4286,7 @@ def post_bank_transfer(from_acc, to_acc, amount, on_date, ref, user, org=None):
     """Record a transfer between bank accounts or cash."""
     if not org:
         org = getattr(from_acc, 'organization', None) or getattr(to_acc, 'organization', None)
-    check_transaction_lock(on_date, org=org)
+    check_transaction_lock(on_date, org=org, module='banking')
     items = [
         (to_acc, amount, Decimal('0.00'), f'Transfer receipt: {ref}'),
         (from_acc, Decimal('0.00'), amount, f'Transfer disbursement: {ref}')
@@ -7406,7 +7438,7 @@ def record_bank_transfer(data, user=None, org=None):
         raise ApiError(400, 'Transfer amount must be greater than zero.')
 
     dt = data.get('date') or timezone.localdate()
-    check_transaction_lock(dt, org=org)
+    check_transaction_lock(dt, org=org, module='banking')
     if from_acc.current_balance < amount:
         raise ApiError(400, f"Insufficient funds in {from_acc.name}. Available balance: ₹{from_acc.current_balance:,.2f}, transfer amount: ₹{amount:,.2f}.")
     ref = data.get('reference', '')
@@ -7531,7 +7563,7 @@ def match_bank_transaction_action(txn_id, entity_type, entity_id, fee=Decimal('0
         raise ApiError(404, 'Transaction not found.')
     if txn.status in ('matched', 'reconciled'):
         raise ApiError(409, 'Cannot match an already matched or reconciled bank transaction.')
-    check_transaction_lock(txn.date)
+    check_transaction_lock(txn.date, org=txn.organization, module='banking')
 
     entity_label = f"{entity_type.replace('_', ' ').title()} #{entity_id}"
     if entity_type == 'invoice':
@@ -7584,7 +7616,7 @@ def unmatch_bank_transaction_action(txn_id, user=None):
     txn = BankTransaction.objects.filter(pk=txn_id).first()
     if not txn:
         raise ApiError(404, 'Transaction not found.')
-    check_transaction_lock(txn.date)
+    check_transaction_lock(txn.date, org=txn.organization, module='banking')
 
     prev_label = (txn.match_metadata or {}).get('entity_label') or f"{txn.matched_entity_type} #{txn.matched_entity_id}"
     txn.status = 'unmatched'
@@ -7610,7 +7642,7 @@ def quick_categorize_bank_transaction(txn_id, data, user=None):
         raise ApiError(404, 'Transaction not found.')
     if txn.status == 'reconciled':
         raise ApiError(409, 'Reconciled transactions cannot be re-categorized.')
-    check_transaction_lock(txn.date)
+    check_transaction_lock(txn.date, org=txn.organization, module='banking')
 
     ttype = data.get('transaction_type', 'Expense')
     acc_id = data.get('category_account_id') or data.get('account_id')
@@ -7686,7 +7718,7 @@ def split_categorize_bank_transaction(txn_id, data, user=None):
         raise ApiError(404, 'Transaction not found.')
     if txn.status == 'reconciled':
         raise ApiError(409, 'Reconciled transactions cannot be split.')
-    check_transaction_lock(txn.date)
+    check_transaction_lock(txn.date, org=txn.organization, module='banking')
 
     lines = data.get('lines', [])
     if not isinstance(lines, list) or not lines:
@@ -7815,7 +7847,7 @@ def complete_bank_reconciliation(data, user=None):
         stmt_date = raw_stmt_date if isinstance(raw_stmt_date, date) else date.fromisoformat(str(raw_stmt_date))
     except (TypeError, ValueError):
         raise ApiError(400, 'Enter a valid statement ending date.')
-    check_transaction_lock(stmt_date, org=acc.organization)
+    check_transaction_lock(stmt_date, org=acc.organization, module='banking')
     if acc.last_reconciled_date and stmt_date < acc.last_reconciled_date:
         raise ApiError(400, 'Statement ending date cannot be earlier than the last completed reconciliation.')
 
@@ -7853,7 +7885,7 @@ def complete_bank_reconciliation(data, user=None):
     if any(t.date and t.date > stmt_date for t in cleared_txns):
         raise ApiError(400, 'Transactions dated after the statement ending date cannot be cleared.')
     for txn in cleared_txns:
-        check_transaction_lock(txn.date, org=acc.organization)
+        check_transaction_lock(txn.date, org=acc.organization, module='banking')
 
     opening_balance = acc.opening_balance
     if acc.opening_balance_date and acc.opening_balance_date > stmt_date:

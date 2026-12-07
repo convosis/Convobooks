@@ -14961,38 +14961,80 @@ window.stockInHandReportPage = stockInHandReportPage;
 
 async function budgetForm(id = null) {
   const [locations, accounts] = await Promise.all([
-    api('lookup/branches/').catch(() => []),
-    api('accounts/?page_size=500').catch(() => ({ results: [] }))
+    api('lookup/branches/'),
+    api('accounts/?page_size=500')
   ]);
-  const existing = id ? await api(`budgets/${id}/`).catch(() => null) : null;
-  formModal({
+  const existing = id ? await api(`budgets/${id}/`) : null;
+  const accountRows = accounts.results || accounts || [];
+  const selectedIds = (existing?.account_ids || (existing?.account_id ? [existing.account_id] : [])).map(Number);
+  const currentYear = new Date().getFullYear();
+  const fiscalStartYear = new Date().getMonth() >= 3 ? currentYear : currentYear - 1;
+  const fiscalYears = Array.from({ length: 5 }, (_, index) => fiscalStartYear + index - 2)
+    .map(year => `Apr ${year} - Mar ${year + 1}`);
+  if (existing?.financial_year && !fiscalYears.includes(existing.financial_year)) {
+    fiscalYears.push(existing.financial_year);
+  }
+  const accountOptions = types => accountRows
+    .filter(account => types.includes(account.account_type))
+    .map(account => `<option value="${account.id}" ${selectedIds.includes(Number(account.id)) ? 'selected' : ''}>${esc(account.code ? account.code + ' - ' : '')}${esc(account.name)}</option>`)
+    .join('');
+  const includeBalanceSheet = selectedIds.some(accountId => accountRows.some(account =>
+    Number(account.id) === accountId && ['asset', 'liability', 'equity'].includes(account.account_type)
+  ));
+  const modal = formModal({
     title: id ? 'Edit Budget' : 'New Budget',
     wide: false,
     body: `
       <div style="display:grid;gap:12px;">
         <label class="zb-form-row fg">Name*<input class="in" name="name" value="${esc(existing?.name || '')}" required></label>
-        <label class="zb-form-row fg">Fiscal Year*<select class="in" name="financial_year"><option ${!existing?'selected':''}>Apr 2026 - Mar 2027</option><option>Apr 2025 - Mar 2026</option><option>Apr 2027 - Mar 2028</option></select></label>
+        <label class="zb-form-row fg">Fiscal Year*<select class="in" name="financial_year">${fiscalYears.map(year => `<option value="${esc(year)}" ${existing?.financial_year === year || (!existing && year === `Apr ${fiscalStartYear} - Mar ${fiscalStartYear + 1}`) ? 'selected' : ''}>${esc(year)}</option>`).join('')}</select></label>
         <label class="zb-form-row fg">Budget Period*<select class="in" name="period"><option value="monthly" ${existing?.period==='monthly'?'selected':''}>Monthly</option><option value="quarterly" ${existing?.period==='quarterly'?'selected':''}>Quarterly</option><option value="half_yearly" ${existing?.period==='half_yearly'?'selected':''}>Half-yearly</option><option value="annual" ${existing?.period==='annual'?'selected':''}>Yearly</option></select></label>
-        <label class="zb-form-row fg">Location<select class="in" name="location_id"><option value="">Location</option>${(Array.isArray(locations)?locations:[]).map(l => `<option value="${l.id}" ${existing?.location_id===l.id?'selected':''}>${esc(l.name)}</option>`).join('')}</select></label>
+        <label class="zb-form-row fg">Budget Amount*<input class="in" type="number" min="0" step="0.01" name="budget_amount" value="${esc(existing?.budget_amount || '')}" required></label>
+        <label class="zb-form-row fg">Location<select class="in" name="business_location_id"><option value="">All Locations</option>${(Array.isArray(locations)?locations:[]).map(l => `<option value="${l.id}" ${Number(existing?.business_location_id)===Number(l.id)?'selected':''}>${esc(l.name)}</option>`).join('')}</select></label>
         <div style="font-size:12px;color:#64748b;font-weight:700;">INCOME AND EXPENSE ACCOUNTS</div>
-        <label class="zb-form-row fg">Income Accounts<select class="in" name="income_account_id"><option value="">Add Accounts</option>${((accounts.results||accounts)||[]).filter(a=>a.account_type==='income'||a.account_type==='other_income').map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
-        <label class="zb-form-row fg">Expense Accounts<select class="in" name="expense_account_id"><option value="">Add Accounts</option>${((accounts.results||accounts)||[]).filter(a=>a.account_type==='expense').map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
-        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" name="include_asset_liability_equity"> Include Asset, Liability, and Equity Accounts in Budget</label>
-        <div id="budgetAssetEquity" style="display:none;gap:10px;"><div><b>Asset Accounts</b><select class="in" name="asset_account_id"><option value="">Add Accounts</option>${((accounts.results||accounts)||[]).filter(a=>a.account_type==='asset').map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div><div><b>Liability Accounts</b><select class="in" name="liability_account_id"><option value="">Add Accounts</option>${((accounts.results||accounts)||[]).filter(a=>a.account_type==='liability').map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div><div><b>Equity Accounts</b><select class="in" name="equity_account_id"><option value="">Add Accounts</option>${((accounts.results||accounts)||[]).filter(a=>a.account_type==='equity').map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div></div>
+        <label class="zb-form-row fg">Income Accounts<select class="in" name="income_account_ids" multiple size="4">${accountOptions(['income', 'other_income'])}</select></label>
+        <label class="zb-form-row fg">Expense Accounts<select class="in" name="expense_account_ids" multiple size="4">${accountOptions(['expense'])}</select></label>
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" name="include_asset_liability_equity" ${includeBalanceSheet?'checked':''}> Include Asset, Liability, and Equity Accounts in Budget</label>
+        <div id="budgetAssetEquity" style="display:${includeBalanceSheet?'grid':'none'};gap:10px;">
+          <label class="zb-form-row fg">Asset Accounts<select class="in" name="asset_account_ids" multiple size="4">${accountOptions(['asset'])}</select></label>
+          <label class="zb-form-row fg">Liability Accounts<select class="in" name="liability_account_ids" multiple size="4">${accountOptions(['liability'])}</select></label>
+          <label class="zb-form-row fg">Equity Accounts<select class="in" name="equity_account_ids" multiple size="4">${accountOptions(['equity'])}</select></label>
+        </div>
       </div>
     `,
     submit: id ? 'Update Budget' : 'Create Budget',
     onSubmit: async d => {
-      if (!d.name || !d.financial_year || !d.period) throw new ApiErr(400, { name: 'Name, Fiscal Year and Budget Period are required.' });
-      const body = { name:d.name, financial_year:d.financial_year, period:d.period, period_start:'2026-04-01', account_id:d.income_account_id||d.expense_account_id||null, location_id:d.location_id||null };
+      const accountIds = [
+        ...(d.income_account_ids || []),
+        ...(d.expense_account_ids || []),
+        ...(d.asset_account_ids || []),
+        ...(d.liability_account_ids || []),
+        ...(d.equity_account_ids || []),
+      ].map(Number);
+      if (!d.name || !d.financial_year || !d.period || d.budget_amount === '') {
+        throw new ApiErr(400, { name: 'Name, Fiscal Year, Budget Period and Budget Amount are required.' });
+      }
+      if (!accountIds.length) throw new ApiErr(400, { account_ids: 'Select at least one account for this budget.' });
+      const fiscalYear = Number((d.financial_year.match(/\b(19|20)\d{2}\b/) || [])[0]);
+      if (!Number.isInteger(fiscalYear)) throw new ApiErr(400, { financial_year: 'Select a valid fiscal year.' });
+      const body = {
+        name: d.name,
+        financial_year: d.financial_year,
+        period: d.period,
+        period_start: `${fiscalYear}-04-01`,
+        budget_amount: Number(d.budget_amount),
+        account_ids: Array.from(new Set(accountIds)),
+        business_location_id: d.business_location_id || null,
+      };
       await api(id ? `budgets/${id}/` : 'budgets/', { method:id?'PUT':'POST', body });
       toast(id?'Budget updated':'Budget created','ok');
       refresh();
     }
   });
-  const checkbox = document.querySelector('[name="include_asset_liability_equity"]');
+  const checkbox = modal.el.querySelector('[name="include_asset_liability_equity"]');
   checkbox?.addEventListener('change', () => {
-    document.querySelector('#budgetAssetEquity').style.display = checkbox.checked?'grid':'none';
+    const accounts = modal.el.querySelector('#budgetAssetEquity');
+    if (accounts) accounts.style.display = checkbox.checked ? 'grid' : 'none';
   });
 }
 
@@ -15036,21 +15078,49 @@ async function bulkUpdatePage(root) {
     </div>
   `;
   $('#bulkFilterBtn', root).addEventListener('click', async () => {
-    const [accounts, customers, vendors, locations] = await Promise.all([
-      api('accounts/?page_size=500').catch(() => ({ results: [] })),
-      api('lookup/customers/').catch(() => []),
-      api('lookup/vendors/').catch(() => []),
-      api('lookup/branches/').catch(() => [])
-    ]);
+    let lookups;
+    try {
+      lookups = await Promise.all([
+        api('accounts/?page_size=500'),
+        api('lookup/customers/'),
+        api('lookup/vendors/'),
+        api('lookup/branches/')
+      ]);
+    } catch (error) {
+      toast(error?.message || 'Unable to load transaction filters.', 'err');
+      return;
+    }
+    const [accounts, customers, vendors, locations] = lookups;
     const accountRows = (accounts.results || accounts || []);
     const contactRows = [...(Array.isArray(customers) ? customers : []), ...(Array.isArray(vendors) ? vendors : [])];
+    const availableAccountTypes = {
+      invoices: ['income'],
+      credit_notes: ['income'],
+      purchase_orders: ['asset', 'expense'],
+      expenses: ['expense'],
+      bills: ['expense'],
+      vendor_credits: ['expense'],
+    };
+    const accountOptions = () => accountRows.map(account =>
+      `<option value="${account.id}" data-account-type="${esc(account.account_type)}">${esc(account.code ? account.code + ' - ' : '')}${esc(account.name)}</option>`
+    ).join('');
     formModal({
       title: 'Filter Transactions',
       wide: false,
       body: `
         <div class="sub" style="margin-bottom:12px;">Select an account and enter your ranges to filter your transactions</div>
         <div style="display:grid;gap:12px;">
-          <label class="zb-form-row fg">Account*<select class="in" name="account_id"><option value="">Select an account</option>${accountRows.map(a => `<option value="${a.id}">${esc(a.code ? a.code + ' - ' : '')}${esc(a.name)}</option>`).join('')}</select></label>
+          <label class="zb-form-row fg">Transaction Type*<select class="in" name="module">
+            <option value="invoices">Invoices</option>
+            <option value="credit_notes">Credit Notes</option>
+            <option value="purchase_orders">Purchase Orders</option>
+            <option value="expenses">Expenses</option>
+            <option value="bills">Bills</option>
+            <option value="vendor_credits">Vendor Credits</option>
+            <option value="accountant">Manual Journals</option>
+            <option value="banking">Banking Transactions</option>
+          </select></label>
+          <label class="zb-form-row fg">Account*<select class="in" name="account_id"><option value="">Select an account</option>${accountOptions()}</select></label>
           <label class="zb-form-row fg">Contact<select class="in" name="contact_id"><option value="">Select Contact</option>${contactRows.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><label class="zb-form-row fg">Date Range<input type="date" class="in" name="date_from"></label><label class="zb-form-row fg"><span></span><input type="date" class="in" name="date_to"></label></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><label class="zb-form-row fg">Total Amount Range<input type="number" step="0.01" class="in" name="amount_min"></label><label class="zb-form-row fg"><span></span><input type="number" step="0.01" class="in" name="amount_max"></label></div>
@@ -15058,10 +15128,23 @@ async function bulkUpdatePage(root) {
         </div>
       `,
       submit: 'Search',
+      onReady: form => {
+        const typeSelect = form.querySelector('[name="module"]');
+        const accountSelect = form.querySelector('[name="account_id"]');
+        const updateAccountTypes = () => {
+          const allowed = availableAccountTypes[typeSelect.value] || null;
+          accountSelect.querySelectorAll('option[data-account-type]').forEach(option => {
+            option.hidden = !!allowed && !allowed.includes(option.dataset.accountType);
+          });
+          if (accountSelect.selectedOptions[0]?.hidden) accountSelect.value = '';
+        };
+        typeSelect.addEventListener('change', updateAccountTypes);
+        updateAccountTypes();
+      },
       onSubmit: async d => {
         if (!d.account_id) throw new ApiErr(400, { account_id: 'Account is required.' });
         const params = new URLSearchParams({
-          module: 'accountant',
+          module: d.module,
           account_id: d.account_id,
           contact_id: d.contact_id || '',
           date_from: d.date_from || '',
@@ -15075,15 +15158,53 @@ async function bulkUpdatePage(root) {
         $('#bulkResults', root).innerHTML = rows.length ? `
           <table class="tbl" style="width:100%;"><thead><tr><th>Select</th><th>Date</th><th>Reference</th><th>Account</th><th style="text-align:right;">Amount</th></tr></thead>
           <tbody>${rows.map(row => `<tr><td><input type="checkbox" class="bulkTx" value="${row.id}" data-module="${esc(row.module || 'accountant')}"></td><td>${esc(row.date||'')}</td><td>${esc(row.reference||row.number||'')}</td><td>${esc(row.account||'')}</td><td style="text-align:right;">${inr(row.amount||0)}</td></tr>`).join('')}</tbody></table>
-          <div style="display:flex;justify-content:flex-end;margin-top:12px;"><button type="button" class="btn p" id="bulkApplyBtn">Apply Account Update</button></div>
+          <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:12px;">
+            <label class="zb-form-row fg" style="min-width:260px;">New Account<select class="in" id="bulkDestinationAccount"><option value="">Select an account</option>${accountOptions()}</select></label>
+            <button type="button" class="btn p" id="bulkApplyBtn">Apply Account Update</button>
+          </div>
         ` : '<div class="empty" style="padding:24px;">No matching transactions found.</div>';
         $('#bulkApplyBtn', root)?.addEventListener('click', async () => {
           const ids = Array.from(root.querySelectorAll('.bulkTx:checked')).map(input => Number(input.value));
           if (!ids.length) return toast('Select at least one transaction.', 'err');
-          const updateAccountId = prompt('Enter the destination Account ID.');
-          if (!updateAccountId) return;
-          const update = await api('accountant/bulk-update/', { method: 'POST', body: { module: 'accountant', transaction_ids: ids, account_id: Number(updateAccountId) } });
-          toast(update.message || 'Bulk update completed.', 'ok');
+          const updateAccountId = $('#bulkDestinationAccount', root)?.value;
+          if (!updateAccountId) return toast('Select a destination account.', 'err');
+          let update;
+          try {
+            update = await api('accountant/bulk-update/', {
+              method: 'POST',
+              body: {
+                module: d.module,
+                transaction_ids: ids,
+                source_account_id: Number(d.account_id),
+                account_id: Number(updateAccountId)
+              }
+            });
+          } catch (error) {
+            toast(error?.message || 'Bulk update failed.', 'err');
+            return;
+          }
+          toast(update.message || 'Bulk update completed.', update.failed ? 'err' : 'ok');
+          if (update.successful) {
+            try {
+              const params = new URLSearchParams({
+                module: d.module,
+                account_id: d.account_id,
+                contact_id: d.contact_id || '',
+                date_from: d.date_from || '',
+                date_to: d.date_to || '',
+                amount_min: d.amount_min || '',
+                amount_max: d.amount_max || '',
+                location_id: d.location_id || ''
+              });
+              const refreshed = await api(`accountant/bulk-update/?${params}`);
+              const remaining = refreshed.results || [];
+              $('#bulkResults', root).innerHTML = remaining.length
+                ? `<div class="sub" style="margin-bottom:8px;">${remaining.length} matching ${esc(d.module.replace(/_/g, ' '))} transaction${remaining.length === 1 ? '' : 's'} remain.</div>`
+                : '<div class="empty" style="padding:24px;">No matching transactions remain.</div>';
+            } catch (error) {
+              toast(`Update saved, but results could not be refreshed: ${error?.message || 'Unknown error.'}`, 'err');
+            }
+          }
         });
       }
     });
@@ -15091,6 +15212,7 @@ async function bulkUpdatePage(root) {
 }
 
 async function baseCurrencyAdjustmentPage(root) {
+  PAGE.reload = () => baseCurrencyAdjustmentPage(root);
   root.innerHTML = `
     <div class="bc">Home / Accountant / Currency Adjustments</div>
     <div class="hd"><div><h1>Base Currency Adjustments</h1></div><div class="act"><button type="button" class="btn" id="fxFindAccounts">Find Accounts</button><button type="button" class="btn p" id="fxNewBtn">+ New</button></div></div>
@@ -15099,12 +15221,51 @@ async function baseCurrencyAdjustmentPage(root) {
       <table class="tbl" style="width:100%;margin-top:12px;"><thead><tr><th></th><th>DATE</th><th>CURRENCY</th><th>EXCHANGE RATE</th><th>GAIN OR LOSS</th><th>NOTES</th></tr></thead><tbody id="fxRows"><tr><td colspan="6" style="text-align:center;padding:48px;color:#64748b;">Record a Base Currency Adjustment to correct fluctuations in exchange rates</td></tr></tbody></table>
     </div>
   `;
+  const dateRange = name => {
+    const now = new Date();
+    const today = iso(now);
+    if (name === 'Today') return [today, today];
+    if (name === 'This Week') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+      return [iso(start), today];
+    }
+    if (name === 'This Month') return [`${today.slice(0, 7)}-01`, today];
+    if (name === 'This Quarter') {
+      const startMonth = Math.floor(now.getMonth() / 3) * 3;
+      return [`${now.getFullYear()}-${String(startMonth + 1).padStart(2, '0')}-01`, today];
+    }
+    if (name === 'This Year') return [`${now.getFullYear()}-01-01`, today];
+    return ['', ''];
+  };
+  let currencyRows = [];
+  let adjustmentRows = [];
+  const loadAdjustments = async () => {
+    const response = await api('accountant/currency-adjustment/preview/');
+    currencyRows = response.currencies || [];
+    adjustmentRows = response.results || [];
+    const selectedRange = dateRange($('#fxFilter', root).value);
+    const rows = adjustmentRows.filter(row =>
+      (!selectedRange[0] || row.date >= selectedRange[0]) &&
+      (!selectedRange[1] || row.date <= selectedRange[1])
+    );
+    $('#fxRows', root).innerHTML = rows.length
+      ? rows.map(row => `<tr><td></td><td>${esc(row.date || '')}</td><td>${esc(row.currency || '')}</td><td>${esc(row.exchange_rate || '')}</td><td>${inr(row.gain_or_loss || 0)}</td><td>${esc(row.notes || '')}</td></tr>`).join('')
+      : `<tr><td colspan="6" style="text-align:center;padding:48px;color:#64748b;">${adjustmentRows.length ? 'No adjustments match this date range.' : 'Record a Base Currency Adjustment to correct fluctuations in exchange rates'}</td></tr>`;
+  };
+  $('#fxFilter', root).addEventListener('change', () => {
+    loadAdjustments().catch(error => toast(error?.message || 'Unable to load currency adjustments.', 'err'));
+  });
+  $('#fxFindAccounts', root).addEventListener('click', () => {
+    location.hash = '#/accountant/chart-of-accounts';
+  });
   $('#fxNewBtn', root).addEventListener('click', () => {
+    if (!currencyRows.length) return toast('Configure an active foreign currency and bank account first.', 'err');
     formModal({
       title:'Base Currency Adjustment',
       body:`
         <div style="display:grid;gap:12px;">
-          <label class="zb-form-row fg">Currency*<select class="in" name="currency"><option value="">Select Currency</option><option value="AED">AED - UAE Dirham</option><option value="AUD">AUD - Australian Dollar</option><option value="CAD">CAD - Canadian Dollar</option><option value="CNY">CNY - Yuan Renminbi</option><option value="EUR">EUR - Euro</option><option value="GBP">GBP - Pound Sterling</option><option value="JPY">JPY - Japanese Yen</option><option value="USD">USD - United States Dollar</option><option value="INR">INR - Indian Rupee</option></select></label>
+          <label class="zb-form-row fg">Currency*<select class="in" name="currency"><option value="">Select Currency</option>${currencyRows.map(item => `<option value="${esc(item.code)}">${esc(item.code)} - ${esc(item.name)}</option>`).join('')}</select></label>
           <label class="zb-form-row fg">Date of Adjustment*<input type="date" class="in" name="adjustment_date" value="${APP.today||''}" required></label>
           <label class="zb-form-row fg">Exchange Rate*<input type="number" step="0.000001" min="0.000001" class="in" name="exchange_rate" required></label>
           <label class="zb-form-row fg">Notes*<textarea class="in" name="notes" maxlength="500" required></textarea></label>
@@ -15121,11 +15282,18 @@ async function baseCurrencyAdjustmentPage(root) {
           title:'Review Currency Adjustment',
           body:`<table class="tbl" style="width:100%;"><thead><tr><th>Account</th><th>Foreign Balance</th><th>Current Base Value</th><th>Adjusted Base Value</th><th>Gain/Loss</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(row.account)}</td><td>${esc(row.foreign_balance)}</td><td>${esc(row.current_base_value)}</td><td>${esc(row.adjusted_base_value)}</td><td>${esc(row.gain_loss)}</td></tr>`).join('')}</tbody></table><div style="margin-top:12px;font-weight:700;">Net Gain/Loss: ${inr(gainLoss)}</div>`,
           submit:'Post Adjustment',
-          onSubmit:async()=>{await api('accountant/currency-adjustment/post/',{method:'POST',body:{currency:d.currency,adjustment_date:d.adjustment_date,exchange_rate:d.exchange_rate,notes:d.notes}});toast('Currency adjustment posted','ok');}
+          onSubmit:async()=>{
+            await api('accountant/currency-adjustment/post/',{method:'POST',body:{currency:d.currency,adjustment_date:d.adjustment_date,exchange_rate:d.exchange_rate,notes:d.notes}});
+            toast('Currency adjustment posted','ok');
+            try { await loadAdjustments(); }
+            catch (error) { toast(`Adjustment posted, but history could not be refreshed: ${error?.message || 'Unknown error.'}`, 'err'); }
+          }
         });
       }
     });
   });
+  try { await loadAdjustments(); }
+  catch (error) { $('#fxRows', root).innerHTML = `<tr><td colspan="6">${errBox(error.message, true)}</td></tr>`; }
 }
 
 async function transactionLockingPage(root) {
@@ -17619,6 +17787,37 @@ async function chartOfAccountsPage(root) {
   let curView = 'active';
   let curOrdering = 'code';
   let curQ = '';
+  let customViews = [];
+  const viewColumns = [
+    ['name', 'Account Name'],
+    ['code', 'Account Code'],
+    ['account_type', 'Type'],
+    ['description', 'Description'],
+    ['parent_name', 'Parent Account'],
+    ['document_count', 'Documents'],
+    ['balance', 'Balance'],
+    ['active', 'Status'],
+    ['is_system', 'System Account'],
+  ];
+  const criterionFields = [
+    ['name', 'Account Name'],
+    ['code', 'Account Code'],
+    ['account_type', 'Account Type'],
+    ['description', 'Account Description'],
+    ['parent_name', 'Parent Account Name'],
+    ['is_system', 'Is System Account'],
+    ['active', 'Active'],
+  ];
+  const criterionComparators = [
+    ['is', 'is'],
+    ['is_not', 'is not'],
+    ['contains', 'contains'],
+    ['does_not_contain', "doesn't contain"],
+    ['starts_with', 'starts with'],
+    ['ends_with', 'ends with'],
+    ['is_empty', 'is empty'],
+    ['is_not_empty', 'is not empty'],
+  ];
 
   function renderPage() {
     root.innerHTML = `
@@ -17637,6 +17836,9 @@ async function chartOfAccountsPage(root) {
               <button type="button" class="btn coa-sort-btn" data-sort="code" style="width:100%;text-align:left;padding:5px 10px;font-size:12px;background:transparent;border:none;">Account Code</button>
               <button type="button" class="btn coa-sort-btn" data-sort="account_type" style="width:100%;text-align:left;padding:5px 10px;font-size:12px;background:transparent;border:none;">Account Type</button>
               <div style="border-top:1px solid var(--bd);margin:4px 0;"></div>
+              <button type="button" id="coa-edit-view-btn" class="btn" style="width:100%;text-align:left;padding:5px 10px;font-size:12px;background:transparent;border:none;">Edit Current View</button>
+              <button type="button" id="coa-delete-view-btn" class="btn" style="width:100%;text-align:left;padding:5px 10px;font-size:12px;background:transparent;border:none;">Delete Current View</button>
+              <div style="border-top:1px solid var(--bd);margin:4px 0;"></div>
               <button type="button" id="coa-import-btn" class="btn" style="width:100%;text-align:left;padding:5px 10px;font-size:12px;background:transparent;border:none;"><i class="fa-solid fa-file-import"></i> Import</button>
               <button type="button" id="coa-export-btn" class="btn" style="width:100%;text-align:left;padding:5px 10px;font-size:12px;background:transparent;border:none;"><i class="fa-solid fa-file-export"></i> Export</button>
               <div style="border-top:1px solid var(--bd);margin:4px 0;"></div>
@@ -17644,6 +17846,7 @@ async function chartOfAccountsPage(root) {
             </div>
           </div>
           <button class="btn p" id="coa-new-btn" type="button"><i class="fa-solid fa-plus"></i> New Account</button>
+          <button class="btn" id="coa-new-view-btn" type="button">New View</button>
         </div>
       </div>
       <div class="card" style="margin-top:14px;">
@@ -17667,6 +17870,7 @@ async function chartOfAccountsPage(root) {
 
     // Events
     $('#coa-new-btn', root).addEventListener('click', () => { if (typeof accountForm === 'function') accountForm(null, () => chartOfAccountsPage(root)); });
+    $('#coa-new-view-btn', root).addEventListener('click', () => customAccountViewForm());
     $('#coa-find-accountants', root).addEventListener('click', () => { toast('Find Accountants feature coming soon.'); });
     $('#coa-menu-btn', root).addEventListener('click', e => {
       e.stopPropagation();
@@ -17676,16 +17880,147 @@ async function chartOfAccountsPage(root) {
     document.addEventListener('click', () => { const p = $('#coa-menu-pop', root); if (p) p.style.display = 'none'; }, { once: true });
     root.querySelectorAll('.coa-sort-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        curOrdering = btn.dataset.sort;
+        curOrdering = btn.dataset.sort === 'account_type' ? 'type' : btn.dataset.sort;
         const p = $('#coa-menu-pop', root); if (p) p.style.display = 'none';
         loadAccounts();
       });
     });
     $('#coa-refresh-btn', root)?.addEventListener('click', () => loadAccounts());
+    $('#coa-edit-view-btn', root)?.addEventListener('click', () => {
+      const selected = customViews.find(view => `custom_${view.id}` === curView);
+      if (selected) customAccountViewForm(selected);
+      else toast('Select a custom view to edit.', 'err');
+    });
+    $('#coa-delete-view-btn', root)?.addEventListener('click', async () => {
+      const selected = customViews.find(view => `custom_${view.id}` === curView);
+      if (!selected) return toast('Select a custom view to delete.', 'err');
+      if (!confirm(`Delete the custom view "${selected.name}"?`)) return;
+      try {
+        await api(`accountant/custom-account-views/${selected.id}/`, { method: 'DELETE' });
+        curView = 'active';
+        await loadCustomViews();
+        await loadAccounts();
+        toast('Custom view deleted.', 'ok');
+      } catch (error) { toast(error?.message || 'Unable to delete this custom view.', 'err'); }
+    });
     $('#coa-view-sel', root).addEventListener('change', e => { curView = e.target.value; loadAccounts(); });
     let qTimer;
     $('#coa-q', root).addEventListener('input', e => { clearTimeout(qTimer); curQ = e.target.value; qTimer = setTimeout(loadAccounts, 350); });
-    loadAccounts();
+    loadCustomViews().then(loadAccounts).catch(error => {
+      toast(error?.message || 'Unable to load custom account views.', 'err');
+      loadAccounts();
+    });
+  }
+
+  async function loadCustomViews() {
+    const response = await api('accountant/custom-account-views/');
+    customViews = response.results || [];
+    const select = $('#coa-view-sel', root);
+    if (!select) return;
+    select.querySelectorAll('option[data-custom-view]').forEach(option => option.remove());
+    customViews.forEach(view => {
+      const option = document.createElement('option');
+      option.value = `custom_${view.id}`;
+      option.dataset.customView = 'true';
+      option.textContent = `${view.is_favorite ? '★ ' : ''}${view.name}`;
+      select.appendChild(option);
+    });
+    if (!Array.from(select.options).some(option => option.value === curView)) curView = 'active';
+    select.value = curView;
+  }
+
+  function customCriterionMarkup(index, criterion = {}) {
+    const fieldOptions = criterionFields.map(([value, label]) =>
+      `<option value="${value}" ${criterion.field === value ? 'selected' : ''}>${label}</option>`
+    ).join('');
+    const comparatorOptions = criterionComparators.map(([value, label]) =>
+      `<option value="${value}" ${criterion.comparator === value ? 'selected' : ''}>${label}</option>`
+    ).join('');
+    return `<div class="coa-view-criterion" style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin:8px 0;">
+      <select class="in" name="criterion_field_${index}">${fieldOptions}</select>
+      <select class="in" name="criterion_comparator_${index}">${comparatorOptions}</select>
+      <input class="in" name="criterion_value_${index}" value="${esc(criterion.value || '')}" placeholder="Enter a value">
+      <button type="button" class="btn" data-remove-criterion aria-label="Remove criterion">×</button>
+    </div>`;
+  }
+
+  async function customAccountViewForm(existing = null) {
+    const [sharingOptions, details] = await Promise.all([
+      api('accountant/custom-account-views/sharing-options/'),
+      existing ? api(`accountant/custom-account-views/${existing.id}/`) : Promise.resolve(null),
+    ]);
+    const criteria = details?.criteria?.length ? details.criteria : [{ field: 'name', comparator: 'contains', value: '' }];
+    const selectedColumns = details?.selected_columns?.length
+      ? details.selected_columns
+      : ['name', 'code', 'account_type', 'document_count', 'parent_name'];
+    const roleOptions = (sharingOptions.roles || []).map(role =>
+      `<option value="${esc(role.id)}" ${(details?.shared_role_ids || []).map(String).includes(String(role.id)) ? 'selected' : ''}>${esc(role.name)}</option>`
+    ).join('');
+    const userOptions = (sharingOptions.users || []).map(user =>
+      `<option value="${user.id}" ${(details?.shared_user_ids || []).map(String).includes(String(user.id)) ? 'selected' : ''}>${esc(user.name)}${user.email ? ` (${esc(user.email)})` : ''}</option>`
+    ).join('');
+    let criterionIndex = criteria.length;
+    formModal({
+      title: existing ? 'Edit Custom View' : 'New Custom View',
+      wide: true,
+      body: `<div class="zb-form-wrap">
+        <div class="zb-field"><label class="zb-label required">View Name</label><input class="in" name="name" maxlength="150" value="${esc(details?.name || '')}" required></div>
+        <label style="display:flex;align-items:center;gap:8px;margin:10px 0;"><input type="checkbox" name="is_favorite" ${details?.is_favorite ? 'checked' : ''}> Add this view to favorites</label>
+        <div style="font-weight:700;margin:14px 0 6px;">Define the criteria (if any)</div>
+        <div id="coa-view-criteria">${criteria.map((criterion, index) => customCriterionMarkup(index, criterion)).join('')}</div>
+        <div style="display:flex;gap:8px;align-items:center;"><button type="button" class="btn" id="coa-view-add-criterion">Add Criterion</button><label class="zb-form-row fg">Criteria Pattern<select class="in" name="criteria_pattern"><option value="and" ${details?.criteria_pattern !== 'or' ? 'selected' : ''}>Match all criteria (AND)</option><option value="or" ${details?.criteria_pattern === 'or' ? 'selected' : ''}>Match any criteria (OR)</option></select></label></div>
+        <div style="font-weight:700;margin:16px 0 6px;">Columns Preference</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;">${viewColumns.map(([key, label]) => `<label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" name="column_${key}" ${selectedColumns.includes(key) ? 'checked' : ''}>${label}</label>`).join('')}</div>
+        <div style="font-weight:700;margin:16px 0 6px;">Visibility Preference</div>
+        <label class="zb-form-row fg">Share With<select class="in" name="visibility"><option value="only_me" ${details?.visibility !== 'everyone' && details?.visibility !== 'only_selected_users' ? 'selected' : ''}>Only Me</option><option value="only_selected_users" ${details?.visibility === 'only_selected_users' ? 'selected' : ''}>Only Selected Users &amp; Roles</option><option value="everyone" ${details?.visibility === 'everyone' ? 'selected' : ''}>Everyone</option></select></label>
+        <div id="coa-view-sharing" style="display:${details?.visibility === 'only_selected_users' ? 'grid' : 'none'};grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;">
+          <label class="zb-form-row fg">Select Users<select class="in" name="shared_user_ids" multiple size="5">${userOptions}</select></label>
+          <label class="zb-form-row fg">Select Roles<select class="in" name="shared_role_ids" multiple size="5">${roleOptions}</select></label>
+        </div>
+      </div>`,
+      submit: existing ? 'Save View' : 'Create View',
+      onReady: form => {
+        form.querySelector('#coa-view-add-criterion')?.addEventListener('click', () => {
+          form.querySelector('#coa-view-criteria')?.insertAdjacentHTML('beforeend', customCriterionMarkup(criterionIndex++));
+        });
+        form.querySelector('#coa-view-criteria')?.addEventListener('click', event => {
+          if (event.target.closest('[data-remove-criterion]')) event.target.closest('.coa-view-criterion')?.remove();
+        });
+        form.querySelector('[name="visibility"]')?.addEventListener('change', event => {
+          const share = form.querySelector('#coa-view-sharing');
+          if (share) share.style.display = event.target.value === 'only_selected_users' ? 'grid' : 'none';
+        });
+      },
+      onSubmit: async (data, _action, form) => {
+        const viewCriteria = Array.from(form.querySelectorAll('.coa-view-criterion')).map(row => ({
+          field: row.querySelector('[name^="criterion_field_"]')?.value || '',
+          comparator: row.querySelector('[name^="criterion_comparator_"]')?.value || 'is',
+          value: row.querySelector('[name^="criterion_value_"]')?.value || '',
+        })).filter(criterion => criterion.field && (
+          ['is_empty', 'is_not_empty'].includes(criterion.comparator) || criterion.value !== ''
+        ));
+        const body = {
+          name: data.name,
+          is_favorite: !!data.is_favorite,
+          criteria: viewCriteria,
+          criteria_pattern: data.criteria_pattern || 'and',
+          available_columns: viewColumns.map(([key]) => key),
+          selected_columns: viewColumns.filter(([key]) => data[`column_${key}`]).map(([key]) => key),
+          visibility: data.visibility || 'only_me',
+          shared_user_ids: data.shared_user_ids || [],
+          shared_role_ids: data.shared_role_ids || [],
+        };
+        const saved = await api(
+          existing ? `accountant/custom-account-views/${existing.id}/` : 'accountant/custom-account-views/',
+          { method: existing ? 'PUT' : 'POST', body }
+        );
+        await loadCustomViews();
+        curView = `custom_${existing?.id || saved.id}`;
+        $('#coa-view-sel', root).value = curView;
+        await loadAccounts();
+        toast(existing ? 'Custom view updated.' : 'Custom view created.', 'ok');
+      },
+    });
   }
 
   async function loadAccounts() {
@@ -17705,26 +18040,42 @@ async function chartOfAccountsPage(root) {
         $('#coa-empty-new', root)?.addEventListener('click', () => { if (typeof accountForm === 'function') accountForm(null, () => chartOfAccountsPage(root)); });
         return;
       }
+      const activeView = customViews.find(view => `custom_${view.id}` === curView);
+      const defaultColumns = ['name', 'code', 'account_type', 'document_count', 'parent_name'];
+      const selectedColumns = activeView?.selected_columns?.length ? activeView.selected_columns : defaultColumns;
+      const visibleColumns = viewColumns.filter(([key]) => selectedColumns.includes(key));
+      const renderCell = (row, key) => {
+        if (key === 'name') {
+          const indent = row.parent_id ? 'padding-left:28px;' : '';
+          const childIcon = row.has_children ? '<span style="color:var(--tx-muted);margin-right:4px;font-size:10px;">▶</span>' : (row.parent_id ? '<span style="display:inline-block;width:14px;"></span>' : '');
+          const systemBadge = row.is_system ? '<span class="pastel-chip chip-sky" style="font-size:10px;padding:1px 5px;margin-left:4px;">System</span>' : '';
+          const watchStar = row.watchlist ? '<span style="color:var(--warn);font-size:11px;margin-left:4px;" title="On Watchlist">★</span>' : '';
+          return `<td style="padding:8px 12px;${indent}">${childIcon}<b>${esc(row.name)}</b>${systemBadge}${watchStar}</td>`;
+        }
+        if (key === 'code') return `<td style="padding:8px 12px;font-family:monospace;">${row.code ? esc(row.code) : '—'}</td>`;
+        if (key === 'account_type') {
+          const label = esc(row.account_type_display || (row.sub_type || row.account_type || '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()));
+          return `<td style="padding:8px 12px;">${label}</td>`;
+        }
+        if (key === 'parent_name') return `<td style="padding:8px 12px;">${esc(row.parent_name || '—')}</td>`;
+        if (key === 'document_count') return `<td style="padding:8px 12px;text-align:right;">${row.document_count != null ? row.document_count : '—'}</td>`;
+        if (key === 'balance') return `<td style="padding:8px 12px;text-align:right;">${inr(row.balance || 0)}</td>`;
+        if (key === 'description') return `<td style="padding:8px 12px;">${esc(row.description || '—')}</td>`;
+        if (key === 'active') return `<td style="padding:8px 12px;">${row.active ? 'Active' : 'Inactive'}</td>`;
+        if (key === 'is_system') return `<td style="padding:8px 12px;">${row.is_system ? 'Yes' : 'No'}</td>`;
+        return '<td style="padding:8px 12px;">—</td>';
+      };
       wrap.innerHTML = `
         <div class="tw" style="overflow-x:auto;">
           <table class="tw" style="width:100%;border-collapse:collapse;">
             <thead>
               <tr>
-                <th style="text-align:left;padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--bd);cursor:pointer;" data-sort="name">ACCOUNT NAME</th>
-                <th style="text-align:left;padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--bd);">ACCOUNT CODE</th>
-                <th style="text-align:left;padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--bd);">ACCOUNT TYPE</th>
-                <th style="text-align:right;padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--bd);">DOCUMENTS</th>
-                <th style="text-align:left;padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--bd);">PARENT ACCOUNT</th>
+                ${visibleColumns.map(([key, label]) => `<th style="text-align:${key === 'balance' || key === 'document_count' ? 'right' : 'left'};padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--bd);${['name', 'code', 'account_type'].includes(key) ? 'cursor:pointer;' : ''}" ${['name', 'code', 'account_type'].includes(key) ? `data-sort="${key}"` : ''}>${esc(label.toUpperCase())}</th>`).join('')}
                 <th style="text-align:center;padding:8px 12px;font-size:12px;font-weight:600;border-bottom:1px solid var(--bd);">ACTIONS</th>
               </tr>
             </thead>
             <tbody>
               ${rows.map(r => {
-                const indent = r.parent_id ? 'padding-left:28px;' : '';
-                const childIcon = r.has_children ? '<span style="color:var(--tx-muted);margin-right:4px;font-size:10px;">▶</span>' : (r.parent_id ? '<span style="display:inline-block;width:14px;"></span>' : '');
-                const systemBadge = r.is_system ? '<span class="pastel-chip chip-sky" style="font-size:10px;padding:1px 5px;margin-left:4px;">System</span>' : '';
-                const watchStar = r.watchlist ? '<span style="color:var(--warn);font-size:11px;margin-left:4px;" title="On Watchlist">★</span>' : '';
-                const typDisplay = esc(r.account_type_display || (r.sub_type || r.account_type || '').replace(/_/g,' ').replace(/\b\w/g, c => c.toUpperCase()));
                 const actions = r.is_system
                   ? `<button class="btn" type="button" data-act="view_tx" data-id="${r.id}" title="View Transactions" style="font-size:11px;padding:2px 7px;">View Tx</button>`
                   : `<div style="display:inline-flex;gap:4px;">
@@ -17732,14 +18083,7 @@ async function chartOfAccountsPage(root) {
                       <button class="btn" type="button" data-act="toggle" data-id="${r.id}" data-active="${r.active}" style="font-size:11px;padding:2px 7px;">${r.active ? 'Deactivate' : 'Activate'}</button>
                       <button class="btn dn" type="button" data-act="delete" data-id="${r.id}" data-name="${esc(r.name)}" style="font-size:11px;padding:2px 7px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;">Delete</button>
                     </div>`;
-                return `<tr class="coa-row" style="border-bottom:1px solid var(--bd);" data-id="${r.id}">
-                  <td style="padding:8px 12px;${indent}">${childIcon}<b>${esc(r.name)}</b>${systemBadge}${watchStar}</td>
-                  <td style="padding:8px 12px;font-family:monospace;">${r.code ? esc(r.code) : '—'}</td>
-                  <td style="padding:8px 12px;">${typDisplay}</td>
-                  <td style="padding:8px 12px;text-align:right;">${r.document_count != null ? r.document_count : '—'}</td>
-                  <td style="padding:8px 12px;">${esc(r.parent_name || '—')}</td>
-                  <td style="padding:8px 12px;text-align:center;">${actions}</td>
-                </tr>`;
+                return `<tr class="coa-row" style="border-bottom:1px solid var(--bd);" data-id="${r.id}">${visibleColumns.map(([key]) => renderCell(r, key)).join('')}<td style="padding:8px 12px;text-align:center;">${actions}</td></tr>`;
               }).join('')}
             </tbody>
           </table>

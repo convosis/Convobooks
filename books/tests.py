@@ -30,7 +30,8 @@ from books.models import (
     Bill, BusinessLocation, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
     LockDate, Organization, CommunicationEvent, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
     UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone, SalesOrder,
-    ProjectTask, TimeLog, CustomField
+    CurrencySetting, ExchangeRate,
+    ProjectTask, TimeLog, CustomAccountView, Budget, CustomField
 )
 
 User = get_user_model()
@@ -1329,6 +1330,565 @@ class TestAccountingAndBankingIntegrity(BaseAccountingTestCase):
         )
         self.assertEqual(invalid_parent.status_code, 400)
 
+    def test_custom_account_views_are_private_and_apply_criteria_within_organization(self):
+        self.client.force_login(self.accountant_user)
+        created = self.client.post(
+            '/api/accountant/custom-account-views/',
+            data=json.dumps({
+                'name': 'Office expenses',
+                'criteria': [{'field': 'name', 'comparator': 'contains', 'value': 'Office'}],
+                'criteria_pattern': 'and',
+                'available_columns': ['name', 'code', 'account_type'],
+                'selected_columns': ['name', 'code', 'account_type'],
+                'visibility': 'only_me',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        view_id = created.json()['id']
+
+        accounts = self.client.get(f'/api/accounts/?view=custom_{view_id}&page_size=500')
+        self.assertEqual(accounts.status_code, 200, accounts.content)
+        returned_names = [row['name'] for row in accounts.json()['results']]
+        self.assertIn(self.gl_exp.name, returned_names)
+        self.assertNotIn(self.gl_cash.name, returned_names)
+
+        self.client.force_login(self.admin_user)
+        private_views = self.client.get('/api/accountant/custom-account-views/')
+        self.assertEqual(private_views.status_code, 200, private_views.content)
+        self.assertNotIn(view_id, [row['id'] for row in private_views.json()['results']])
+        hidden_view_accounts = self.client.get(f'/api/accounts/?view=custom_{view_id}&page_size=500')
+        self.assertEqual(hidden_view_accounts.status_code, 200, hidden_view_accounts.content)
+        self.assertEqual(hidden_view_accounts.json()['results'], [])
+
+    def test_custom_account_view_rejects_cross_organization_sharing_and_criteria(self):
+        self.client.force_login(self.accountant_user)
+        invalid_criteria = self.client.post(
+            '/api/accountant/custom-account-views/',
+            data=json.dumps({
+                'name': 'Invalid criteria',
+                'criteria': [{'field': 'organization_id', 'comparator': 'is', 'value': 1}],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(invalid_criteria.status_code, 400, invalid_criteria.content)
+
+        other_org = Organization.objects.create(name='Other custom-view organization')
+        other_user = User.objects.create_user(username='other_view_user', password='TestPassword123!')
+        UserProfile.objects.create(user=other_user, organization=other_org, role=UserProfile.ACCOUNTANT)
+        invalid_sharing = self.client.post(
+            '/api/accountant/custom-account-views/',
+            data=json.dumps({
+                'name': 'Cross-organization share',
+                'visibility': 'only_selected_users',
+                'shared_user_ids': [other_user.pk],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(invalid_sharing.status_code, 400, invalid_sharing.content)
+
+    def test_bulk_account_update_filters_and_rewrites_only_draft_journal_lines(self):
+        self.client.force_login(self.admin_user)
+        destination = Account.objects.create(
+            organization=self.org,
+            code='5099',
+            name='Bulk Update Expense',
+            account_type='expense',
+        )
+        draft = self.client.post(
+            '/api/manual-journals/',
+            data=json.dumps({
+                'date': timezone.localdate().isoformat(),
+                'notes': 'Bulk update draft',
+                'status': 'draft',
+                'lines': [
+                    {'account': self.gl_exp.pk, 'debit': '125.00', 'credit': '0.00'},
+                    {'account': self.gl_sales.pk, 'debit': '0.00', 'credit': '125.00'},
+                ],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(draft.status_code, 201, draft.content)
+        journal_id = draft.json()['id']
+
+        published = self.client.post(
+            '/api/manual-journals/',
+            data=json.dumps({
+                'date': timezone.localdate().isoformat(),
+                'notes': 'Published journal excluded from bulk update',
+                'status': 'published',
+                'lines': [
+                    {'account': self.gl_exp.pk, 'debit': '50.00', 'credit': '0.00'},
+                    {'account': self.gl_sales.pk, 'debit': '0.00', 'credit': '50.00'},
+                ],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(published.status_code, 201, published.content)
+
+        filtered = self.client.get(
+            f'/api/accountant/bulk-update/?module=accountant&account_id={self.gl_exp.pk}'
+        )
+        self.assertEqual(filtered.status_code, 200, filtered.content)
+        self.assertEqual([row['id'] for row in filtered.json()['results']], [journal_id])
+
+        updated = self.client.post(
+            '/api/accountant/bulk-update/',
+            data=json.dumps({
+                'module': 'accountant',
+                'transaction_ids': [journal_id],
+                'source_account_id': self.gl_exp.pk,
+                'account_id': destination.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()['successful'], 1)
+
+        journal = Journal.objects.get(pk=journal_id)
+        self.assertEqual(int(journal.draft_data['lines'][0][0]), destination.pk)
+        self.assertEqual(journal.draft_data['lines'][0][1:3], ['125.00', '0.00'])
+        self.assertTrue(Journal.objects.filter(status='published').exists())
+
+    def test_bulk_account_update_requires_source_account(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.post(
+            '/api/accountant/bulk-update/',
+            data=json.dumps({
+                'module': 'accountant',
+                'transaction_ids': [1],
+                'account_id': self.gl_exp.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+
+    def test_bulk_account_update_reclassifies_matching_invoice_journal_lines(self):
+        self.client.force_login(self.admin_user)
+        destination = Account.objects.create(
+            organization=self.org,
+            code='4099',
+            name='Bulk Update Sales',
+            account_type='income',
+        )
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            number='BULK-INV-01',
+            customer=self.customer,
+            date=timezone.localdate(),
+            due_date=timezone.localdate() + timedelta(days=30),
+            place_of_supply='Kerala',
+        )
+        journal = services.post_journal_entry(
+            invoice.date,
+            'invoice',
+            invoice.number,
+            'Invoice bulk-update regression',
+            [
+                (self.gl_ar, Decimal('75.00'), Decimal('0.00'), 'Receivable'),
+                (self.gl_sales, Decimal('0.00'), Decimal('75.00'), 'Revenue'),
+            ],
+            self.admin_user,
+            org=self.org,
+        )
+
+        filtered = self.client.get(
+            f'/api/accountant/bulk-update/?module=invoices&account_id={self.gl_sales.pk}'
+        )
+        self.assertEqual(filtered.status_code, 200, filtered.content)
+        self.assertEqual([row['id'] for row in filtered.json()['results']], [invoice.pk])
+
+        updated = self.client.post(
+            '/api/accountant/bulk-update/',
+            data=json.dumps({
+                'module': 'invoices',
+                'transaction_ids': [invoice.pk],
+                'source_account_id': self.gl_sales.pk,
+                'account_id': destination.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()['successful'], 1)
+
+        revenue_line = journal.items.get(description='Revenue')
+        self.assertEqual(revenue_line.account_id, destination.pk)
+        self.assertEqual(revenue_line.credit, Decimal('75.00'))
+
+    def test_bulk_account_update_reclassifies_itemized_expense_account(self):
+        self.client.force_login(self.admin_user)
+        source = Account.objects.create(
+            organization=self.org,
+            code='5110',
+            name='Itemized Source Expense',
+            account_type=Account.EXPENSE,
+        )
+        destination = Account.objects.create(
+            organization=self.org,
+            code='5120',
+            name='Itemized Destination Expense',
+            account_type=Account.EXPENSE,
+        )
+        expense = Expense.objects.create(
+            organization=self.org,
+            number='BULK-EXP-01',
+            date=timezone.localdate(),
+            expense_account=self.gl_exp,
+            amount=Decimal('45.00'),
+            total=Decimal('45.00'),
+            expense_mode='itemized',
+            line_items_data=[{
+                'description': 'Itemized expense',
+                'expense_account_id': source.pk,
+            }],
+        )
+
+        filtered = self.client.get(
+            f'/api/accountant/bulk-update/?module=expenses&account_id={source.pk}'
+        )
+        self.assertEqual(filtered.status_code, 200, filtered.content)
+        self.assertEqual([row['id'] for row in filtered.json()['results']], [expense.pk])
+
+        updated = self.client.post(
+            '/api/accountant/bulk-update/',
+            data=json.dumps({
+                'module': 'expenses',
+                'transaction_ids': [expense.pk],
+                'source_account_id': source.pk,
+                'account_id': destination.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()['successful'], 1)
+        expense.refresh_from_db()
+        self.assertEqual(expense.expense_account_id, self.gl_exp.pk)
+        self.assertEqual(
+            expense.line_items_data[0]['expense_account_id'],
+            destination.pk,
+        )
+
+    def test_budget_persists_multiple_accounts_and_reports_period_actuals(self):
+        self.client.force_login(self.admin_user)
+        today = timezone.localdate()
+        start_year = today.year if today.month >= 4 else today.year - 1
+        start = date(start_year, 4, 1)
+        services.post_journal_entry(
+            today,
+            'manual',
+            'BUDGET-ACTUALS-TEST',
+            'Budget actuals test',
+            [
+                (self.gl_exp, Decimal('100.00'), Decimal('0.00'), 'Expense debit'),
+                (self.gl_sales, Decimal('0.00'), Decimal('100.00'), 'Income credit'),
+            ],
+            self.admin_user,
+            org=self.org,
+        )
+        response = self.client.post(
+            '/api/budgets/',
+            data=json.dumps({
+                'name': 'Annual operating budget',
+                'financial_year': f'Apr {start_year} - Mar {start_year + 1}',
+                'period': 'annual',
+                'period_start': start.isoformat(),
+                'budget_amount': '500.00',
+                'account_ids': [self.gl_exp.pk, self.gl_sales.pk],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        budget_id = response.json()['id']
+        budget = Budget.objects.get(pk=budget_id)
+        self.assertEqual(set(budget.account_ids), {self.gl_exp.pk, self.gl_sales.pk})
+        detail = self.client.get(f'/api/budgets/{budget_id}/')
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(Decimal(str(detail.json()['actual_amount'])), Decimal('200.00'))
+
+    def test_budget_rejects_accounts_from_another_organization(self):
+        self.client.force_login(self.admin_user)
+        other_org = Organization.objects.create(name='Other budget organization')
+        other_account = Account.objects.create(
+            organization=other_org,
+            code='5100',
+            name='Other organization expense',
+            account_type='expense',
+        )
+        response = self.client.post(
+            '/api/budgets/',
+            data=json.dumps({
+                'name': 'Tenant isolation budget',
+                'financial_year': 'Apr 2026 - Mar 2027',
+                'period': 'annual',
+                'period_start': '2026-04-01',
+                'budget_amount': '100.00',
+                'account_ids': [other_account.pk],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+
+    def test_currency_adjustment_uses_configured_rate_and_posts_balanced_journal(self):
+        self.client.force_login(self.admin_user)
+        today = timezone.localdate()
+        CurrencySetting.objects.update_or_create(
+            organization=self.org,
+            code='USD',
+            defaults={
+                'name': 'US Dollar',
+                'symbol': '$',
+                'exchange_rate': Decimal('80.0000'),
+                'is_base': False,
+                'is_active': True,
+            },
+        )
+        ExchangeRate.objects.create(
+            organization=self.org,
+            currency_code='USD',
+            rate_date=today - timedelta(days=1),
+            rate=Decimal('80.00000000'),
+            source='test',
+        )
+        gain_account = Account.objects.create(
+            organization=self.org,
+            code='4900',
+            name='Exchange Gain',
+            account_type=Account.INCOME,
+        )
+        Account.objects.create(
+            organization=self.org,
+            code='5050',
+            name='Exchange Loss',
+            account_type=Account.EXPENSE,
+        )
+        bank_account = BankAccount.objects.create(
+            organization=self.org,
+            name='USD Operating Account',
+            bank_name='Test Bank',
+            account_number='USD-001',
+            currency='USD',
+            current_balance=Decimal('10.00'),
+            gl_account=self.gl_cash,
+        )
+
+        preview = self.client.post(
+            '/api/accountant/currency-adjustment/preview/',
+            data=json.dumps({
+                'currency': 'USD',
+                'adjustment_date': today.isoformat(),
+                'exchange_rate': '85.000000',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(
+            Decimal(preview.json()['results'][0]['current_base_value']),
+            Decimal('800.00'),
+        )
+        self.assertEqual(
+            Decimal(preview.json()['results'][0]['adjusted_base_value']),
+            Decimal('850.00'),
+        )
+        self.assertEqual(
+            Decimal(preview.json()['results'][0]['gain_loss']),
+            Decimal('50.00'),
+        )
+
+        posted = self.client.post(
+            '/api/accountant/currency-adjustment/post/',
+            data=json.dumps({
+                'currency': 'USD',
+                'adjustment_date': today.isoformat(),
+                'exchange_rate': '85.000000',
+                'notes': 'Revalue USD operating balance',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(posted.status_code, 200, posted.content)
+        journal = Journal.objects.get(pk=posted.json()['journal_id'])
+        self.assertEqual(
+            sum(item.debit for item in journal.items.all()),
+            Decimal('50.00'),
+        )
+        self.assertEqual(
+            sum(item.credit for item in journal.items.all()),
+            Decimal('50.00'),
+        )
+        self.assertEqual(
+            journal.items.get(account=gain_account).credit,
+            Decimal('50.00'),
+        )
+        self.assertEqual(
+            ExchangeRate.objects.get(
+                organization=self.org,
+                currency_code='USD',
+                rate_date=today,
+            ).rate,
+            Decimal('85.00000000'),
+        )
+        self.assertEqual(
+            CurrencySetting.objects.get(organization=self.org, code='USD').exchange_rate,
+            Decimal('85.0000'),
+        )
+        history = self.client.get('/api/accountant/currency-adjustment/preview/')
+        self.assertEqual(history.status_code, 200, history.content)
+        usd_adjustment = next(
+            row for row in history.json()['results'] if row['currency'] == 'USD'
+        )
+        self.assertEqual(Decimal(usd_adjustment['gain_or_loss']), Decimal('50.00'))
+
+        duplicate = self.client.post(
+            '/api/accountant/currency-adjustment/post/',
+            data=json.dumps({
+                'currency': 'USD',
+                'adjustment_date': today.isoformat(),
+                'exchange_rate': '86.000000',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(duplicate.status_code, 409, duplicate.content)
+
+    def test_currency_adjustment_posts_liability_loss(self):
+        self.client.force_login(self.admin_user)
+        today = timezone.localdate()
+        CurrencySetting.objects.create(
+            organization=self.org,
+            code='EUR',
+            name='Euro',
+            symbol='€',
+            exchange_rate=Decimal('80.0000'),
+            is_base=False,
+            is_active=True,
+        )
+        ExchangeRate.objects.create(
+            organization=self.org,
+            currency_code='EUR',
+            rate_date=today - timedelta(days=1),
+            rate=Decimal('80.00000000'),
+            source='test',
+        )
+        liability_account = Account.objects.create(
+            organization=self.org,
+            code='2200',
+            name='Foreign Currency Credit Card',
+            account_type=Account.LIABILITY,
+        )
+        loss_account = Account.objects.create(
+            organization=self.org,
+            code='5050',
+            name='Exchange Loss',
+            account_type=Account.EXPENSE,
+        )
+        bank_account = BankAccount.objects.create(
+            organization=self.org,
+            name='EUR Credit Card',
+            bank_name='Test Bank',
+            account_number='EUR-001',
+            currency='EUR',
+            current_balance=Decimal('10.00'),
+            gl_account=liability_account,
+        )
+
+        payload = {
+            'currency': 'EUR',
+            'adjustment_date': today.isoformat(),
+            'exchange_rate': '85.000000',
+            'notes': 'Liability revaluation',
+        }
+        preview = self.client.post(
+            '/api/accountant/currency-adjustment/preview/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(
+            Decimal(preview.json()['results'][0]['foreign_balance']),
+            Decimal('10.00'),
+        )
+        self.assertEqual(
+            Decimal(preview.json()['results'][0]['gain_loss']),
+            Decimal('-50.00'),
+        )
+
+        posted = self.client.post(
+            '/api/accountant/currency-adjustment/post/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(posted.status_code, 200, posted.content)
+        journal = Journal.objects.get(pk=posted.json()['journal_id'])
+        self.assertEqual(
+            journal.items.get(account=liability_account).credit,
+            Decimal('50.00'),
+        )
+        self.assertEqual(
+            journal.items.get(account=loss_account).debit,
+            Decimal('50.00'),
+        )
+        history = self.client.get('/api/accountant/currency-adjustment/preview/')
+        self.assertEqual(history.status_code, 200, history.content)
+        eur_adjustment = next(
+            row for row in history.json()['results'] if row['currency'] == 'EUR'
+        )
+        self.assertEqual(Decimal(eur_adjustment['gain_or_loss']), Decimal('-50.00'))
+
+    def test_currency_adjustment_rejects_historical_dates(self):
+        self.client.force_login(self.admin_user)
+        yesterday = timezone.localdate() - timedelta(days=1)
+        CurrencySetting.objects.create(
+            organization=self.org,
+            code='EUR',
+            name='Euro',
+            symbol='EUR',
+            exchange_rate=Decimal('80.0000'),
+            is_base=False,
+            is_active=True,
+        )
+        payload = {
+            'currency': 'EUR',
+            'adjustment_date': yesterday.isoformat(),
+            'exchange_rate': '85.000000',
+            'notes': 'Historical adjustment',
+        }
+        preview = self.client.post(
+            '/api/accountant/currency-adjustment/preview/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(preview.status_code, 400, preview.content)
+        self.assertIn('historical bank balances are unavailable', preview.json()['error'])
+
+        posted = self.client.post(
+            '/api/accountant/currency-adjustment/post/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(posted.status_code, 400, posted.content)
+        self.assertFalse(Journal.objects.filter(entry_type='currency_adjustment').exists())
+
+    def test_currency_adjustment_rejects_another_organizations_currency(self):
+        self.client.force_login(self.admin_user)
+        other_org = Organization.objects.create(name='Other currency organization')
+        CurrencySetting.objects.create(
+            organization=other_org,
+            code='JPY',
+            name='Japanese Yen',
+            symbol='¥',
+            exchange_rate=Decimal('0.5000'),
+            is_base=False,
+            is_active=True,
+        )
+        response = self.client.post(
+            '/api/accountant/currency-adjustment/preview/',
+            data=json.dumps({
+                'currency': 'JPY',
+                'adjustment_date': timezone.localdate().isoformat(),
+                'exchange_rate': '0.6000',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+
     def test_manual_journal_draft_publish_and_published_delete_protection(self):
         self.client.force_login(self.admin_user)
         draft = self.client.post(
@@ -1850,7 +2410,40 @@ class TestAccountingAndBankingIntegrity(BaseAccountingTestCase):
         with self.assertRaises(services.ApiError) as ctx:
             services.check_transaction_lock(lock_dt)
         self.assertEqual(ctx.exception.status, 403)
-        self.assertIn('locked for accounting compliance', str(ctx.exception))
+        self.assertIn('locked for all transactions', str(ctx.exception))
+
+    def test_module_lock_only_blocks_its_own_transactions(self):
+        lock_dt = timezone.localdate() - timedelta(days=1)
+        LockDate.objects.create(
+            organization=self.org,
+            lock_date=None,
+            module_locks={
+                'sales': {
+                    'lock_date': lock_dt.isoformat(),
+                    'reason': 'Sales period closed',
+                },
+            },
+        )
+
+        with self.assertRaises(services.ApiError) as ctx:
+            services.check_transaction_lock(lock_dt, org=self.org, module='sales')
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertIn('locked for sales', str(ctx.exception))
+
+        services.check_transaction_lock(lock_dt, org=self.org, module='purchases')
+        with self.assertRaises(services.ApiError):
+            services.post_journal_entry(
+                lock_dt, 'payment_in', 'LOCKED-RECEIPT', 'Locked sales receipt',
+                [(self.gl_cash, Decimal('10.00'), Decimal('0.00'), ''),
+                 (self.gl_ar, Decimal('0.00'), Decimal('10.00'), '')],
+                self.admin_user, org=self.org,
+            )
+        services.post_journal_entry(
+            lock_dt, 'payment_out', 'UNLOCKED-PAYMENT', 'Unblocked vendor payment',
+            [(self.gl_ap, Decimal('10.00'), Decimal('0.00'), ''),
+             (self.gl_cash, Decimal('0.00'), Decimal('10.00'), '')],
+            self.admin_user, org=self.org,
+        )
 
 class TestChatbotGroundingAndSecurity(BaseAccountingTestCase):
     """Test AI Copilot grounding in real DB ledger figures and secure HTML rendering."""
