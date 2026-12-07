@@ -27,7 +27,7 @@ from books import services
 from books.services import advance_recurring_date
 from books.models import (
     Account, Attachment, AuditLog, BankAccount, BankReconciliation, BankRule, BankStatementBatch, BankTransaction, BankTransfer,
-    Bill, BusinessLocation, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
+    Bill, BusinessLocation, CreditNote, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
     LockDate, Organization, CommunicationEvent, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
     UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone, SalesOrder,
     CurrencySetting, ExchangeRate,
@@ -7299,3 +7299,112 @@ class TestTimeTrackingWorkflows(BaseAccountingTestCase):
         entry = TimeLog.objects.get(pk=entry_id)
         self.assertEqual(entry.status, 'draft')
         self.assertIsNotNone(entry.timer_stopped_at)
+
+
+class TestDocumentJournalAdjustments(BaseAccountingTestCase):
+    def test_invoice_bill_and_credit_note_adjustments_post_to_transaction_accounts(self):
+        on_date = timezone.localdate()
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='ADJ-INV-1',
+            date=on_date,
+            due_date=on_date + timedelta(days=30),
+            place_of_supply='Kerala',
+            subtotal=Decimal('100.00'),
+            adjustment=Decimal('10.00'),
+            cgst=Decimal('9.00'),
+            sgst=Decimal('9.00'),
+            gross_total=Decimal('128.00'),
+            total=Decimal('128.00'),
+        )
+        bill = Bill.objects.create(
+            organization=self.org,
+            vendor=self.vendor,
+            number='ADJ-BILL-1',
+            date=on_date,
+            due_date=on_date + timedelta(days=30),
+            place_of_supply='Kerala',
+            subtotal=Decimal('100.00'),
+            adjustment=Decimal('-10.00'),
+            cgst=Decimal('9.00'),
+            sgst=Decimal('9.00'),
+            gross_total=Decimal('108.00'),
+            total=Decimal('108.00'),
+        )
+        credit_note = CreditNote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='ADJ-CN-1',
+            date=on_date,
+            due_date=on_date + timedelta(days=30),
+            place_of_supply='Kerala',
+            subtotal=Decimal('100.00'),
+            adjustment=Decimal('10.00'),
+            cgst=Decimal('9.00'),
+            sgst=Decimal('9.00'),
+            gross_total=Decimal('128.00'),
+            total=Decimal('128.00'),
+        )
+
+        invoice_journal = services.post_invoice_journal(invoice, self.admin_user)
+        bill_journal = services.post_bill_journal(bill, self.admin_user)
+        credit_note_journal = services.post_credit_note_journal(credit_note, self.admin_user)
+
+        self.assertEqual(
+            JournalItem.objects.get(journal=invoice_journal, account__code='4000').credit,
+            Decimal('110.00'),
+        )
+        self.assertEqual(
+            JournalItem.objects.get(journal=bill_journal, account__code='5000', debit__gt=0).debit,
+            Decimal('100.00'),
+        )
+        self.assertEqual(
+            JournalItem.objects.get(journal=bill_journal, account__code='5000', credit__gt=0).credit,
+            Decimal('10.00'),
+        )
+        self.assertEqual(
+            JournalItem.objects.get(journal=credit_note_journal, account__code='4000').debit,
+            Decimal('110.00'),
+        )
+        self.assertFalse(
+            JournalItem.objects.filter(
+                journal__in=[invoice_journal, bill_journal, credit_note_journal],
+                account__code='4900',
+            ).exists()
+        )
+
+        trial_balance = services.trial_balance_report(as_of_date=on_date, include_zero=False, org=self.org)
+        balance_sheet = services.balance_sheet_report(as_of_date=on_date, org=self.org)
+        self.assertTrue(trial_balance['is_balanced'])
+        self.assertTrue(balance_sheet['is_balanced'])
+
+        reversal = services.post_bill_void_journal(bill, self.admin_user)
+        original_lines = list(bill_journal.items.order_by('id').values_list('account_id', 'debit', 'credit'))
+        reversed_lines = list(reversal.items.order_by('id').values_list('account_id', 'credit', 'debit'))
+        self.assertCountEqual(original_lines, reversed_lines)
+
+    def test_unexplained_document_difference_is_rejected(self):
+        on_date = timezone.localdate()
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='UNEXPLAINED-INV-1',
+            date=on_date,
+            due_date=on_date + timedelta(days=30),
+            place_of_supply='Kerala',
+            subtotal=Decimal('100.00'),
+            cgst=Decimal('9.00'),
+            sgst=Decimal('9.00'),
+            gross_total=Decimal('119.00'),
+            total=Decimal('119.00'),
+        )
+
+        with self.assertRaises(services.ApiError):
+            services.post_invoice_journal(invoice, self.admin_user)
+
+        self.assertFalse(
+            Journal.objects.filter(
+                organization=self.org, entry_type='invoice', reference=invoice.number
+            ).exists()
+        )

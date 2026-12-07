@@ -2826,6 +2826,7 @@ def create_credit_note_from_invoice(inv, amount=None, reason='Sales Return', use
         place_of_supply=inv.place_of_supply,
         reason=reason or f'Credit note for {inv.number}',
         subtotal=subtot,
+        adjustment=inv.adjustment if not amount else Decimal('0.00'),
         cgst=inv.cgst if not amount else Decimal('0.00'),
         sgst=inv.sgst if not amount else Decimal('0.00'),
         igst=inv.igst if not amount else Decimal('0.00'),
@@ -3905,17 +3906,24 @@ def post_bill_of_entry(boe, user=None):
     return boe
 
 def post_invoice_journal(inv, user):
-    """Debit gross AR and credit sales, GST, TCS, and any balancing adjustment."""
+    """Debit gross AR and post revenue, discounts, and output taxes."""
     org = getattr(inv, 'organization', None)
     ensure_default_accounts(org)
     tcs_amt = getattr(inv, 'tcs_amount', Decimal('0.00')) or Decimal('0.00')
     gross_total = getattr(inv, 'gross_total', Decimal('0.00')) or (
         inv.total + (getattr(inv, 'tds_amount', Decimal('0.00')) or Decimal('0.00'))
     )
+    adjustment = inv.adjustment
     items = [
         ('1200', gross_total, Decimal('0.00'), f'Invoice {inv.number} - {inv.customer.name}'),
-        ('4000', Decimal('0.00'), inv.subtotal, f'Invoice {inv.number} Taxable Sales')
+        (
+            '4000', Decimal('0.00'),
+            inv.subtotal + max(adjustment, Decimal('0.00')),
+            f'Invoice {inv.number} Taxable Sales',
+        )
     ]
+    if adjustment < 0:
+        items.append(('4200', abs(adjustment), Decimal('0.00'), f'Invoice {inv.number} Discount'))
     if inv.cgst > 0:
         items.append(('2210', Decimal('0.00'), inv.cgst, f'Output CGST on {inv.number}'))
     if inv.sgst > 0:
@@ -3924,13 +3932,6 @@ def post_invoice_journal(inv, user):
         items.append(('2230', Decimal('0.00'), inv.igst, f'Output IGST on {inv.number}'))
     if tcs_amt > 0:
         items.append(('2280', Decimal('0.00'), tcs_amt, f'Output TCS on {inv.number}'))
-    debits_sum = gross_total
-    credits_sum = inv.subtotal + inv.cgst + inv.sgst + inv.igst + tcs_amt
-    diff = debits_sum - credits_sum
-    if diff > 0:
-        items.append(('4900', Decimal('0.00'), diff, f'Adjustment on {inv.number}'))
-    elif diff < 0:
-        items.append(('4900', abs(diff), Decimal('0.00'), f'Adjustment discount on {inv.number}'))
     return post_journal_entry(
         inv.date, 'invoice', inv.number, f'Auto-posted invoice {inv.number}',
         items, user, org=org, business_location=inv.business_location,
@@ -3957,10 +3958,16 @@ def post_invoice_void_journal(inv, user):
     gross_total = getattr(inv, 'gross_total', Decimal('0.00')) or (
         inv.total + (getattr(inv, 'tds_amount', Decimal('0.00')) or Decimal('0.00'))
     )
+    adjustment = inv.adjustment
     items = [
         ('1200', Decimal('0.00'), gross_total, f'Void Invoice {inv.number} - {inv.customer.name}'),
-        ('4000', inv.subtotal, Decimal('0.00'), f'Void Invoice {inv.number} Sales')
+        (
+            '4000', inv.subtotal + max(adjustment, Decimal('0.00')), Decimal('0.00'),
+            f'Void Invoice {inv.number} Sales',
+        )
     ]
+    if adjustment < 0:
+        items.append(('4200', Decimal('0.00'), abs(adjustment), f'Void Invoice {inv.number} Discount'))
     if inv.cgst > 0:
         items.append(('2210', inv.cgst, Decimal('0.00'), f'Reversal of Output CGST on {inv.number}'))
     if inv.sgst > 0:
@@ -3969,13 +3976,6 @@ def post_invoice_void_journal(inv, user):
         items.append(('2230', inv.igst, Decimal('0.00'), f'Reversal of Output IGST on {inv.number}'))
     if tcs_amt > 0:
         items.append(('2280', tcs_amt, Decimal('0.00'), f'Reversal of Output TCS on {inv.number}'))
-    debits_sum = gross_total
-    credits_sum = inv.subtotal + inv.cgst + inv.sgst + inv.igst + tcs_amt
-    diff = debits_sum - credits_sum
-    if diff > 0:
-        items.append(('4900', diff, Decimal('0.00'), f'Reversal of Adjustment on {inv.number}'))
-    elif diff < 0:
-        items.append(('4900', Decimal('0.00'), abs(diff), f'Reversal of Adjustment discount on {inv.number}'))
     return post_journal_entry(
         inv.date, 'invoice_void', inv.number, f'Reversal of voided invoice {inv.number}',
         items, user, org=org, business_location=inv.business_location,
@@ -3989,23 +3989,23 @@ def post_credit_note_journal(cn, user):
             409,
             'Credit notes with direct-tax amounts cannot be posted until the applicable tax treatment is verified.',
         )
+    gross_total = getattr(cn, 'gross_total', Decimal('0.00')) or cn.total
+    adjustment = cn.adjustment
     items = [
-        ('4000', cn.subtotal, Decimal('0.00'), f'Sales Return on Credit Note {cn.number} - {cn.customer.name}'),
+        (
+            '4000', cn.subtotal + max(adjustment, Decimal('0.00')), Decimal('0.00'),
+            f'Sales Return on Credit Note {cn.number} - {cn.customer.name}',
+        ),
     ]
+    if adjustment < 0:
+        items.append(('4000', Decimal('0.00'), abs(adjustment), f'Adjustment on Credit Note {cn.number}'))
     if cn.cgst > 0:
         items.append(('2210', cn.cgst, Decimal('0.00'), f'Output CGST reversal on {cn.number}'))
     if cn.sgst > 0:
         items.append(('2220', cn.sgst, Decimal('0.00'), f'Output SGST reversal on {cn.number}'))
     if cn.igst > 0:
         items.append(('2230', cn.igst, Decimal('0.00'), f'Output IGST reversal on {cn.number}'))
-    credits_sum = cn.subtotal + cn.cgst + cn.sgst + cn.igst
-    items.append(('1200', Decimal('0.00'), cn.total, f'Credit Note {cn.number} applied to AR'))
-    diff = cn.total - credits_sum
-    if diff != 0:
-        if diff > 0:
-            items.insert(-1, ('4900', diff, Decimal('0.00'), f'Adjustment on {cn.number}'))
-        else:
-            items.insert(-1, ('4900', Decimal('0.00'), abs(diff), f'Adjustment on {cn.number}'))
+    items.append(('1200', Decimal('0.00'), gross_total, f'Credit Note {cn.number} applied to AR'))
     return post_journal_entry(
         cn.date, 'credit_note', cn.number, f'Credit Note {cn.number}',
         items, user, org=org, business_location=cn.business_location,
@@ -4040,10 +4040,16 @@ def post_bill_journal(bill, user):
     org = getattr(bill, 'organization', None)
     ensure_default_accounts(org)
     tds_amt = getattr(bill, 'tds_amount', Decimal('0.00')) or Decimal('0.00')
+    adjustment = bill.adjustment
     items = [
-        ('5000', bill.subtotal, Decimal('0.00'), f'Bill {bill.number} - {bill.vendor.name}'),
+        (
+            '5000', bill.subtotal + max(adjustment, Decimal('0.00')), Decimal('0.00'),
+            f'Bill {bill.number} - {bill.vendor.name}',
+        ),
         ('2000', Decimal('0.00'), bill.total, f'Bill {bill.number} Accounts Payable')
     ]
+    if adjustment < 0:
+        items.append(('5000', Decimal('0.00'), abs(adjustment), f'Bill {bill.number} Purchase Adjustment'))
     if bill.cgst > 0:
         items.append(('2240', bill.cgst, Decimal('0.00'), f'Input CGST ITC on {bill.number}'))
     if bill.sgst > 0:
@@ -4052,13 +4058,6 @@ def post_bill_journal(bill, user):
         items.append(('2260', bill.igst, Decimal('0.00'), f'Input IGST ITC on {bill.number}'))
     if tds_amt > 0:
         items.append(('2270', Decimal('0.00'), tds_amt, f'TDS Withheld on {bill.number}'))
-    debits_sum = bill.subtotal + bill.cgst + bill.sgst + bill.igst
-    credits_sum = bill.total + tds_amt
-    diff = debits_sum - credits_sum
-    if diff > 0:
-        items.append(('4900', Decimal('0.00'), diff, f'Adjustment on {bill.number}'))
-    elif diff < 0:
-        items.append(('4900', abs(diff), Decimal('0.00'), f'Adjustment discount on {bill.number}'))
     return post_journal_entry(
         bill.date, 'bill', bill.number, f'Auto-posted bill {bill.number}',
         items, user, org=org, business_location=bill.business_location,
@@ -4068,11 +4067,30 @@ def post_bill_void_journal(bill, user):
     """Reversing journal entry on bill void."""
     org = getattr(bill, 'organization', None)
     ensure_default_accounts(org)
+    original_journal = Journal.objects.filter(
+        organization=org, entry_type='bill', reference=bill.number
+    ).prefetch_related('items__account').first()
+    if original_journal:
+        items = [
+            (line.account, line.credit, line.debit, f'Void {bill.number}: {line.description}')
+            for line in original_journal.items.all()
+        ]
+        return post_journal_entry(
+            bill.date, 'bill_void', bill.number, f'Reversal of voided bill {bill.number}',
+            items, user, org=org, business_location=bill.business_location,
+        )
+
     tds_amt = getattr(bill, 'tds_amount', Decimal('0.00')) or Decimal('0.00')
+    adjustment = bill.adjustment
     items = [
-        ('5000', Decimal('0.00'), bill.subtotal, f'Void Bill {bill.number} Expense'),
+        (
+            '5000', Decimal('0.00'), bill.subtotal + max(adjustment, Decimal('0.00')),
+            f'Void Bill {bill.number} Expense',
+        ),
         ('2000', bill.total, Decimal('0.00'), f'Void Bill {bill.number} Accounts Payable')
     ]
+    if adjustment < 0:
+        items.append(('5000', abs(adjustment), Decimal('0.00'), f'Void Bill {bill.number} Purchase Adjustment'))
     if bill.cgst > 0:
         items.append(('2240', Decimal('0.00'), bill.cgst, f'Reversal of Input CGST ITC on {bill.number}'))
     if bill.sgst > 0:
@@ -4081,13 +4099,6 @@ def post_bill_void_journal(bill, user):
         items.append(('2260', Decimal('0.00'), bill.igst, f'Reversal of Input IGST ITC on {bill.number}'))
     if tds_amt > 0:
         items.append(('2270', tds_amt, Decimal('0.00'), f'Reversal of TDS Withheld on {bill.number}'))
-    debits_sum = bill.subtotal + bill.cgst + bill.sgst + bill.igst
-    credits_sum = bill.total + tds_amt
-    diff = debits_sum - credits_sum
-    if diff > 0:
-        items.append(('4900', diff, Decimal('0.00'), f'Reversal of Adjustment on {bill.number}'))
-    elif diff < 0:
-        items.append(('4900', Decimal('0.00'), abs(diff), f'Reversal of Adjustment discount on {bill.number}'))
     return post_journal_entry(
         bill.date, 'bill_void', bill.number, f'Reversal of voided bill {bill.number}',
         items, user, org=org, business_location=bill.business_location,

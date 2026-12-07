@@ -3207,6 +3207,7 @@ class DocResource(Resource):
              'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Decimal('0.00')) or Decimal('0.00'),
              'gross_total': getattr(o, 'gross_total', o.total) or Decimal('0.00'),
              'net_settlement': getattr(o, 'net_settlement', o.total) or Decimal('0.00'),
+             'adjustment': getattr(o, 'adjustment', Z) or Z,
              'status': (o.status if isinstance(o, Quote) else display_status(o, self.posted, timezone.localdate())), 'raw_status': o.status,
              'subtotal': o.subtotal, 'total': o.total, 'paid': paid,
              'balance': max(Z, o.total - paid) if o.status != 'void' else Z,
@@ -3670,11 +3671,10 @@ class DocResource(Resource):
         elif 'business_location' in head:
             obj.business_location = None
         for k, v in tot.items():
-            if k == 'adjustment' and 'adjustment' in head:
+            if k == 'adjustment':
                 continue
             setattr(obj, k, v)
-        if 'adjustment' in head:
-            obj.adjustment = head['adjustment']
+        obj.adjustment = adjustment
         if isinstance(obj, Quote):
             if getattr(obj, 'tax_type', 'tds') == 'tcs':
                 obj.tds_tcs_tax = obj.tcs_rate
@@ -4683,6 +4683,7 @@ class QuoteResource(DocResource):
                 sgst=obj.sgst,
                 igst=obj.igst,
                 total=obj.total,
+                adjustment=obj.adjustment,
                 order_number=obj.order_number or obj.reference_number or obj.number,
                 branch=getattr(obj, 'branch', ''),
                 location=getattr(obj, 'location', 'HO Kottayam') or 'HO Kottayam',
@@ -4802,6 +4803,7 @@ class QuoteResource(DocResource):
                 sgst=obj.sgst,
                 igst=obj.igst,
                 total=obj.total,
+                adjustment=obj.adjustment,
                 order_number=obj.order_number or obj.reference_number or obj.number,
                 branch=getattr(obj, 'branch', ''),
                 location=getattr(obj, 'location', 'HO Kottayam') or 'HO Kottayam',
@@ -9291,6 +9293,7 @@ class SalesOrderResource(Resource):
                 sgst=obj.sgst,
                 igst=obj.igst,
                 total=obj.total,
+                adjustment=obj.adjustment,
                 order_number=obj.number,
                 branch=getattr(obj, 'branch', ''),
                 location=getattr(obj, 'location', 'HO Kottayam') or 'HO Kottayam',
@@ -9916,7 +9919,7 @@ class PurchaseOrderResource(Resource):
         _validate_exclusive_direct_tax_selection(data, obj.tds_mode, tcs_mode)
         if not tcs_section_is_applicable(tcs_section, obj.date):
             raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
-        head = {'adjustment': data.get('adjustment')}
+        adjustment = Decimal(str(data.get('adjustment', obj.adjustment) or 0))
         lines = parse_lines(
             data.get('lines', []), org=obj.organization, tax_event_date=obj.date,
             account_types=('expense', 'asset'), allow_item_details=True,
@@ -9926,14 +9929,10 @@ class PurchaseOrderResource(Resource):
             lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
             tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
-            adjustment=Decimal(str(data.get('adjustment', getattr(obj, 'adjustment', 0)) or 0)),
+            adjustment=adjustment,
         )
         for k, v in tot.items():
-            if k == 'adjustment' and 'adjustment' in head:
-                continue
             setattr(obj, k, v)
-        if 'adjustment' in head:
-            obj.adjustment = head['adjustment']
         obj.save()
         obj.lines.all().delete()
         for l in comp:
@@ -9992,6 +9991,7 @@ class PurchaseOrderResource(Resource):
                 sgst=obj.sgst,
                 igst=obj.igst,
                 total=obj.total,
+                adjustment=obj.adjustment,
                 order_number=obj.number,
                 vendor_ref=obj.number,
                 branch=getattr(obj, 'branch', ''),
@@ -11208,6 +11208,7 @@ class CreditNoteResource(Resource):
             'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Z),
             'gross_total': getattr(o, 'gross_total', o.total),
             'net_settlement': getattr(o, 'net_settlement', o.total),
+            'adjustment': getattr(o, 'adjustment', Z) or Z,
             'invoice_id': o.invoice_id, 'invoice_number': o.invoice.number if o.invoice else '',
             'total': o.total, 'balance': remaining, 'applied_amount': applied_sum, 'refunded_amount': refunded_sum,
             'reason': o.reason, 'status': o.status,
@@ -11444,19 +11445,15 @@ class CreditNoteResource(Resource):
         if not tcs_section_is_applicable(tcs_section, dt):
             raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
         c.done()
-        head = {'adjustment': data.get('adjustment')}
+        adjustment = Decimal(str(data.get('adjustment', obj.adjustment) or 0))
         lines = parse_lines(data.get('lines', []), tax_event_date=dt)
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
                             tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
                             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
-                            adjustment=Decimal(str(data.get('adjustment', getattr(obj, 'adjustment', 0)) or 0)))
+                            adjustment=adjustment)
         for k, v in tot.items():
-            if k == 'adjustment' and 'adjustment' in head:
-                continue
             setattr(obj, k, v)
-        if 'adjustment' in head:
-            obj.adjustment = head['adjustment']
         obj.save()
         obj.lines.all().delete()
         for l in comp:
@@ -11726,6 +11723,7 @@ class VendorCreditResource(Resource):
             'tcs_taxable_base': getattr(o, 'tcs_taxable_base', Z),
             'gross_total': getattr(o, 'gross_total', o.total),
             'net_settlement': getattr(o, 'net_settlement', o.total),
+            'adjustment': getattr(o, 'adjustment', Z) or Z,
             'bill_id': o.bill_id, 'bill_number': o.bill.number if o.bill else '',
             'total': o.total, 'balance': o.total, 'reason': o.reason, 'status': o.status,
             'signature_data': getattr(o, 'signature_data', '') or '',
@@ -11999,21 +11997,15 @@ class VendorCreditResource(Resource):
         obj.tcs_mode, obj.tcs_rate, obj.tcs_section = tcs_mode, tcs_rate, tcs_section
         if not tcs_section_is_applicable(tcs_section, obj.date):
             raise ApiError(400, 'Section 206C(1H) is not applicable to events from 1 April 2025.')
-        head = {
-            'adjustment': data.get('adjustment'),
-        }
+        adjustment = Decimal(str(data.get('adjustment', obj.adjustment) or 0))
         lines = parse_lines(data.get('lines', []), tax_event_date=obj.date)
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
                             tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
                             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
-                            adjustment=Decimal(str(data.get('adjustment', getattr(obj, 'adjustment', 0)) or 0)))
+                            adjustment=adjustment)
         for k, v in tot.items():
-            if k == 'adjustment' and 'adjustment' in head:
-                continue
             setattr(obj, k, v)
-        if 'adjustment' in head:
-            obj.adjustment = head['adjustment']
         obj.save()
         obj.lines.all().delete()
         for l in comp:
