@@ -13710,7 +13710,7 @@ async function gstFilingPage(root, tab = 'overview') {
           <div class="tb"><h3 style="margin:0;font-size:14px;">Offline GST preparation</h3></div>
           <div class="cb">
             <p class="sub">No authorized GSTN/GSP connection is configured. Convosis Books can prepare internal drafts, but cannot validate them against current GSTN schemas, submit returns, retrieve an ARN, or confirm filing.</p>
-            ${registration ? `<p><b>${esc(registration.gstin)}</b> · ${esc(registration.business_location || 'Organization')}</p>` : '<p>No GST registration selected.</p>'}
+            ${registration ? `<p><b>${esc(registration.gstin)}</b> · ${esc(registration.business_location || 'Organization (no branch)')}</p>` : '<p>No GST registration selected.</p>'}
             ${registration?.reporting_period === 'quarterly' ? '<p class="sub">This GSTIN is configured for quarterly reporting. Quarterly draft aggregation is not available yet.</p>' : ''}
             <p class="sub">Review the source transactions and confirm current statutory requirements on the GST portal before filing. Downloaded drafts are not statutory return files.</p>
           </div>
@@ -13723,7 +13723,7 @@ async function gstFilingPage(root, tab = 'overview') {
       const rows = (settingsData?.gst_registrations || []).map(registration => `
         <tr>
           <td><b>${esc(registration.gstin)}</b><div class="sub">${esc(registration.legal_name || 'Name not verified')}</div></td>
-          <td>${esc(registration.business_location || 'Organization')}</td>
+          <td>${esc(registration.business_location || 'Organization (no branch)')}</td>
           <td>${registration.active ? 'Active' : 'Inactive'}</td>
           <td>${registration.filing_enabled ? 'Enabled for draft preparation' : 'Not enabled'}</td>
           <td><button class="btn" type="button" data-gst-settings="${registration.id}">${registration.filing_enabled ? 'Open settings' : 'Enable GST Filing'}</button></td>
@@ -13733,7 +13733,7 @@ async function gstFilingPage(root, tab = 'overview') {
         <div class="card">
           <div class="tb"><h3 style="margin:0;font-size:14px;">Registered GSTINs</h3><button class="btn p" id="gst-add-registration" type="button">New GSTIN</button></div>
           <div class="cb sub">GSTIN details are organization-managed and are not verified with GSTN. Enabling filing allows offline draft preparation only.</div>
-          <div class="tw"><table><thead><tr><th>GSTIN</th><th>Location</th><th>Status</th><th>GST filing</th><th></th></tr></thead><tbody>
+          <div class="tw"><table><thead><tr><th>GSTIN</th><th>Branch</th><th>Status</th><th>GST filing</th><th></th></tr></thead><tbody>
             ${rows || '<tr><td colspan="5"><div class="empty">No GST registrations configured.</div></td></tr>'}
           </tbody></table></div>
         </div>

@@ -2578,18 +2578,18 @@ async function renderTaxesPage(container) {
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;gap:12px;flex-wrap:wrap;">
           <div>
             <h2 style="font-size:18px;font-weight:700;margin:0;">Registered GSTINs</h2>
-            <p style="font-size:13px;color:var(--tx-dim);margin:4px 0 0;">Manage organization registrations and the business location associated with each GSTIN.</p>
+            <p style="font-size:13px;color:var(--tx-dim);margin:4px 0 0;">Manage GST registrations and the branch associated with each GSTIN.</p>
           </div>
           <button type="button" class="btn-primary" id="btnNewGstRegistration">New GSTIN</button>
         </div>
         <div class="settings-table-card">
           <table class="settings-data-table">
-            <thead><tr><th>GSTIN</th><th>BUSINESS LOCATION</th><th>REGISTRATION</th><th>STATUS</th><th>GST FILING</th><th></th></tr></thead>
+            <thead><tr><th>GSTIN</th><th>BRANCH</th><th>REGISTRATION</th><th>STATUS</th><th>GST FILING</th><th></th></tr></thead>
             <tbody>
               ${registrations.length ? registrations.map(registration => `
                 <tr>
                   <td><b>${esc(registration.gstin)}</b><div style="font-size:12px;color:var(--tx-dim);">${esc(registration.legal_name || 'Legal name not verified')}</div></td>
-                  <td>${esc(registration.business_location || 'Organization')}</td>
+                  <td>${esc(registration.business_location || 'Organization (no branch)')}</td>
                   <td>${registration.registration_type === 'isd' ? 'Input Service Distributor (ISD)' : 'Registered Business - Regular'}</td>
                   <td>${registration.active ? 'Active' : 'Inactive'}</td>
                   <td>${registration.filing_enabled ? 'Enabled for offline drafts' : 'Disabled'}</td>
@@ -2714,10 +2714,11 @@ async function renderTaxesPage(container) {
           settingsContent = `
             <div class="settings-form-card">
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">
-                <div class="form-group"><label>Associated Location</label>
-                  <select id="gstBusinessLocation" class="form-control"><option value="">Organization</option>${locations.map(location =>
+                <div class="form-group"><label>Branch</label>
+                  <select id="gstBusinessLocation" class="form-control"><option value="">Organization (no branch)</option>${locations.map(location =>
                     `<option value="${location.id}" ${selectedRegistration.business_location_id === location.id ? 'selected' : ''}>${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`
                   ).join('')}</select>
+                  <div class="sub" style="margin-top:5px;">Only active business branches are available; warehouse-only branches are excluded.</div>
                 </div>
                 <div class="form-group"><label>GSTIN*</label><input id="gstRegistrationGstin" maxlength="15" value="${esc(selectedRegistration.gstin)}" class="form-control" style="text-transform:uppercase;" autocomplete="off"></div>
                 <div class="form-group"><label>Registration Type</label>
@@ -2793,7 +2794,7 @@ async function renderTaxesPage(container) {
         }
         contentHtml = `
           <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap;">
-            <div><h2 style="font-size:18px;font-weight:700;margin:0;">GST Settings</h2><p class="sub">${esc(selectedRegistration.gstin)} · ${esc(selectedRegistration.business_location || 'Organization')}</p></div>
+            <div><h2 style="font-size:18px;font-weight:700;margin:0;">GST Settings</h2><p class="sub">${esc(selectedRegistration.gstin)} · ${esc(selectedRegistration.business_location || 'Organization (no branch)')}</p></div>
             <button type="button" class="btn-outline" id="btnReturnToGstins">Registered GSTINs</button>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">${subTabs.map(([key, label]) => `<button type="button" class="${key === gstSettingsTab ? 'btn-primary' : 'btn-outline'} gst-settings-subtab" data-gst-settings-tab="${key}">${esc(label)}</button>`).join('')}</div>
@@ -3032,7 +3033,7 @@ function openGstRegistrationModal(settingsData, onSuccess) {
       <div class="modal-body" style="max-height:70vh;overflow:auto;">
         <div class="form-grid-2">
           <div class="form-group"><label>Branch for GST Transactions</label>
-            <select id="newGstLocation" class="form-control"><option value="">Organization</option>${locations.map(location =>
+            <select id="newGstLocation" class="form-control"><option value="">Organization (no branch)</option>${locations.map(location =>
               `<option value="${location.id}">${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`
             ).join('')}</select>
           </div>

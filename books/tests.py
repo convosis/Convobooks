@@ -5707,11 +5707,12 @@ class TestGSTRegistrationAndDrafts(BaseAccountingTestCase):
         )
         return registration
 
-    def create_invoice(self, number, status, subtotal=Decimal('1000.00')):
+    def create_invoice(self, number, status, subtotal=Decimal('1000.00'), business_location=None):
         today = timezone.localdate()
         tax = subtotal * Decimal('0.18')
         invoice = Invoice.objects.create(
             organization=self.org,
+            business_location=business_location,
             customer=self.customer,
             number=number,
             date=today,
@@ -5792,6 +5793,38 @@ class TestGSTRegistrationAndDrafts(BaseAccountingTestCase):
         second_branch.refresh_from_db()
         self.assertEqual(first_branch.gstin, '')
         self.assertEqual(second_branch.gstin, '27AAACT2727Q1ZW')
+
+    def test_branch_registration_limits_drafts_and_options_to_business_branches(self):
+        from books.models import Branch
+
+        branch = Branch.objects.create(organization=self.org, name='GST filing branch')
+        other_branch = Branch.objects.create(organization=self.org, name='Other business branch')
+        warehouse = Branch.objects.create(
+            organization=self.org,
+            name='GST warehouse',
+            location_type=Branch.LOCATION_TYPE_WAREHOUSE,
+        )
+        registration = self.create_registration(
+            gstin='29AAACI1681G1ZL',
+            business_location_id=branch.pk,
+        )
+        selected_invoice = self.create_invoice(
+            'INV-GST-BRANCH-1', 'sent', business_location=branch
+        )
+        self.create_invoice('INV-GST-BRANCH-2', 'sent', business_location=other_branch)
+        self.create_invoice('INV-GST-BRANCH-3', 'sent')
+
+        settings_response = self.client.get('/api/settings/taxes/')
+        self.assertEqual(settings_response.status_code, 200, settings_response.content)
+        branch_ids = {item['id'] for item in settings_response.json()['business_locations']}
+        self.assertIn(branch.pk, branch_ids)
+        self.assertIn(other_branch.pk, branch_ids)
+        self.assertNotIn(warehouse.pk, branch_ids)
+
+        draft = self.get_gstr1_draft(registration['id'])
+        self.assertEqual(draft.status_code, 200, draft.content)
+        outward = draft.json()['draft_data']['outward_invoices']
+        self.assertEqual([item['number'] for item in outward], [selected_invoice.number])
 
     def test_gst_draft_approval_reapproval_and_organization_isolation(self):
         registration = self.create_registration()
