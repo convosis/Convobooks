@@ -71,6 +71,35 @@ class ModuleGatingTestCase(TestCase):
         self.assertFalse(em['timesheets'])
         self.assertFalse(em['bills_of_entry'])
         self.assertFalse(em['payment_retention'])
+        self.assertFalse(em['fixed_assets'])
+        self.assertFalse(em['statutory_audit_logs'])
+        self.assertFalse(em['tenant_administration'])
+        self.assertFalse(em['security_compliance'])
+
+    def test_accountant_submodule_toggles_are_persisted_per_organization(self):
+        response = self.client.patch(
+            '/api/settings/enterprise/preferences/generalModules/',
+            data=json.dumps({'values': {
+                'enableAccountantFixedAssets': True,
+                'enableAccountantStatutoryAuditLogs': True,
+            }}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        enabled = response.json()['enabled_modules']
+        self.assertTrue(enabled['fixed_assets'])
+        self.assertTrue(enabled['statutory_audit_logs'])
+        self.assertFalse(enabled['tenant_administration'])
+        self.assertFalse(enabled['security_compliance'])
+
+        persisted = self.client.get(
+            '/api/settings/enterprise/preferences/generalModules/'
+        )
+        self.assertEqual(persisted.status_code, 200)
+        self.assertTrue(persisted.json()['values']['enableAccountantFixedAssets'])
+        self.assertTrue(persisted.json()['values']['enableAccountantStatutoryAuditLogs'])
+        self.assertFalse(persisted.json()['values']['enableAccountantTenantAdministration'])
+        self.assertFalse(persisted.json()['values']['enableAccountantSecurityCompliance'])
 
     def test_time_tracking_submodules_default_disabled_and_independent(self):
         self.org.general_settings = {}

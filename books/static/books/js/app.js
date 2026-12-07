@@ -35,7 +35,7 @@ const NAV = [
   ['Time Tracking', 'time', ['Projects', 'Tasks', 'Milestones', 'Timesheets']],
   ['Banking', 'banking', []],
   ['Filing & Compliance', 'filing', ['GST Filing', 'GSTR-1 Summary', 'GSTR-3B Summary', 'Input Tax Credit Summary', 'Tax Liability Summary']],
-  ['Accountant', 'accountant', ['Manual Journals', 'Bulk Update', 'Base Currency Adjustments', 'Chart of Accounts', 'Budgets', 'Transaction Locking', 'Fixed Assets', 'Statutory Audit Logs', 'Tenant Administration', 'Security & Compliance']],
+  ['Accountant', 'accountant', ['Manual Journals', 'Bulk Update', 'Currency Adjustments', 'Chart of Accounts', 'Budgets', 'Transaction Locking', 'Fixed Assets', 'Statutory Audit Logs', 'Tenant Administration', 'Security & Compliance']],
   ['Reports', 'reports', [
     'Stock Movement',
     'Inventory Summary',
@@ -180,6 +180,7 @@ const ROUTES = {
   'accountant/chart-of-accounts/new': () => accountForm(),
   'accountant/bulk-update': r => bulkUpdatePage(r),
   'accountant/base-currency-adjustments': r => baseCurrencyAdjustmentPage(r),
+  'accountant/currency-adjustments': r => baseCurrencyAdjustmentPage(r),
   'accountant/budgets': r => listPage(r, LISTS.budgets),
   'accountant/fixed-assets': r => listPage(r, LISTS['fixed-assets']),
   'accountant/transaction-locking': r => transactionLockingPage(r),
@@ -365,6 +366,20 @@ function isNavSubmoduleEnabled(groupKey, childTitle) {
     if (s === 'tasks' && em.tasks === false) return false;
     if (s === 'milestones' && em.milestones === false) return false;
     if (s === 'timesheets' && em.timesheets === false) return false;
+  } else if (groupKey === 'accountant') {
+    const defaultAccountantSubmodules = [
+      'manual-journals',
+      'bulk-update',
+      'currency-adjustments',
+      'chart-of-accounts',
+      'budgets',
+      'transaction-locking',
+    ];
+    if (defaultAccountantSubmodules.includes(s)) return true;
+    if (s === 'fixed-assets' && em.fixed_assets !== true) return false;
+    if (s === 'statutory-audit-logs' && em.statutory_audit_logs !== true) return false;
+    if (s === 'tenant-administration' && em.tenant_administration !== true) return false;
+    if (s === 'security-compliance' && em.security_compliance !== true) return false;
   }
   return true;
 }
@@ -445,6 +460,10 @@ function route() {
     'time/tasks': { key: 'tasks', name: 'Tasks', redirect: '#/time/projects' },
     'time/milestones': { key: 'milestones', name: 'Milestones', redirect: '#/time/projects' },
     'time/timesheets': { key: 'timesheets', name: 'Timesheets', redirect: '#/time/projects' },
+    'accountant/fixed-assets': { key: 'fixed_assets', name: 'Fixed Assets', redirect: '#/accountant' },
+    'accountant/statutory-audit-logs': { key: 'statutory_audit_logs', name: 'Statutory Audit Logs', redirect: '#/accountant' },
+    'accountant/tenant-administration': { key: 'tenant_administration', name: 'Tenant Administration', redirect: '#/accountant' },
+    'accountant/security-compliance': { key: 'security_compliance', name: 'Security & Compliance', redirect: '#/accountant' },
   };
   for (const [prefix, modInfo] of Object.entries(directModuleCheck)) {
     if (h === prefix || h.startsWith(prefix + '/')) {

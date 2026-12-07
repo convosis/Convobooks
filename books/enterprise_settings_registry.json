@@ -897,6 +897,34 @@
           "help": "Hold back retention percentages on enterprise project invoices."
         },
         {
+          "key": "enableAccountantFixedAssets",
+          "label": "Enable Fixed Assets",
+          "section": "Accountant",
+          "type": "toggle",
+          "help": "Show or hide Fixed Assets under the Accountant navigation."
+        },
+        {
+          "key": "enableAccountantStatutoryAuditLogs",
+          "label": "Enable Statutory Audit Logs",
+          "section": "Accountant",
+          "type": "toggle",
+          "help": "Show or hide Statutory Audit Logs under the Accountant navigation."
+        },
+        {
+          "key": "enableAccountantTenantAdministration",
+          "label": "Enable Tenant Administration",
+          "section": "Accountant",
+          "type": "toggle",
+          "help": "Show or hide Tenant Administration under the Accountant navigation."
+        },
+        {
+          "key": "enableAccountantSecurityCompliance",
+          "label": "Enable Security & Compliance",
+          "section": "Accountant",
+          "type": "toggle",
+          "help": "Show or hide Security & Compliance under the Accountant navigation."
+        },
+        {
           "key": "showTransactionSeriesQuotes",
           "label": "Quotes",
           "section": "Show Transaction Series",

@@ -16,6 +16,10 @@ DEFAULT_MODULE_SETTINGS: Dict[str, bool] = {
     'enableTimesheets': False,
     'enableBillsOfEntry': False,
     'enablePaymentRetention': False,
+    'enableAccountantFixedAssets': False,
+    'enableAccountantStatutoryAuditLogs': False,
+    'enableAccountantTenantAdministration': False,
+    'enableAccountantSecurityCompliance': False,
 }
 
 MODULE_KEY_MAP: Dict[str, str] = {
@@ -34,6 +38,14 @@ MODULE_KEY_MAP: Dict[str, str] = {
     'bills_of_entry': 'enableBillsOfEntry',
     'payment-retention': 'enablePaymentRetention',
     'payment_retention': 'enablePaymentRetention',
+    'fixed-assets': 'enableAccountantFixedAssets',
+    'fixed_assets': 'enableAccountantFixedAssets',
+    'statutory-audit-logs': 'enableAccountantStatutoryAuditLogs',
+    'statutory_audit_logs': 'enableAccountantStatutoryAuditLogs',
+    'tenant-administration': 'enableAccountantTenantAdministration',
+    'tenant_administration': 'enableAccountantTenantAdministration',
+    'security-compliance': 'enableAccountantSecurityCompliance',
+    'security_compliance': 'enableAccountantSecurityCompliance',
 }
 
 MODULE_DISPLAY_NAMES: Dict[str, str] = {
@@ -52,6 +64,14 @@ MODULE_DISPLAY_NAMES: Dict[str, str] = {
     'bills_of_entry': 'Bill of Entry',
     'payment-retention': 'Contractual Retention',
     'payment_retention': 'Contractual Retention',
+    'fixed-assets': 'Fixed Assets',
+    'fixed_assets': 'Fixed Assets',
+    'statutory-audit-logs': 'Statutory Audit Logs',
+    'statutory_audit_logs': 'Statutory Audit Logs',
+    'tenant-administration': 'Tenant Administration',
+    'tenant_administration': 'Tenant Administration',
+    'security-compliance': 'Security & Compliance',
+    'security_compliance': 'Security & Compliance',
 }
 
 
@@ -104,6 +124,10 @@ def get_organization_enabled_modules(org) -> Dict[str, bool]:
         'timesheets': bool(prefs.get('enableTimesheets', False)),
         'bills_of_entry': bool(prefs.get('enableBillsOfEntry', False)),
         'payment_retention': bool(prefs.get('enablePaymentRetention', False)),
+        'fixed_assets': bool(prefs.get('enableAccountantFixedAssets', False)),
+        'statutory_audit_logs': bool(prefs.get('enableAccountantStatutoryAuditLogs', False)),
+        'tenant_administration': bool(prefs.get('enableAccountantTenantAdministration', False)),
+        'security_compliance': bool(prefs.get('enableAccountantSecurityCompliance', False)),
     }
 
 
