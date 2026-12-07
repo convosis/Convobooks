@@ -2533,11 +2533,12 @@ async function renderAiControlCenterPage(container) {
 
 async function renderTaxesPage(container) {
   let taxesData = {};
-  let currentTab = 'tax-rates';
-  let gstSettingsTab = 'general';
+  let currentTab = APP.initialGstSettingsTab ? 'gst-settings' : 'tax-rates';
+  let gstSettingsTab = APP.initialGstSettingsTab || 'general';
   let loadError = '';
   let selectedGstinId = APP.selectedGstRegistrationId || null;
   const shouldCreateGstRegistration = Boolean(APP.createGstRegistration);
+  APP.initialGstSettingsTab = null;
 
   async function loadData() {
     try {
@@ -2715,13 +2716,13 @@ async function renderTaxesPage(container) {
           settingsContent = `
             <div class="settings-form-card">
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">
-                <div class="form-group"><label>Branch</label>
+                <div class="form-group"><label>Associated Locations</label>
                   <select id="gstBusinessLocation" class="form-control"><option value="">Organization (no branch)</option>${locations.map(location =>
                     `<option value="${location.id}" ${selectedRegistration.business_location_id === location.id ? 'selected' : ''}>${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`
                   ).join('')}</select>
-                  <div class="sub" style="margin-top:5px;">Only active business branches are available; warehouse-only branches are excluded.</div>
+                  <div class="sub" style="margin-top:5px;">Branch for GST transactions. Only active business branches are available.</div>
                 </div>
-                <div class="form-group"><label>GSTIN*</label><input id="gstRegistrationGstin" maxlength="15" value="${esc(selectedRegistration.gstin)}" class="form-control" style="text-transform:uppercase;" autocomplete="off"></div>
+                <div class="form-group"><label>GSTIN*</label><input id="gstRegistrationGstin" maxlength="15" value="${esc(selectedRegistration.gstin)}" class="form-control" style="text-transform:uppercase;" autocomplete="off"><button type="button" class="btn-outline" id="btnLookupGstRegistration" style="margin-top:6px;">Get Taxpayer Details</button></div>
                 <div class="form-group"><label>Registration Type</label>
                   <select id="gstRegistrationType" class="form-control">
                     <option value="regular" ${selectedRegistration.registration_type === 'regular' ? 'selected' : ''}>Registered Business - Regular</option>
@@ -2733,9 +2734,9 @@ async function renderTaxesPage(container) {
                 <div class="form-group"><label>GST Registered On</label><input id="gstRegisteredOn" type="date" value="${esc(selectedRegistration.registered_on)}" class="form-control"></div>
               </div>
               <div style="display:flex;flex-direction:column;gap:12px;margin-top:16px;">
-                <label class="custom-checkbox-label"><input type="checkbox" id="gstReverseCharge" ${selectedRegistration.reverse_charge_enabled ? 'checked' : ''}><span>Enable reverse charge tracking</span></label>
+                <label class="custom-checkbox-label"><input type="checkbox" id="gstReverseCharge" ${selectedRegistration.reverse_charge_enabled ? 'checked' : ''}><span>Enable Reverse Charge in Sales Transactions</span></label>
                 <label class="custom-checkbox-label"><input type="checkbox" id="gstImportExport" ${selectedRegistration.import_export_enabled ? 'checked' : ''}><span>My business is involved in SEZ / overseas trading</span></label>
-                <div class="form-group"><label>Custom Duty Tracking Account</label>
+                <div class="form-group" id="gstCustomDutyAccountGroup" style="${selectedRegistration.import_export_enabled ? '' : 'display:none;'}"><label>Custom Duty Tracking Account</label>
                   <select id="gstCustomDutyAccount" class="form-control"><option value="">Select an expense account</option>${accounts.map(account =>
                     `<option value="${account.id}" ${selectedRegistration.customs_duty_account_id === account.id ? 'selected' : ''}>${esc(account.code)} · ${esc(account.name)}</option>`
                   ).join('')}</select>
@@ -2743,10 +2744,10 @@ async function renderTaxesPage(container) {
                 <label class="custom-checkbox-label"><input type="checkbox" id="gstDigitalServices" ${selectedRegistration.digital_services_enabled ? 'checked' : ''}><span>Track digital services to overseas customers</span></label>
               </div>
               <div class="settings-form-card" style="margin-top:16px;color:var(--tx-dim);">
-                Taxpayer details are not fetched or verified here. Confirm registration information directly through the GST portal.
+                Taxpayer lookup requires an authorized GST integration. Registration details entered here are not independently verified.
               </div>
               <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
-                <button type="button" class="btn-primary" id="btnSaveGstGeneral">Save General Settings</button>
+                <button type="button" class="btn-primary" id="btnSaveGstGeneral">Save</button>
                 <button type="button" class="btn-outline" id="btnToggleGstRegistration">${selectedRegistration.active ? 'Mark as Inactive' : 'Mark as Active'}</button>
                 <button type="button" class="btn-outline" id="btnCloseGstSettings">Close Settings</button>
               </div>
@@ -2777,8 +2778,9 @@ async function renderTaxesPage(container) {
                   return `<option value="${user.id}" ${selectedApprovers.has(user.id) ? 'selected' : ''}>${esc(name)}</option>`;
                 }).join('')}</select>
               </div>
+              <div class="form-group" style="margin-top:14px;"><label>Notes</label><textarea id="gstFilingNotes" class="form-control" maxlength="2000">${esc(selectedRegistration.filing_notes || '')}</textarea></div>
               <p class="sub" style="margin-top:14px;">Quarterly scheme eligibility and the first reporting period must be confirmed against the taxpayer's actual GST portal profile.</p>
-              <div style="margin-top:18px;"><button type="button" class="btn-primary" id="btnSaveGstOnline">Save Online Filing Settings</button></div>
+              <div style="margin-top:18px;"><button type="button" class="btn-primary" id="btnSaveGstOnline">Save</button></div>
             </div>
           `;
         } else {
@@ -2789,7 +2791,7 @@ async function renderTaxesPage(container) {
                 <div class="form-group"><label>Inter-State Tax Rate</label><select id="gstInterRate" class="form-control">${taxOptions(interTaxes, selectedRegistration.inter_state_tax_rate)}</select></div>
               </div>
               <p class="sub">Saved as configuration references only; these selections do not change transaction tax calculation. Existing transactions are not recalculated.</p>
-              <button type="button" class="btn-primary" id="btnSaveGstDefaults">Save Default Tax Preference</button>
+              <button type="button" class="btn-primary" id="btnSaveGstDefaults">Save</button>
             </div>
           `;
         }
@@ -2824,7 +2826,7 @@ async function renderTaxesPage(container) {
             </div>
             <p class="sub">GST TDS is separate from income-tax TDS and GST TCS. Statutory applicability, thresholds and deductions are not evaluated by this setting.</p>
             <div>
-              <button type="button" class="btn-primary" id="btnSaveGstTds">Save GST TDS Settings</button>
+              <button type="button" class="btn-primary" id="btnSaveGstTds">Save</button>
             </div>
           </div>
         </div>
@@ -2933,6 +2935,26 @@ async function renderTaxesPage(container) {
         }
       };
       const btnSaveGeneral = container.querySelector('#btnSaveGstGeneral');
+      const lookupRegistration = container.querySelector('#btnLookupGstRegistration');
+      if (lookupRegistration && registration) {
+        lookupRegistration.addEventListener('click', async () => {
+          const gstin = container.querySelector('#gstRegistrationGstin').value.trim().toUpperCase();
+          try {
+            const result = await api(`compliance/gstin-lookup/${encodeURIComponent(gstin)}/`);
+            if (result.taxpayer_details_verified !== true) {
+              toast('Taxpayer details were not verified by an authorized GST integration.', 'error');
+              return;
+            }
+            toast('Verified taxpayer details were retrieved.', 'success');
+          } catch (error) {
+            toast(error.message || 'Authorized taxpayer lookup is unavailable.', 'error');
+          }
+        });
+      }
+      const importExportToggle = container.querySelector('#gstImportExport');
+      if (importExportToggle) importExportToggle.addEventListener('change', () => {
+        container.querySelector('#gstCustomDutyAccountGroup').style.display = importExportToggle.checked ? '' : 'none';
+      });
       if (btnSaveGeneral && registration) {
         btnSaveGeneral.addEventListener('click', () => saveRegistration({
           business_location_id: container.querySelector('#gstBusinessLocation').value || null,
@@ -2962,6 +2984,7 @@ async function renderTaxesPage(container) {
           }
           saveRegistration({
             portal_username: container.querySelector('#gstPortalUsername').value.trim(),
+            filing_notes: container.querySelector('#gstFilingNotes').value.trim(),
             reporting_period: container.querySelector('#gstReportingPeriod').value,
             first_return_period: container.querySelector('#gstFirstReturnPeriod').value,
             filing_enabled: container.querySelector('#gstFilingEnabled').checked,
@@ -3038,7 +3061,7 @@ function openGstRegistrationModal(settingsData, onSuccess) {
               `<option value="${location.id}">${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`
             ).join('')}</select>
           </div>
-          <div class="form-group"><label>GSTIN*</label><input id="newGstGstin" maxlength="15" class="form-control" autocomplete="off" style="text-transform:uppercase;"></div>
+          <div class="form-group"><label>GSTIN*</label><input id="newGstGstin" maxlength="15" class="form-control" autocomplete="off" style="text-transform:uppercase;"><button type="button" class="btn-outline" id="btnLookupNewGstRegistration" style="margin-top:6px;">Get Taxpayer Details</button></div>
           <div class="form-group"><label>Registration Type</label>
             <select id="newGstRegistrationType" class="form-control">
               <option value="regular">Registered Business - Regular</option>
@@ -3050,9 +3073,9 @@ function openGstRegistrationModal(settingsData, onSuccess) {
           <div class="form-group"><label>GST Registered On</label><input id="newGstRegisteredOn" type="date" class="form-control"></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:12px;margin-top:16px;">
-          <label class="custom-checkbox-label"><input type="checkbox" id="newGstReverseCharge"><span>Enable reverse charge tracking</span></label>
+          <label class="custom-checkbox-label"><input type="checkbox" id="newGstReverseCharge"><span>Enable Reverse Charge in Sales Transactions</span></label>
           <label class="custom-checkbox-label"><input type="checkbox" id="newGstImportExport"><span>My business is involved in SEZ / overseas trading</span></label>
-          <div class="form-group"><label>Custom Duty Tracking Account</label>
+          <div class="form-group" id="newGstCustomDutyAccountGroup" style="display:none;"><label>Custom Duty Tracking Account</label>
             <select id="newGstCustomDutyAccount" class="form-control"><option value="">Select an expense account</option>${accounts.map(account =>
               `<option value="${account.id}">${esc(account.code)} · ${esc(account.name)}</option>`
             ).join('')}</select>
@@ -3063,12 +3086,28 @@ function openGstRegistrationModal(settingsData, onSuccess) {
       </div>
       <div class="modal-footer">
         <button type="button" class="btn-secondary" data-close-gst-registration>Cancel</button>
-        <button type="button" class="btn-primary" id="btnCreateGstRegistration">Save GSTIN</button>
+        <button type="button" class="btn-primary" id="btnCreateGstRegistration">Save</button>
       </div>
     </div>
   `;
   document.body.appendChild(modal);
   modal.querySelectorAll('[data-close-gst-registration]').forEach(button => button.addEventListener('click', () => modal.remove()));
+  modal.querySelector('#newGstImportExport').addEventListener('change', event => {
+    modal.querySelector('#newGstCustomDutyAccountGroup').style.display = event.target.checked ? '' : 'none';
+  });
+  modal.querySelector('#btnLookupNewGstRegistration').addEventListener('click', async () => {
+    const gstin = modal.querySelector('#newGstGstin').value.trim().toUpperCase();
+    try {
+      const result = await api(`compliance/gstin-lookup/${encodeURIComponent(gstin)}/`);
+      if (result.taxpayer_details_verified !== true) {
+        toast('Taxpayer details were not verified by an authorized GST integration.', 'error');
+        return;
+      }
+      toast('Verified taxpayer details were retrieved.', 'success');
+    } catch (error) {
+      toast(error.message || 'Authorized taxpayer lookup is unavailable.', 'error');
+    }
+  });
   modal.querySelector('#btnCreateGstRegistration').addEventListener('click', async () => {
     const gstin = modal.querySelector('#newGstGstin').value.trim().toUpperCase();
     if (!gstin) {

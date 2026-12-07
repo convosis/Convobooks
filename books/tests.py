@@ -5898,6 +5898,37 @@ class TestGSTRegistrationAndDrafts(BaseAccountingTestCase):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertEqual(self.org.gst_registrations.count(), before_count)
 
+    def test_gst_filing_notes_are_saved_and_length_validated(self):
+        registration = self.create_registration()
+        response = self.client.post(
+            '/api/settings/taxes/',
+            data=json.dumps({
+                'gst_registration': {
+                    'id': registration['id'],
+                    'filing_notes': 'Quarter-end review',
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        saved = next(
+            item for item in response.json()['gst_registrations']
+            if item['id'] == registration['id']
+        )
+        self.assertEqual(saved['filing_notes'], 'Quarter-end review')
+
+        invalid = self.client.post(
+            '/api/settings/taxes/',
+            data=json.dumps({
+                'gst_registration': {
+                    'id': registration['id'],
+                    'filing_notes': 'x' * 2001,
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.content)
+
 
 class TestBooksSubscriptionAndBilling(TestCase):
     def setUp(self):

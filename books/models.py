@@ -2080,6 +2080,7 @@ class GSTRegistration(models.Model):
     active = models.BooleanField(default=True)
     filing_enabled = models.BooleanField(default=False)
     portal_username = models.CharField(max_length=120, blank=True, default='')
+    filing_notes = models.TextField(blank=True, default='')
     reporting_period = models.CharField(max_length=10, choices=REPORTING_PERIODS, default=MONTHLY)
     first_return_period = models.CharField(max_length=7, blank=True, default='')
     filing_approval_enabled = models.BooleanField(default=False)

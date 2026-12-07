@@ -75,6 +75,10 @@ class ModuleGatingTestCase(TestCase):
         self.assertFalse(em['statutory_audit_logs'])
         self.assertFalse(em['tenant_administration'])
         self.assertFalse(em['security_compliance'])
+        self.assertFalse(em['gstr1_summary'])
+        self.assertFalse(em['gstr3b_summary'])
+        self.assertFalse(em['input_tax_credit_summary'])
+        self.assertFalse(em['tax_liability_summary'])
 
     def test_accountant_submodule_toggles_are_persisted_per_organization(self):
         response = self.client.patch(
@@ -82,6 +86,8 @@ class ModuleGatingTestCase(TestCase):
             data=json.dumps({'values': {
                 'enableAccountantFixedAssets': True,
                 'enableAccountantStatutoryAuditLogs': True,
+                'enableGstr1Summary': True,
+                'enableInputTaxCreditSummary': True,
             }}),
             content_type='application/json',
         )
@@ -89,6 +95,10 @@ class ModuleGatingTestCase(TestCase):
         enabled = response.json()['enabled_modules']
         self.assertTrue(enabled['fixed_assets'])
         self.assertTrue(enabled['statutory_audit_logs'])
+        self.assertTrue(enabled['gstr1_summary'])
+        self.assertTrue(enabled['input_tax_credit_summary'])
+        self.assertFalse(enabled['gstr3b_summary'])
+        self.assertFalse(enabled['tax_liability_summary'])
         self.assertFalse(enabled['tenant_administration'])
         self.assertFalse(enabled['security_compliance'])
 
@@ -98,6 +108,8 @@ class ModuleGatingTestCase(TestCase):
         self.assertEqual(persisted.status_code, 200)
         self.assertTrue(persisted.json()['values']['enableAccountantFixedAssets'])
         self.assertTrue(persisted.json()['values']['enableAccountantStatutoryAuditLogs'])
+        self.assertTrue(persisted.json()['values']['enableGstr1Summary'])
+        self.assertTrue(persisted.json()['values']['enableInputTaxCreditSummary'])
         self.assertFalse(persisted.json()['values']['enableAccountantTenantAdministration'])
         self.assertFalse(persisted.json()['values']['enableAccountantSecurityCompliance'])
 

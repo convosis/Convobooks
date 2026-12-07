@@ -24584,6 +24584,7 @@ def settings_taxes_view(request):
             'active': registration.active,
             'filing_enabled': registration.filing_enabled,
             'portal_username': registration.portal_username,
+            'filing_notes': registration.filing_notes,
             'reporting_period': registration.reporting_period,
             'first_return_period': registration.first_return_period,
             'filing_approval_enabled': registration.filing_approval_enabled,
@@ -24638,6 +24639,7 @@ def settings_taxes_view(request):
             'gstin', 'registration_type', 'legal_name', 'trade_name', 'registered_on',
             'reverse_charge_enabled', 'import_export_enabled', 'digital_services_enabled',
             'active', 'filing_enabled', 'portal_username', 'reporting_period',
+            'filing_notes',
             'first_return_period', 'filing_approval_enabled', 'intra_state_tax_rate',
             'inter_state_tax_rate',
         }
@@ -24650,6 +24652,13 @@ def settings_taxes_view(request):
                 }:
                     if not isinstance(value, bool):
                         raise ApiError(400, f'{field} must be a boolean.')
+                if field == 'filing_notes':
+                    if not isinstance(value, str) or len(value) > 2000:
+                        raise ApiError(400, 'filing_notes must be text no longer than 2000 characters.')
+                    value = value.strip()
+                if field == 'portal_username':
+                    if not isinstance(value, str) or len(value) > 120:
+                        raise ApiError(400, 'portal_username must be text no longer than 120 characters.')
                 if field == 'registered_on' and value:
                     try:
                         value = datetime.date.fromisoformat(str(value))

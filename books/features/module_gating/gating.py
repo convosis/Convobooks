@@ -20,6 +20,10 @@ DEFAULT_MODULE_SETTINGS: Dict[str, bool] = {
     'enableAccountantStatutoryAuditLogs': False,
     'enableAccountantTenantAdministration': False,
     'enableAccountantSecurityCompliance': False,
+    'enableGstr1Summary': False,
+    'enableGstr3bSummary': False,
+    'enableInputTaxCreditSummary': False,
+    'enableTaxLiabilitySummary': False,
 }
 
 MODULE_KEY_MAP: Dict[str, str] = {
@@ -46,6 +50,14 @@ MODULE_KEY_MAP: Dict[str, str] = {
     'tenant_administration': 'enableAccountantTenantAdministration',
     'security-compliance': 'enableAccountantSecurityCompliance',
     'security_compliance': 'enableAccountantSecurityCompliance',
+    'gstr1-summary': 'enableGstr1Summary',
+    'gstr1_summary': 'enableGstr1Summary',
+    'gstr3b-summary': 'enableGstr3bSummary',
+    'gstr3b_summary': 'enableGstr3bSummary',
+    'input-tax-credit-summary': 'enableInputTaxCreditSummary',
+    'input_tax_credit_summary': 'enableInputTaxCreditSummary',
+    'tax-liability-summary': 'enableTaxLiabilitySummary',
+    'tax_liability_summary': 'enableTaxLiabilitySummary',
 }
 
 MODULE_DISPLAY_NAMES: Dict[str, str] = {
@@ -72,6 +84,14 @@ MODULE_DISPLAY_NAMES: Dict[str, str] = {
     'tenant_administration': 'Tenant Administration',
     'security-compliance': 'Security & Compliance',
     'security_compliance': 'Security & Compliance',
+    'gstr1-summary': 'GSTR-1 Summary',
+    'gstr1_summary': 'GSTR-1 Summary',
+    'gstr3b-summary': 'GSTR-3B Summary',
+    'gstr3b_summary': 'GSTR-3B Summary',
+    'input-tax-credit-summary': 'Input Tax Credit Summary',
+    'input_tax_credit_summary': 'Input Tax Credit Summary',
+    'tax-liability-summary': 'Tax Liability Summary',
+    'tax_liability_summary': 'Tax Liability Summary',
 }
 
 
@@ -128,6 +148,10 @@ def get_organization_enabled_modules(org) -> Dict[str, bool]:
         'statutory_audit_logs': bool(prefs.get('enableAccountantStatutoryAuditLogs', False)),
         'tenant_administration': bool(prefs.get('enableAccountantTenantAdministration', False)),
         'security_compliance': bool(prefs.get('enableAccountantSecurityCompliance', False)),
+        'gstr1_summary': bool(prefs.get('enableGstr1Summary', False)),
+        'gstr3b_summary': bool(prefs.get('enableGstr3bSummary', False)),
+        'input_tax_credit_summary': bool(prefs.get('enableInputTaxCreditSummary', False)),
+        'tax_liability_summary': bool(prefs.get('enableTaxLiabilitySummary', False)),
     }
 
 

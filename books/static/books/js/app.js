@@ -66,7 +66,7 @@ const DEFAULT_ROUTES = {
   purchases: 'purchases/vendors',
   time: 'time/projects',
   banking: 'banking',
-  filing: 'filing/gst-filing',
+  filing: 'filing/gst-gstins',
   accountant: 'accountant/manual-journals',
   reports: 'reports/reports-center',
   documents: 'documents/all-documents',
@@ -162,8 +162,8 @@ const ROUTES = {
   'banking/banking-reports': r => renderBankingModule(r, 'banking-reports'),
   'banking/reconciliation-history': r => renderBankingModule(r, 'reconciliation-history'),
 
-  'filing': r => gstFilingPage(r, 'overview'),
-  'filing/gst-filing': r => gstFilingPage(r, 'overview'),
+  'filing': r => gstFilingPage(r, 'registrations'),
+  'filing/gst-filing': r => gstFilingPage(r, 'registrations'),
   'filing/gst-gstins': r => gstFilingPage(r, 'registrations'),
   'filing/gstr-1-summary': r => gstFilingPage(r, 'gstr1'),
   'filing/gstr-3b-summary': r => gstFilingPage(r, 'gstr3b'),
@@ -294,6 +294,7 @@ function isNavSubActive(cur, target) {
   const aliases = {
     'items/items-services': 'items/items',
     'inventory/stock-movement': 'reports/stock-movement',
+    'filing/gst-gstins': 'filing/gst-filing',
   };
   if (aliases[c] === t) return true;
   const cBase = c.split('/')[0] + '/' + c.split('/')[1];
@@ -380,6 +381,14 @@ function isNavSubmoduleEnabled(groupKey, childTitle) {
     if (s === 'statutory-audit-logs' && em.statutory_audit_logs !== true) return false;
     if (s === 'tenant-administration' && em.tenant_administration !== true) return false;
     if (s === 'security-compliance' && em.security_compliance !== true) return false;
+  } else if (groupKey === 'filing') {
+    const moduleKeys = {
+      'gstr-1-summary': 'gstr1_summary',
+      'gstr-3b-summary': 'gstr3b_summary',
+      'input-tax-credit-summary': 'input_tax_credit_summary',
+      'tax-liability-summary': 'tax_liability_summary',
+    };
+    if (moduleKeys[s] && em[moduleKeys[s]] !== true) return false;
   }
   return true;
 }
@@ -460,6 +469,10 @@ function route() {
     'time/tasks': { key: 'tasks', name: 'Tasks', redirect: '#/time/projects' },
     'time/milestones': { key: 'milestones', name: 'Milestones', redirect: '#/time/projects' },
     'time/timesheets': { key: 'timesheets', name: 'Timesheets', redirect: '#/time/projects' },
+    'filing/gstr-1-summary': { key: 'gstr1_summary', name: 'GSTR-1 Summary', redirect: '#/filing/gst-gstins' },
+    'filing/gstr-3b-summary': { key: 'gstr3b_summary', name: 'GSTR-3B Summary', redirect: '#/filing/gst-gstins' },
+    'filing/input-tax-credit-summary': { key: 'input_tax_credit_summary', name: 'Input Tax Credit Summary', redirect: '#/filing/gst-gstins' },
+    'filing/tax-liability-summary': { key: 'tax_liability_summary', name: 'Tax Liability Summary', redirect: '#/filing/gst-gstins' },
     'accountant/fixed-assets': { key: 'fixed_assets', name: 'Fixed Assets', redirect: '#/accountant' },
     'accountant/statutory-audit-logs': { key: 'statutory_audit_logs', name: 'Statutory Audit Logs', redirect: '#/accountant' },
     'accountant/tenant-administration': { key: 'tenant_administration', name: 'Tenant Administration', redirect: '#/accountant' },

@@ -925,6 +925,34 @@
           "help": "Show or hide Security & Compliance under the Accountant navigation."
         },
         {
+          "key": "enableGstr1Summary",
+          "label": "Enable GSTR-1 Summary",
+          "section": "Filing & Compliance",
+          "type": "toggle",
+          "help": "Show or hide GSTR-1 Summary in Filing & Compliance."
+        },
+        {
+          "key": "enableGstr3bSummary",
+          "label": "Enable GSTR-3B Summary",
+          "section": "Filing & Compliance",
+          "type": "toggle",
+          "help": "Show or hide GSTR-3B Summary in Filing & Compliance."
+        },
+        {
+          "key": "enableInputTaxCreditSummary",
+          "label": "Enable Input Tax Credit Summary",
+          "section": "Filing & Compliance",
+          "type": "toggle",
+          "help": "Show or hide Input Tax Credit Summary in Filing & Compliance."
+        },
+        {
+          "key": "enableTaxLiabilitySummary",
+          "label": "Enable Tax Liability Summary",
+          "section": "Filing & Compliance",
+          "type": "toggle",
+          "help": "Show or hide Tax Liability Summary in Filing & Compliance."
+        },
+        {
           "key": "showTransactionSeriesQuotes",
           "label": "Quotes",
           "section": "Show Transaction Series",

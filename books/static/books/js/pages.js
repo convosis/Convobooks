@@ -13559,36 +13559,39 @@ async function bankingMainPage(root, filterTab = 'all') {
 async function gstFilingPage(root, tab = 'overview') {
   PAGE.reload = () => gstFilingPage(root, tab);
   const tabLinks = [
-    ['GST Overview', '#/filing/gst-filing', tab === 'overview'],
     ['List of GSTINs', '#/filing/gst-gstins', tab === 'registrations'],
-    ['GSTR-1 Draft', '#/filing/gstr-1-summary', tab === 'gstr1'],
-    ['GSTR-3B Draft', '#/filing/gstr-3b-summary', tab === 'gstr3b'],
-    ['Recorded Input Tax', '#/filing/input-tax-credit-summary', tab === 'itc'],
-    ['Tax Summary', '#/filing/tax-liability-summary', tab === 'tax'],
+    ...(APP.org?.enabled_modules?.gstr1_summary ? [['GSTR-1 Summary', '#/filing/gstr-1-summary', tab === 'gstr1']] : []),
+    ...(APP.org?.enabled_modules?.gstr3b_summary ? [['GSTR-3B Summary', '#/filing/gstr-3b-summary', tab === 'gstr3b']] : []),
+    ...(APP.org?.enabled_modules?.input_tax_credit_summary ? [['Input Tax Credit Summary', '#/filing/input-tax-credit-summary', tab === 'itc']] : []),
+    ...(APP.org?.enabled_modules?.tax_liability_summary ? [['Tax Liability Summary', '#/filing/tax-liability-summary', tab === 'tax']] : []),
   ];
   const monthValue = iso(new Date()).slice(0, 7);
 
+  const isRegistrationList = tab === 'registrations';
   root.innerHTML = `
     <div class="bc">Home / Filing & Compliance</div>
-    <div class="hd">
-      <div>
-        <h1>GST Filing Preparation</h1>
-        <div class="sub" style="margin-top:2px;">Organization-scoped GST return drafts from recorded transactions</div>
-      </div>
-      <div class="act">
-        <label class="sub" for="gst-registration-select">GSTIN</label>
-        <select class="in" id="gst-registration-select" style="max-width:250px;"></select>
-        <label class="sub" for="gst-period-select">Period</label>
-        <input class="in" id="gst-period-select" type="month" value="${monthValue}" style="max-width:160px;">
-        <button class="btn p" id="gst-export-gstr1" type="button">Download GSTR-1 draft</button>
-        <button class="btn p" id="gst-export-gstr3b" type="button">Download GSTR-3B draft</button>
-        <button class="btn" id="gst-returns-hist" type="button">Draft history</button>
-      </div>
-    </div>
+    ${isRegistrationList
+      ? `<div class="hd"><div><h1>List of GSTINs</h1></div></div>`
+      : `<div class="hd">
+          <div>
+            <h1>GST Filing Preparation</h1>
+            <div class="sub" style="margin-top:2px;">Organization-scoped GST return drafts from recorded transactions</div>
+          </div>
+          <div class="act">
+            <label class="sub" for="gst-registration-select">GSTIN</label>
+            <select class="in" id="gst-registration-select" style="max-width:250px;"></select>
+            <label class="sub" for="gst-period-select">Period</label>
+            <input class="in" id="gst-period-select" type="month" value="${monthValue}" style="max-width:160px;">
+            ${APP.org?.enabled_modules?.gstr1_summary ? '<button class="btn p" id="gst-export-gstr1" type="button">Download GSTR-1 draft</button>' : ''}
+            ${APP.org?.enabled_modules?.gstr3b_summary ? '<button class="btn p" id="gst-export-gstr3b" type="button">Download GSTR-3B draft</button>' : ''}
+            <button class="btn" id="gst-returns-hist" type="button">Draft history</button>
+          </div>
+        </div>`
+    }
 
-    <div class="tabs" style="margin:14px 0;">
+    ${tabLinks.length > 1 ? `<div class="tabs" style="margin:14px 0;">
       ${tabLinks.map(t => `<a href="${t[1]}" class="${t[2] ? 'on' : ''}">${esc(t[0])}</a>`).join('')}
-    </div>
+    </div>` : ''}
 
     <div id="gst-content-box">${spinner}</div>
   `;
@@ -13721,27 +13724,32 @@ async function gstFilingPage(root, tab = 'overview') {
 
     if (tab === 'registrations') {
       const rows = (settingsData?.gst_registrations || []).map(registration => `
-        <tr>
-          <td><b>${esc(registration.gstin)}</b><div class="sub">${esc(registration.legal_name || 'Name not verified')}</div></td>
-          <td>${esc(registration.business_location || 'Organization (no branch)')}</td>
-          <td>${registration.active ? 'Active' : 'Inactive'}</td>
-          <td>${registration.filing_enabled ? 'Enabled for draft preparation' : 'Not enabled'}</td>
-          <td><button class="btn" type="button" data-gst-settings="${registration.id}">${registration.filing_enabled ? 'Open settings' : 'Enable GST Filing'}</button></td>
-        </tr>
+        <article class="card" style="padding:24px;margin-bottom:14px;">
+          <h2 style="margin:0 0 8px;font-size:18px;">GSTIN: ${esc(registration.gstin)}</h2>
+          <div class="sub"><span>Location:</span> ${esc(registration.business_location || 'Organization (no branch)')}</div>
+          <p style="margin:18px 0 12px;">${registration.filing_enabled
+            ? 'GST filing draft preparation is enabled for this GSTIN.'
+            : 'GST filing has not been enabled for this GSTIN. Enable GST Filing in Online Filing Settings to prepare return drafts.'}</p>
+          <div style="display:flex;justify-content:flex-end;">
+            <button class="btn" type="button" data-gst-settings="${registration.id}">${registration.filing_enabled ? 'Open Online Filing Settings' : 'Enable GST Filing'}</button>
+          </div>
+        </article>
       `).join('');
       content.innerHTML = `
-        <div class="card">
-          <div class="tb"><h3 style="margin:0;font-size:14px;">Registered GSTINs</h3><button class="btn p" id="gst-add-registration" type="button">New GSTIN</button></div>
-          <div class="cb sub">GSTIN details are organization-managed and are not verified with GSTN. Enabling filing allows offline draft preparation only.</div>
-          <div class="tw"><table><thead><tr><th>GSTIN</th><th>Branch</th><th>Status</th><th>GST filing</th><th></th></tr></thead><tbody>
-            ${rows || '<tr><td colspan="5"><div class="empty">No GST registrations configured.</div></td></tr>'}
-          </tbody></table></div>
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:24px;align-items:start;">
+          <div>
+            ${rows || '<div class="card" style="padding:24px;"><div class="empty">No GST registrations configured.</div></div>'}
+          </div>
+          <aside class="card" style="padding:20px;">
+            <h3 style="margin:0 0 14px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;">Related Tips</h3>
+            <ul style="padding-left:20px;margin:0;display:grid;gap:12px;">
+              <li><a href="https://www.gst.gov.in/" target="_blank" rel="noopener noreferrer">GST portal and return services</a></li>
+              <li><a href="https://tutorial.gst.gov.in/" target="_blank" rel="noopener noreferrer">GST portal tutorials</a></li>
+              <li><a href="https://tutorial.gst.gov.in/userguide/returns/index.htm" target="_blank" rel="noopener noreferrer">GST return filing guidance</a></li>
+            </ul>
+          </aside>
         </div>
       `;
-      $('#gst-add-registration', root).addEventListener('click', () => {
-        APP.createGstRegistration = true;
-        location.hash = '#/settings/taxes';
-      });
       content.querySelectorAll('[data-gst-settings]').forEach(button => {
         button.addEventListener('click', async () => {
           const registration = (settingsData.gst_registrations || []).find(
@@ -13749,17 +13757,7 @@ async function gstFilingPage(root, tab = 'overview') {
           );
           if (!registration) return;
           APP.selectedGstRegistrationId = registration.id;
-          if (!registration.filing_enabled) {
-            try {
-              await api('/settings/taxes/', {
-                method: 'POST',
-                body: { gst_registration: { id: registration.id, filing_enabled: true } }
-              });
-            } catch (error) {
-              toast(error.message || 'Could not enable GST draft preparation.', 'err');
-              return;
-            }
-          }
+          APP.initialGstSettingsTab = 'online';
           location.hash = '#/settings/taxes';
         });
       });
@@ -13846,9 +13844,9 @@ async function gstFilingPage(root, tab = 'overview') {
     }
   }
 
-  $('#gst-export-gstr1', root).addEventListener('click', () => prepareDraft('GSTR1'));
-  $('#gst-export-gstr3b', root).addEventListener('click', () => prepareDraft('GSTR3B'));
-  $('#gst-returns-hist', root).addEventListener('click', async () => {
+  $('#gst-export-gstr1', root)?.addEventListener('click', () => prepareDraft('GSTR1'));
+  $('#gst-export-gstr3b', root)?.addEventListener('click', () => prepareDraft('GSTR3B'));
+  $('#gst-returns-hist', root)?.addEventListener('click', async () => {
     try {
       const hist = await api('gst/returns/history/');
       Modal.open({
@@ -13864,10 +13862,14 @@ async function gstFilingPage(root, tab = 'overview') {
     } catch (e) { toast(e.message, 'err'); }
   });
 
-  periodSelect.addEventListener('change', clearDraftView);
-  registrationSelect.addEventListener('change', clearDraftView);
+  periodSelect?.addEventListener('change', clearDraftView);
+  registrationSelect?.addEventListener('change', clearDraftView);
   try {
     settingsData = await api('/settings/taxes/');
+    if (tab === 'registrations') {
+      renderPreparedView();
+      return;
+    }
     const registrations = settingsData.gst_registrations || [];
     const active = registrations.filter(item => item.active);
     const preferredId = APP.selectedGstRegistrationId || active.find(item => item.gstin === APP.org?.gstin)?.id;
