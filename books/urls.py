@@ -74,6 +74,7 @@ urlpatterns = [
     path('gst/returns/gstr1/', api.gst_returns_gstr1_view),
     path('gst/returns/gstr3b/', api.gst_returns_gstr3b_view),
     path('gst/returns/<int:pk>/file/', api.gst_returns_file_view),
+    path('gst/returns/<int:pk>/approval/', api.gst_returns_approval_view),
     path('gst/returns/history/', api.gst_returns_history_view),
     path('compliance/gstin-lookup/<slug:gstin>/', api.gstin_lookup_view),
     path('locking/', api.transaction_locking_view),

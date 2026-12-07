@@ -164,6 +164,7 @@ const ROUTES = {
 
   'filing': r => gstFilingPage(r, 'overview'),
   'filing/gst-filing': r => gstFilingPage(r, 'overview'),
+  'filing/gst-gstins': r => gstFilingPage(r, 'registrations'),
   'filing/gstr-1-summary': r => gstFilingPage(r, 'gstr1'),
   'filing/gstr-3b-summary': r => gstFilingPage(r, 'gstr3b'),
   'filing/input-tax-credit-summary': r => gstFilingPage(r, 'itc'),

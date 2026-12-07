@@ -63,7 +63,7 @@ from .models import (
     Bill, BillAllocation, BillLine,
     Branch, BusinessLocation, CreditNote, CreditNoteLine, CurrencySetting, CustomField, Customer, CustomerComment, CustomerPortalAccess, DeliveryChallan,
     DeliveryChallanLine, DocumentFolder, DocumentNumberAllocation, DocumentNumberSeries, EInvoiceRecord, EWayBill, Expense, ExpenseComment, ExpenseSavedView, ExpenseSettings, FinancialAnomaly,
-    GSTRReturn, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem, LockDate, Role,
+    GSTRegistration, GSTRReturn, GSTRReturnApproval, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem, LockDate, Role,
     ManagedDocument, MODES, Organization, CommunicationEvent, PaymentMade, PaymentReceived, PaymentTermSetting, PaymentTransaction,
     PriceList, Project, ProjectMilestone, ProjectStaff, ProjectTask, ProjectTaskAssignment,
     PDFTemplate, PDFTemplateTheme, PurchaseOrder, PurchaseOrderLine, Quote, QuoteLine, ReceivedAllocation, RecurringInvoice,
@@ -3968,37 +3968,11 @@ class DocResource(Resource):
             journals = services.get_document_journals(obj)
             return j({'status': 'ok', 'journals': journals})
         elif name in ('eway-bill', 'add-eway-bill'):
-            b = body(request)
-            c = Cleaner(b)
-            bill_num = c.text('bill_number', max_len=16) or f"EWB{timezone.now().strftime('%y%m%d%H%M%S')}"
-            dist = c.integer('distance_km', lo=1, default=50)
-            trans_id = c.text('transporter_id', max_len=20)
-            trans_name = c.text('transporter_name', max_len=100)
-            veh_num = c.text('vehicle_number', max_len=30)
-            org = getattr(obj, 'organization', None) or get_user_org(request.user)
-            party = getattr(obj, 'customer', getattr(obj, 'vendor', None))
-            pname = getattr(party, 'name', 'Party') if party else 'Party'
-            pgstin = getattr(party, 'gstin', '') if party else ''
-            pstate = getattr(party, 'state', '') or getattr(obj, 'place_of_supply', '') or 'Kerala'
-            ewb = EWayBill.objects.create(
-                organization=org,
-                bill_number=bill_num,
-                doc_type=self.prefix or 'INV',
-                doc_number=obj.number,
-                doc_date=obj.date,
-                party_name=pname,
-                party_gstin=pgstin,
-                from_state=getattr(org, 'state', 'Kerala'),
-                to_state=pstate,
-                distance_km=dist,
-                transporter_id=trans_id,
-                transporter_name=trans_name,
-                vehicle_number=veh_num,
-                valid_until=timezone.now() + timedelta(days=3),
-                status='generated'
+            check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+            raise ApiError(
+                503,
+                'No authorized e-way bill integration is configured. The request was not sent, and no e-way bill number was created.',
             )
-            services.log_audit(request.user, 'generate_eway_bill', 'EWayBill', ewb.pk, f"Generated E-Way Bill {ewb.bill_number} for {obj.number}", org=org)
-            return j({'status': 'ok', 'eway_bill_id': ewb.pk, 'bill_number': ewb.bill_number, 'message': f'E-Way Bill {ewb.bill_number} generated successfully.'})
         raise ApiError(404, 'Unknown action.')
 
 class InvoiceResource(DocResource):
@@ -13362,8 +13336,11 @@ class EWayBillResource(Resource):
             'party_name': o.party_name, 'party_gstin': o.party_gstin,
             'from_state': o.from_state, 'to_state': o.to_state,
             'distance_km': o.distance_km, 'transporter_name': o.transporter_name,
-            'vehicle_number': o.vehicle_number, 'valid_until': o.valid_until,
-            'status': o.status, 'created_at': o.created_at
+            'vehicle_number': o.vehicle_number,
+            'valid_until': None if o.status == 'generated' else o.valid_until,
+            'status': 'unverified' if o.status == 'generated' else o.status,
+            'verification_status': 'unverified',
+            'created_at': o.created_at
         }
 
     def create(self, data, user):
@@ -13375,8 +13352,13 @@ class EWayBillResource(Resource):
         veh = c.text('vehicle_number', max_len=30)
         c.done()
 
-        inv = Invoice.objects.filter(number=dnum).first()
-        doc_id = inv.pk if inv else 1
+        org = get_user_org(user)
+        if not org:
+            raise ApiError(400, 'An organization must be selected before requesting an e-way bill.')
+        inv = Invoice.objects.filter(number=dnum, organization=org).first()
+        if not inv:
+            raise ApiError(404, 'Invoice not found.')
+        doc_id = inv.pk
         return services.generate_eway_bill(dtype, doc_id, '', trans_name, veh, dist, user)
 
 def normalize_project_billing_method(value):
@@ -19648,6 +19630,7 @@ def document_purge_view(request, pk):
 def einvoice_generate_view(request, inv_id):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
     rec = services.generate_einvoice(inv_id, request.user)
     return j({
         'irn': rec.irn, 'ack_no': rec.ack_no,
@@ -19659,6 +19642,7 @@ def einvoice_generate_view(request, inv_id):
 def ewaybill_generate_view(request, doc_type, doc_id):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
     d = body(request)
     c = Cleaner(d)
     trans_id = c.text('transporter_id', max_len=20)
@@ -20664,8 +20648,8 @@ def security_compliance_summary_view(request):
             'gst_enabled': True,
             'home_state': org.state,
             'gstin': org.gstin,
-            'einvoicing_irn_ready': True,
-            'eway_bill_ready': True,
+            'einvoicing_irn_ready': False,
+            'eway_bill_ready': False,
             'multi_region_vat_ready': True,
             'supported_jurisdictions': ['India (GST)', 'UAE / GCC (VAT 5%)', 'United States (Sales Tax)', 'UK / EU (VAT 20%)']
         },
@@ -21150,34 +21134,178 @@ def banking_export_transactions_view(request):
 
 @api_view
 def gst_returns_gstr1_view(request):
-    period = request.GET.get('period', '042026')
-    fy = request.GET.get('fy', '2026-27')
-    res = services.generate_official_gstr1(tax_period=period, financial_year=fy)
-    return j(res)
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before preparing a GST return.')
+    registration_id = request.GET.get('registration_id', '')
+    if registration_id:
+        if not registration_id.isdigit():
+            raise ApiError(400, 'registration_id must be a valid GST registration ID.')
+        registration = GSTRegistration.objects.filter(
+            pk=int(registration_id), organization=org
+        ).first()
+    else:
+        registrations = GSTRegistration.objects.filter(organization=org, active=True)
+        registration = registrations.filter(gstin=org.gstin).first()
+        if not registration and registrations.count() == 1:
+            registration = registrations.first()
+    if not registration:
+        raise ApiError(404, 'Select an active GST registration belonging to this organization.')
+    period = request.GET.get('period') or timezone.localdate().strftime('%m%Y')
+    fy = request.GET.get('fy', '')
+    result = services.generate_gstr1_draft(org, registration, period, fy)
+    result['can_approve'] = registration.approvers.filter(pk=request.user.pk).exists()
+    return j(result)
 
 @api_view
 def gst_returns_gstr3b_view(request):
-    period = request.GET.get('period', '042026')
-    fy = request.GET.get('fy', '2026-27')
-    res = services.generate_official_gstr3b(tax_period=period, financial_year=fy)
-    return j(res)
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before preparing a GST return.')
+    registration_id = request.GET.get('registration_id', '')
+    if registration_id:
+        if not registration_id.isdigit():
+            raise ApiError(400, 'registration_id must be a valid GST registration ID.')
+        registration = GSTRegistration.objects.filter(
+            pk=int(registration_id), organization=org
+        ).first()
+    else:
+        registrations = GSTRegistration.objects.filter(organization=org, active=True)
+        registration = registrations.filter(gstin=org.gstin).first()
+        if not registration and registrations.count() == 1:
+            registration = registrations.first()
+    if not registration:
+        raise ApiError(404, 'Select an active GST registration belonging to this organization.')
+    period = request.GET.get('period') or timezone.localdate().strftime('%m%Y')
+    fy = request.GET.get('fy', '')
+    result = services.generate_gstr3b_draft(org, registration, period, fy)
+    result['can_approve'] = registration.approvers.filter(pk=request.user.pk).exists()
+    return j(result)
 
 @api_view
 def gst_returns_file_view(request, pk):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
-    d = body(request)
-    method = d.get('e_sign_type', 'PAN_OTP')
-    res = services.file_gstr_return(pk, e_sign_method=method, user=request.user)
-    return j(res)
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before accessing a GST return.')
+    return j(services.file_gstr_return(pk, organization=org, user=request.user))
+
+@api_view
+def gst_returns_approval_view(request, pk):
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before approving a GST return.')
+    data = body(request)
+    decision = data.get('decision')
+    if decision not in (GSTRReturnApproval.APPROVED, GSTRReturnApproval.REJECTED):
+        raise ApiError(400, 'Decision must be approved or rejected.')
+    note = str(data.get('note', '')).strip()
+    if len(note) > 500:
+        raise ApiError(400, 'Approval note must not exceed 500 characters.')
+
+    with transaction.atomic():
+        gst_return = GSTRReturn.objects.select_for_update().filter(
+            pk=pk, organization=org
+        ).select_related('registration').first()
+        if not gst_return:
+            raise ApiError(404, 'GST return not found.')
+        registration = gst_return.registration
+        if not registration or registration.organization_id != org.pk:
+            raise ApiError(400, 'This return is not linked to a GST registration.')
+        if not registration.filing_approval_enabled:
+            raise ApiError(400, 'Approval is not enabled for this GST registration.')
+        if not registration.approvers.filter(pk=request.user.pk).exists():
+            raise ApiError(403, 'You are not an approver for this GST registration.')
+        profile = getattr(request.user, 'profile', None)
+        if (
+            not profile
+            or profile.organization_id != org.pk
+            or profile.role not in (UserProfile.ADMIN, UserProfile.ACCOUNTANT)
+        ):
+            raise ApiError(403, 'Only an organization administrator or accountant can approve this return.')
+        if gst_return.status in ('filed', 'submitted'):
+            raise ApiError(409, 'A return with filing status cannot be approved again.')
+        current_hash = hashlib.sha256(
+            json.dumps(gst_return.payload_json, sort_keys=True, separators=(',', ':')).encode('utf-8')
+        ).hexdigest()
+        if not gst_return.data_hash or current_hash != gst_return.data_hash:
+            raise ApiError(409, 'Return data changed after preparation. Regenerate and review it before approval.')
+        if gst_return.approval_status in ('approved', 'rejected'):
+            raise ApiError(409, 'This version of the return already has an approval decision.')
+
+        approved_at = timezone.now()
+        gst_return.approval_status = decision
+        gst_return.approved_by = request.user if decision == GSTRReturnApproval.APPROVED else None
+        gst_return.approved_at = approved_at if decision == GSTRReturnApproval.APPROVED else None
+        gst_return.save(update_fields=['approval_status', 'approved_by', 'approved_at'])
+        GSTRReturnApproval.objects.create(
+            organization=org,
+            registration=registration,
+            gst_return=gst_return,
+            approver=request.user,
+            decision=decision,
+            note=note,
+            payload_hash=current_hash,
+        )
+
+    services.log_audit(
+        request.user, f'gst_return_{decision}', 'GSTRReturn', gst_return.pk,
+        f'{decision.title()} {gst_return.return_type} draft {gst_return.tax_period} for {registration.gstin}.',
+    )
+    return j({
+        'id': gst_return.pk,
+        'approval_status': gst_return.approval_status,
+        'approved_at': gst_return.approved_at.isoformat() if gst_return.approved_at else None,
+    })
 
 @api_view
 def gst_returns_history_view(request):
-    returns = GSTRReturn.objects.all().order_by('-created_at')
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(
+        request,
+        allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT, UserProfile.AUDITOR],
+    )
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before viewing GST returns.')
+    returns = GSTRReturn.objects.filter(organization=org).select_related(
+        'registration', 'approved_by'
+    ).prefetch_related('approval_history__approver').order_by('-created_at')
     return j([
         {
             'id': r.pk, 'return_type': r.return_type, 'financial_year': r.financial_year,
             'tax_period': r.tax_period, 'status': r.status, 'arn': r.arn,
+            'registration_id': r.registration_id,
+            'gstin': r.registration.gstin if r.registration_id else '',
+            'approval_status': r.approval_status,
+            'can_approve': bool(
+                r.registration_id
+                and r.approval_status == 'pending'
+                and r.registration.filing_approval_enabled
+                and r.registration.approvers.filter(pk=request.user.pk).exists()
+            ),
+            'approval_history': [
+                {
+                    'decision': approval.decision,
+                    'note': approval.note,
+                    'approver': approval.approver.get_full_name() if approval.approver else '',
+                    'created_at': approval.created_at.isoformat(),
+                }
+                for approval in r.approval_history.all()
+            ],
+            'filing_status_verified': False,
             'filed_at': r.filed_at.isoformat() if r.filed_at else None,
             'taxable_value': str(r.taxable_value), 'total_tax': str(r.total_tax),
             'created_at': r.created_at.isoformat()
@@ -21189,7 +21317,8 @@ def gst_returns_history_view(request):
 def einvoice_authenticated_view(request, inv_id):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
-    res = services.generate_authenticated_irn(inv_id)
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    res = services.generate_authenticated_irn(inv_id, request.user)
     return j(res)
 
 @api_view
@@ -24411,6 +24540,58 @@ def settings_taxes_view(request):
 
     custom_taxes = (org.tax_settings or {}).get('custom_taxes', [])
     all_taxes = list(standard_taxes) + list(custom_taxes)
+    gst_registrations = list(
+        GSTRegistration.objects.filter(organization=org)
+        .select_related('business_location', 'customs_duty_account')
+        .prefetch_related('approvers')
+    )
+    gst_settings_options = {
+        'business_locations': list(
+            Branch.objects.filter(
+                organization=org, location_type=Branch.LOCATION_TYPE_BUSINESS, active=True
+            ).values('id', 'name', 'gstin', 'is_default')
+        ),
+        'customs_duty_accounts': list(
+            Account.objects.filter(
+                organization=org, account_type=Account.EXPENSE, active=True
+            ).values('id', 'code', 'name')
+        ),
+        'gst_approver_options': list(
+            User.objects.filter(
+                is_active=True,
+                profile__organization=org,
+                profile__status=UserProfile.STATUS_ACTIVE,
+                profile__role__in=[UserProfile.ADMIN, UserProfile.ACCOUNTANT],
+            ).values('id', 'first_name', 'last_name', 'username').order_by('first_name', 'last_name', 'username')
+        ),
+    }
+
+    def serialize_gst_registration(registration):
+        return {
+            'id': registration.pk,
+            'gstin': registration.gstin,
+            'business_location_id': registration.business_location_id,
+            'business_location': registration.business_location.name if registration.business_location_id else '',
+            'registration_type': registration.registration_type,
+            'legal_name': registration.legal_name,
+            'trade_name': registration.trade_name,
+            'registered_on': registration.registered_on.isoformat() if registration.registered_on else '',
+            'reverse_charge_enabled': registration.reverse_charge_enabled,
+            'import_export_enabled': registration.import_export_enabled,
+            'customs_duty_account_id': registration.customs_duty_account_id,
+            'customs_duty_account': registration.customs_duty_account.name if registration.customs_duty_account_id else '',
+            'digital_services_enabled': registration.digital_services_enabled,
+            'active': registration.active,
+            'filing_enabled': registration.filing_enabled,
+            'portal_username': registration.portal_username,
+            'reporting_period': registration.reporting_period,
+            'first_return_period': registration.first_return_period,
+            'filing_approval_enabled': registration.filing_approval_enabled,
+            'approver_ids': list(registration.approvers.values_list('id', flat=True)),
+            'intra_state_tax_rate': registration.intra_state_tax_rate,
+            'inter_state_tax_rate': registration.inter_state_tax_rate,
+            'taxpayer_details_verified': False,
+        }
 
     if request.method == 'GET':
         return j({
@@ -24419,6 +24600,8 @@ def settings_taxes_view(request):
             'tcs_sections': tcs_sections,
             'legacy_tcs_sections': legacy_tcs_sections,
             'direct_tax_rule_status': direct_tax_rule_status,
+            'gst_registrations': [serialize_gst_registration(registration) for registration in gst_registrations],
+            **gst_settings_options,
             'tax_exemptions': tax_exemptions,
             'tax_settings': org.tax_settings or {'default_tax_preference': 'taxable', 'gst_registered': True},
             'direct_tax_settings': org.direct_tax_settings or {'tds_level': 'transaction', 'enable_tds_liabilities_report': True}
@@ -24426,6 +24609,140 @@ def settings_taxes_view(request):
 
     data = body(request)
     ts = org.tax_settings or {}
+
+    registration_data = data.get('new_gst_registration')
+    registration_update = data.get('gst_registration')
+    if registration_data is not None or registration_update is not None:
+        if registration_data is not None and registration_update is not None:
+            raise ApiError(400, 'Create or update one GST registration per request.')
+        payload = registration_data if registration_data is not None else registration_update
+        if not isinstance(payload, dict):
+            raise ApiError(400, 'GST registration data must be an object.')
+
+        registration = None
+        if registration_update is not None:
+            registration_id = payload.get('id')
+            if not str(registration_id or '').isdigit():
+                raise ApiError(400, 'A valid GST registration ID is required.')
+            registration = GSTRegistration.objects.filter(
+                pk=int(registration_id), organization=org
+            ).first()
+            if not registration:
+                raise ApiError(404, 'GST registration not found.')
+        else:
+            registration = GSTRegistration(organization=org)
+
+        original_location_id = registration.business_location_id
+        original_gstin = registration.gstin
+        editable_fields = {
+            'gstin', 'registration_type', 'legal_name', 'trade_name', 'registered_on',
+            'reverse_charge_enabled', 'import_export_enabled', 'digital_services_enabled',
+            'active', 'filing_enabled', 'portal_username', 'reporting_period',
+            'first_return_period', 'filing_approval_enabled', 'intra_state_tax_rate',
+            'inter_state_tax_rate',
+        }
+        for field in editable_fields:
+            if field in payload:
+                value = payload[field]
+                if field in {
+                    'reverse_charge_enabled', 'import_export_enabled', 'digital_services_enabled',
+                    'active', 'filing_enabled', 'filing_approval_enabled',
+                }:
+                    if not isinstance(value, bool):
+                        raise ApiError(400, f'{field} must be a boolean.')
+                if field == 'registered_on' and value:
+                    try:
+                        value = datetime.date.fromisoformat(str(value))
+                    except ValueError:
+                        raise ApiError(400, 'registered_on must use YYYY-MM-DD format.')
+                setattr(registration, field, value)
+
+        if 'business_location_id' in payload:
+            location_id = payload['business_location_id']
+            if location_id in (None, ''):
+                registration.business_location = None
+            elif str(location_id).isdigit():
+                registration.business_location = Branch.objects.filter(
+                    pk=int(location_id), organization=org, location_type=Branch.LOCATION_TYPE_BUSINESS
+                ).first()
+                if not registration.business_location:
+                    raise ApiError(400, 'Select a business location in this organization.')
+            else:
+                raise ApiError(400, 'business_location_id must be a valid location ID.')
+
+        if 'customs_duty_account_id' in payload:
+            account_id = payload['customs_duty_account_id']
+            if account_id in (None, ''):
+                registration.customs_duty_account = None
+            elif str(account_id).isdigit():
+                registration.customs_duty_account = Account.objects.filter(
+                    pk=int(account_id), organization=org, account_type=Account.EXPENSE, active=True
+                ).first()
+                if not registration.customs_duty_account:
+                    raise ApiError(400, 'Select an active expense account in this organization.')
+            else:
+                raise ApiError(400, 'customs_duty_account_id must be a valid account ID.')
+
+        approver_ids = payload.get('approver_ids')
+        if approver_ids is not None:
+            if not isinstance(approver_ids, list) or len(approver_ids) > 5:
+                raise ApiError(400, 'Select no more than five approvers.')
+            if any(not str(value).isdigit() for value in approver_ids):
+                raise ApiError(400, 'Approver IDs must be valid user IDs.')
+            approvers = User.objects.filter(
+                pk__in=[int(value) for value in approver_ids],
+                profile__organization=org,
+                profile__role__in=[UserProfile.ADMIN, UserProfile.ACCOUNTANT],
+            ).distinct()
+            if approvers.count() != len(set(approver_ids)):
+                raise ApiError(400, 'Approvers must be administrators or accountants in this organization.')
+        else:
+            approvers = None
+
+        if not registration.business_location_id:
+            other_org_registration = GSTRegistration.objects.filter(
+                organization=org, business_location__isnull=True
+            ).exclude(pk=registration.pk).exclude(gstin=registration.gstin).exists()
+            if other_org_registration:
+                raise ApiError(400, 'Associate additional GST registrations with their business location.')
+
+        try:
+            with transaction.atomic():
+                if approvers is not None and registration.pk:
+                    registration.approvers.set(approvers)
+                registration.full_clean()
+                registration.save()
+                if approvers is not None:
+                    registration.approvers.set(approvers)
+                    registration.full_clean()
+                if original_location_id and original_location_id != registration.business_location_id:
+                    Branch.objects.filter(
+                        pk=original_location_id,
+                        organization=org,
+                        gstin=original_gstin,
+                    ).update(gstin='')
+                if registration.business_location_id:
+                    Branch.objects.filter(
+                        pk=registration.business_location_id, organization=org
+                    ).update(gstin=registration.gstin)
+                else:
+                    org.gstin = registration.gstin
+                    org.save(update_fields=['gstin'])
+        except ValidationError as error:
+            errors = error.message_dict if hasattr(error, 'message_dict') else {'registration': error.messages}
+            raise ApiError(400, 'Please correct the GST registration details.', errors)
+        except IntegrityError:
+            raise ApiError(409, 'This GSTIN is already registered for this organization.')
+
+        gst_registrations = list(
+            GSTRegistration.objects.filter(organization=org)
+            .select_related('business_location', 'customs_duty_account')
+            .prefetch_related('approvers')
+        )
+        services.log_audit(
+            request.user, 'update', 'GSTRegistration', registration.pk,
+            f"{'Created' if registration_data is not None else 'Updated'} GST registration {registration.gstin}."
+        )
 
     if 'new_tax' in data and isinstance(data['new_tax'], dict):
         nt = data['new_tax']
@@ -24465,7 +24782,14 @@ def settings_taxes_view(request):
         org.tax_settings = ts
 
     if 'tax_settings' in data and isinstance(data['tax_settings'], dict):
-        ts.update(data['tax_settings'])
+        tax_settings_update = data['tax_settings']
+        if 'gst_tds_applicable' in tax_settings_update and not isinstance(tax_settings_update['gst_tds_applicable'], bool):
+            raise ApiError(400, 'gst_tds_applicable must be a boolean.')
+        if 'gst_tds_parties' in tax_settings_update and tax_settings_update['gst_tds_parties'] not in (
+            'customers', 'vendors', 'customers_and_vendors'
+        ):
+            raise ApiError(400, 'gst_tds_parties must be customers, vendors, or customers_and_vendors.')
+        ts.update(tax_settings_update)
         org.tax_settings = ts
 
     if 'direct_tax_settings' in data and isinstance(data['direct_tax_settings'], dict):
@@ -24483,6 +24807,8 @@ def settings_taxes_view(request):
         'tcs_sections': tcs_sections,
         'legacy_tcs_sections': legacy_tcs_sections,
         'direct_tax_rule_status': direct_tax_rule_status,
+        'gst_registrations': [serialize_gst_registration(registration) for registration in gst_registrations],
+        **gst_settings_options,
         'tax_settings': org.tax_settings,
         'direct_tax_settings': org.direct_tax_settings
     })

@@ -10,6 +10,25 @@ from django.utils import timezone
 MONEY = {'max_digits': 14, 'decimal_places': 2}
 QTY = {'max_digits': 14, 'decimal_places': 3}
 
+def gstin_check_digit_is_valid(value):
+    value = (value or '').strip().upper()
+    if not re.fullmatch(r'\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]', value):
+        return False
+
+    def base36(character):
+        return int(character) if character.isdigit() else ord(character) - ord('A') + 10
+
+    factor = 2
+    total = 0
+    for character in reversed(value[:-1]):
+        product = base36(character) * factor
+        total += product // 36 + product % 36
+        factor = 1 if factor == 2 else 2
+
+    check_value = (36 - total % 36) % 36
+    check_digit = str(check_value) if check_value < 10 else chr(check_value - 10 + ord('A'))
+    return value[-1] == check_digit
+
 class Organization(models.Model):
     """Company profile (multi-tenant)."""
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)
@@ -1994,6 +2013,9 @@ class BankTransfer(models.Model):
 
 class GSTRReturn(models.Model):
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='gstr_returns')
+    registration = models.ForeignKey(
+        'GSTRegistration', null=True, blank=True, on_delete=models.PROTECT, related_name='returns'
+    )
     GSTR1, GSTR3B = 'GSTR1', 'GSTR3B'
     TYPES = [(GSTR1, 'GSTR-1 (Outward Supplies)'), (GSTR3B, 'GSTR-3B (Summary Return)')]
 
@@ -2001,6 +2023,16 @@ class GSTRReturn(models.Model):
     financial_year = models.CharField(max_length=15, default='2026-27')
     tax_period = models.CharField(max_length=10, default='042026') 
     status = models.CharField(max_length=30, default='draft')
+    approval_status = models.CharField(
+        max_length=20,
+        choices=[('not_required', 'Not required'), ('pending', 'Pending'), ('approved', 'Approved'), ('rejected', 'Rejected')],
+        default='not_required',
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='approved_gst_returns'
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    data_hash = models.CharField(max_length=64, blank=True, default='')
     arn = models.CharField(max_length=40, blank=True)
     filed_at = models.DateTimeField(null=True, blank=True)
     taxable_value = models.DecimalField(default=Decimal('0.00'), **MONEY)
@@ -2014,9 +2046,109 @@ class GSTRReturn(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'registration', 'return_type', 'tax_period'],
+                name='uniq_gst_return_registration_period',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.return_type} ({self.tax_period}) - {self.status}'
+
+class GSTRegistration(models.Model):
+    REGULAR, ISD = 'regular', 'isd'
+    REGISTRATION_TYPES = [(REGULAR, 'Registered Business - Regular'), (ISD, 'Input Service Distributor (ISD)')]
+    MONTHLY, QUARTERLY = 'monthly', 'quarterly'
+    REPORTING_PERIODS = [(MONTHLY, 'Monthly'), (QUARTERLY, 'Quarterly')]
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='gst_registrations')
+    business_location = models.ForeignKey(
+        Branch, null=True, blank=True, on_delete=models.PROTECT, related_name='gst_registrations'
+    )
+    gstin = models.CharField(max_length=15)
+    registration_type = models.CharField(max_length=20, choices=REGISTRATION_TYPES, default=REGULAR)
+    legal_name = models.CharField(max_length=200, blank=True, default='')
+    trade_name = models.CharField(max_length=200, blank=True, default='')
+    registered_on = models.DateField(null=True, blank=True)
+    reverse_charge_enabled = models.BooleanField(default=False)
+    import_export_enabled = models.BooleanField(default=False)
+    customs_duty_account = models.ForeignKey(
+        Account, null=True, blank=True, on_delete=models.PROTECT, related_name='gst_customs_registrations'
+    )
+    digital_services_enabled = models.BooleanField(default=False)
+    active = models.BooleanField(default=True)
+    filing_enabled = models.BooleanField(default=False)
+    portal_username = models.CharField(max_length=120, blank=True, default='')
+    reporting_period = models.CharField(max_length=10, choices=REPORTING_PERIODS, default=MONTHLY)
+    first_return_period = models.CharField(max_length=7, blank=True, default='')
+    filing_approval_enabled = models.BooleanField(default=False)
+    approvers = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='gst_filing_approvals')
+    intra_state_tax_rate = models.CharField(max_length=80, blank=True, default='')
+    inter_state_tax_rate = models.CharField(max_length=80, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['gstin', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'gstin'], name='uniq_org_gst_registration_gstin'),
+            models.UniqueConstraint(
+                fields=['organization', 'business_location'],
+                condition=models.Q(business_location__isnull=False),
+                name='uniq_org_gst_registration_location',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        self.gstin = (self.gstin or '').strip().upper()
+        if not gstin_check_digit_is_valid(self.gstin):
+            raise ValidationError({'gstin': 'Enter a GSTIN with a valid format and check digit.'})
+        if self.business_location_id and self.business_location.organization_id != self.organization_id:
+            raise ValidationError({'business_location': 'The location must belong to this organization.'})
+        if self.customs_duty_account_id:
+            account = self.customs_duty_account
+            if account.organization_id != self.organization_id or account.account_type != Account.EXPENSE:
+                raise ValidationError({'customs_duty_account': 'Select an expense account from this organization.'})
+        if self.import_export_enabled and not self.customs_duty_account_id:
+            raise ValidationError({'customs_duty_account': 'Select an expense account when import/export tracking is enabled.'})
+        if self.first_return_period:
+            if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', self.first_return_period):
+                raise ValidationError({'first_return_period': 'Use the YYYY-MM format.'})
+        if self.pk and self.approvers.count() > 5:
+            raise ValidationError({'approvers': 'Select no more than five approvers.'})
+        if self.pk and self.filing_approval_enabled and not self.approvers.exists():
+            raise ValidationError({'approvers': 'Select at least one approver when filing approval is enabled.'})
+        if self.pk:
+            for approver in self.approvers.select_related('profile'):
+                profile = getattr(approver, 'profile', None)
+                if (
+                    not profile
+                    or profile.organization_id != self.organization_id
+                    or profile.role not in (UserProfile.ADMIN, UserProfile.ACCOUNTANT)
+                ):
+                    raise ValidationError({'approvers': 'Approvers must be administrators or accountants in this organization.'})
+
+    def __str__(self):
+        return f'{self.gstin} ({self.organization.name})'
+
+class GSTRReturnApproval(models.Model):
+    APPROVED, REJECTED = 'approved', 'rejected'
+    DECISIONS = [(APPROVED, 'Approved'), (REJECTED, 'Rejected')]
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='gst_return_approvals')
+    registration = models.ForeignKey(GSTRegistration, on_delete=models.CASCADE, related_name='approval_history')
+    gst_return = models.ForeignKey(GSTRReturn, on_delete=models.CASCADE, related_name='approval_history')
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    decision = models.CharField(max_length=12, choices=DECISIONS)
+    note = models.CharField(max_length=500, blank=True, default='')
+    payload_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
 
 class Role(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)

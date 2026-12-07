@@ -5361,7 +5361,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (act === 'irn') {
         try {
           const res = await api(`einvoice/authenticated/${d.id}/`, { method: 'POST' });
-          toast(`Authenticated IRN generated: ${res.irn.slice(0, 16)}...`);
+          toast('IRN response received. Verify it directly with the authorized portal before use.', 'success');
           refresh();
         } catch (e) { toast(e.message, 'err'); }
         return;
@@ -10165,26 +10165,29 @@ async function gstFilingPage(root, tab = 'overview') {
   PAGE.reload = () => gstFilingPage(root, tab);
   const tabLinks = [
     ['GST Overview', '#/filing/gst-filing', tab === 'overview'],
-    ['GSTR-1 Summary', '#/filing/gstr-1-summary', tab === 'gstr1'],
-    ['GSTR-3B Summary', '#/filing/gstr-3b-summary', tab === 'gstr3b'],
-    ['Input Tax Credit (ITC)', '#/filing/input-tax-credit-summary', tab === 'itc'],
-    ['Tax Liability Summary', '#/filing/tax-liability-summary', tab === 'tax'],
+    ['List of GSTINs', '#/filing/gst-gstins', tab === 'registrations'],
+    ['GSTR-1 Draft', '#/filing/gstr-1-summary', tab === 'gstr1'],
+    ['GSTR-3B Draft', '#/filing/gstr-3b-summary', tab === 'gstr3b'],
+    ['Recorded Input Tax', '#/filing/input-tax-credit-summary', tab === 'itc'],
+    ['Tax Summary', '#/filing/tax-liability-summary', tab === 'tax'],
   ];
+  const monthValue = iso(new Date()).slice(0, 7);
 
   root.innerHTML = `
     <div class="bc">Home / Filing & Compliance</div>
     <div class="hd">
       <div>
-        <h1>Statutory GST Filing & Tax Compliance</h1>
-        <div class="sub" style="margin-top:2px;">Automated GSTR-1, GSTR-3B, Input Tax Credit reconciliation and NIC portal JSON payload export</div>
+        <h1>GST Filing Preparation</h1>
+        <div class="sub" style="margin-top:2px;">Organization-scoped GST return drafts from recorded transactions</div>
       </div>
       <div class="act">
-        <button class="btn p" id="gst-file-gstr1" type="button" style="background:linear-gradient(135deg,#10b981,#059669);border:none;">Sign & File GSTR-1</button>
-        <button class="btn p" id="gst-file-gstr3b" type="button" style="background:linear-gradient(135deg,#3b82f6,#1d4ed8);border:none;">Sign & File GSTR-3B</button>
-        <button class="btn" id="gst-export-json" type="button"><i class="fa-solid fa-code"></i> Official GSTN JSON</button>
-        <button class="btn" id="gst-import-json" type="button"><i class="fa-solid fa-file-import"></i> Import Returns JSON</button>
-        <button class="btn" id="gst-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
-        <button class="btn" id="gst-returns-hist" type="button">Filing History</button>
+        <label class="sub" for="gst-registration-select">GSTIN</label>
+        <select class="in" id="gst-registration-select" style="max-width:250px;"></select>
+        <label class="sub" for="gst-period-select">Period</label>
+        <input class="in" id="gst-period-select" type="month" value="${monthValue}" style="max-width:160px;">
+        <button class="btn p" id="gst-export-gstr1" type="button">Download GSTR-1 draft</button>
+        <button class="btn p" id="gst-export-gstr3b" type="button">Download GSTR-3B draft</button>
+        <button class="btn" id="gst-returns-hist" type="button">Draft history</button>
       </div>
     </div>
 
@@ -10195,29 +10198,270 @@ async function gstFilingPage(root, tab = 'overview') {
     <div id="gst-content-box">${spinner}</div>
   `;
 
-  $('#gst-file-gstr1', root).addEventListener('click', () => fileGstrReturnModal('GSTR1'));
-  $('#gst-file-gstr3b', root).addEventListener('click', () => fileGstrReturnModal('GSTR3B'));
-  $('#gst-import-json', root).addEventListener('click', () => openUniversalImportModal('invoices', 'GST Returns & Supplies'));
-  $('#gst-export-csv', root).addEventListener('click', () => { location.href = '/api/invoices/?export=csv'; });
-  $('#gst-export-json', root).addEventListener('click', async () => {
+  const content = $('#gst-content-box', root);
+  const registrationSelect = $('#gst-registration-select', root);
+  const periodSelect = $('#gst-period-select', root);
+  const draftCache = {};
+  const approvalState = {};
+  let settingsData;
+
+  function selectedRegistration() {
+    const id = Number(registrationSelect.value);
+    return (settingsData?.gst_registrations || []).find(item => item.id === id);
+  }
+
+  function selectedPeriod() {
+    const match = /^(\d{4})-(\d{2})$/.exec(periodSelect.value);
+    if (!match) throw new Error('Choose a valid return month.');
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    return {
+      period: `${match[2]}${match[1]}`,
+      financialYear: `${month >= 4 ? year : year - 1}-${String((month >= 4 ? year : year - 1) + 1).slice(-2)}`
+    };
+  }
+
+  function clearDraftView() {
+    delete draftCache.GSTR1;
+    delete draftCache.GSTR3B;
+    delete approvalState.GSTR1;
+    delete approvalState.GSTR3B;
+    if (tab !== 'overview' && tab !== 'registrations') {
+      content.innerHTML = '<div class="card"><div class="cb sub">Choose a GSTIN and month, then download a draft to review the recorded data here.</div></div>';
+    }
+  }
+
+  async function prepareDraft(returnType) {
     try {
-      const data = await api('gst/returns/gstr1/?period=042026&fy=2026-27');
-      const blob = new Blob([JSON.stringify(data.gstn_json || data, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-      a.download = `GSTR1_OFFICIAL_GSTN_${iso(new Date())}.json`;
+      const registration = selectedRegistration();
+      if (!registration) throw new Error('Select an active GST registration first.');
+      if (!registration.active) throw new Error('The selected GST registration is inactive.');
+      if (registration.reporting_period === 'quarterly') {
+        throw new Error('Quarterly draft aggregation is not available yet. No return was generated; use the GST portal until quarterly preparation is implemented.');
+      }
+      const { period, financialYear } = selectedPeriod();
+      const query = new URLSearchParams({
+        period,
+        fy: financialYear,
+        registration_id: String(registration.id)
+      });
+      const endpoint = returnType === 'GSTR1' ? 'gst/returns/gstr1/' : 'gst/returns/gstr3b/';
+      const result = await api(`${endpoint}?${query.toString()}`);
+      draftCache[returnType] = result.draft_data;
+      approvalState[returnType] = {
+        id: result.id,
+        approvalRequired: result.approval_required,
+        approvalStatus: result.approval_status,
+        canApprove: result.can_approve,
+      };
+      if (result.approval_required && result.approval_status !== 'approved') {
+        renderPreparedView();
+        toast(result.approval_status === 'rejected' ? 'This draft was rejected. Regenerate it after addressing reviewer feedback.' : 'Draft saved for approval. No export file was created.', 'success');
+        return;
+      }
+      const blob = new Blob([JSON.stringify(result.draft_data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${returnType.toLowerCase()}-${registration.gstin}-${period}-internal-draft.json`;
       a.click();
-      toast('Official GSTN schema JSON exported!');
-    } catch (e) { toast(e.message, 'err'); }
-  });
+      URL.revokeObjectURL(url);
+      toast('Internal draft downloaded. It is not a GSTN upload file and was not filed.', 'success');
+      renderPreparedView();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  }
+
+  function approvalControls(returnType) {
+    const approval = approvalState[returnType];
+    if (!approval?.approvalRequired || approval.approvalStatus === 'approved') return '';
+    if (approval.approvalStatus === 'rejected') {
+      return '<div class="cb sub">This draft was rejected. Update its source data or settings, then regenerate it for a new review.</div>';
+    }
+    if (!approval.canApprove) {
+      return '<div class="cb sub">Approval is required before export. An assigned organization approver must review this draft.</div>';
+    }
+    return `<div class="cb"><button class="btn-primary" type="button" data-approve-gst-draft="${returnType}">Approve draft</button><button class="btn-outline" type="button" data-reject-gst-draft="${returnType}" style="margin-left:8px;">Reject draft</button></div>`;
+  }
+
+  function attachApprovalHandlers() {
+    content.querySelectorAll('[data-approve-gst-draft], [data-reject-gst-draft]').forEach(button => {
+      button.addEventListener('click', async () => {
+        const returnType = button.dataset.approveGstDraft || button.dataset.rejectGstDraft;
+        const approval = approvalState[returnType];
+        if (!approval) return;
+        const decision = button.hasAttribute('data-approve-gst-draft') ? 'approved' : 'rejected';
+        const note = decision === 'rejected' ? (prompt('Reason for rejecting this draft (optional):') || '') : '';
+        try {
+          await api(`gst/returns/${approval.id}/approval/`, {
+            method: 'POST',
+            body: { decision, note }
+          });
+          toast(`Draft ${decision}.`, 'success');
+          await prepareDraft(returnType);
+        } catch (error) {
+          toast(error.message || `Could not ${decision} the draft.`, 'err');
+        }
+      });
+    });
+  }
+
+  function renderPreparedView() {
+    if (tab === 'overview') {
+      const registration = selectedRegistration();
+      content.innerHTML = `
+        <div class="card">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Offline GST preparation</h3></div>
+          <div class="cb">
+            <p class="sub">No authorized GSTN/GSP connection is configured. Convosis Books can prepare internal drafts, but cannot validate them against current GSTN schemas, submit returns, retrieve an ARN, or confirm filing.</p>
+            ${registration ? `<p><b>${esc(registration.gstin)}</b> · ${esc(registration.business_location || 'Organization')}</p>` : '<p>No GST registration selected.</p>'}
+            ${registration?.reporting_period === 'quarterly' ? '<p class="sub">This GSTIN is configured for quarterly reporting. Quarterly draft aggregation is not available yet.</p>' : ''}
+            <p class="sub">Review the source transactions and confirm current statutory requirements on the GST portal before filing. Downloaded drafts are not statutory return files.</p>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (tab === 'registrations') {
+      const rows = (settingsData?.gst_registrations || []).map(registration => `
+        <tr>
+          <td><b>${esc(registration.gstin)}</b><div class="sub">${esc(registration.legal_name || 'Name not verified')}</div></td>
+          <td>${esc(registration.business_location || 'Organization')}</td>
+          <td>${registration.active ? 'Active' : 'Inactive'}</td>
+          <td>${registration.filing_enabled ? 'Enabled for draft preparation' : 'Not enabled'}</td>
+          <td><button class="btn" type="button" data-gst-settings="${registration.id}">${registration.filing_enabled ? 'Open settings' : 'Enable GST Filing'}</button></td>
+        </tr>
+      `).join('');
+      content.innerHTML = `
+        <div class="card">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Registered GSTINs</h3><button class="btn p" id="gst-add-registration" type="button">New GSTIN</button></div>
+          <div class="cb sub">GSTIN details are organization-managed and are not verified with GSTN. Enabling filing allows offline draft preparation only.</div>
+          <div class="tw"><table><thead><tr><th>GSTIN</th><th>Location</th><th>Status</th><th>GST filing</th><th></th></tr></thead><tbody>
+            ${rows || '<tr><td colspan="5"><div class="empty">No GST registrations configured.</div></td></tr>'}
+          </tbody></table></div>
+        </div>
+      `;
+      $('#gst-add-registration', root).addEventListener('click', () => {
+        APP.createGstRegistration = true;
+        location.hash = '#/settings/taxes';
+      });
+      content.querySelectorAll('[data-gst-settings]').forEach(button => {
+        button.addEventListener('click', async () => {
+          const registration = (settingsData.gst_registrations || []).find(
+            item => item.id === Number(button.dataset.gstSettings)
+          );
+          if (!registration) return;
+          APP.selectedGstRegistrationId = registration.id;
+          if (!registration.filing_enabled) {
+            try {
+              await api('/settings/taxes/', {
+                method: 'POST',
+                body: { gst_registration: { id: registration.id, filing_enabled: true } }
+              });
+            } catch (error) {
+              toast(error.message || 'Could not enable GST draft preparation.', 'err');
+              return;
+            }
+          }
+          location.hash = '#/settings/taxes';
+        });
+      });
+      return;
+    }
+
+    const gstr1 = draftCache.GSTR1;
+    const gstr3b = draftCache.GSTR3B;
+    if (tab === 'gstr1') {
+      if (!gstr1) return clearDraftView();
+      content.innerHTML = `
+        <div class="card">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Recorded outward invoices</h3><span class="sub">${gstr1.outward_invoices.length} invoices · Internal draft</span></div>
+          <div class="tw"><table><thead><tr><th>Customer GSTIN</th><th>Invoice</th><th>Date</th><th class="r">Value</th><th class="r">Taxable</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">IGST</th></tr></thead><tbody>
+            ${gstr1.outward_invoices.map(row => `<tr><td>${esc(row.customer_gstin || 'Unregistered / not recorded')}</td><td>${esc(row.number)}</td><td>${fd(row.date)}</td><td class="r">${inr(row.invoice_value)}</td><td class="r">${inr(row.taxable_value)}</td><td class="r">${inr(row.cgst)}</td><td class="r">${inr(row.sgst)}</td><td class="r">${inr(row.igst)}</td></tr>`).join('') || '<tr><td colspan="8"><div class="empty">No posted invoices were recorded for this registration and period.</div></td></tr>'}
+          </tbody></table></div>
+          <div class="cb sub">This transaction summary is not a GSTN-schema validation. ${gstr1.missing_hsn_lines} line(s) have no recorded HSN/SAC.</div>
+          ${approvalControls('GSTR1')}
+        </div>
+        <div class="card" style="margin-top:14px;">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Recorded HSN/SAC summary</h3></div>
+          <div class="tw"><table><thead><tr><th>HSN/SAC</th><th>Description</th><th class="r">Quantity</th><th class="r">Taxable</th><th class="r">Tax</th></tr></thead><tbody>
+            ${gstr1.hsn_summary.map(row => `<tr><td>${esc(row.hsn_sac)}</td><td>${esc(row.description)}</td><td class="r">${esc(row.quantity)}</td><td class="r">${inr(row.taxable_value)}</td><td class="r">${inr(row.tax_amount)}</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">No HSN/SAC values are recorded.</div></td></tr>'}
+          </tbody></table></div>
+        </div>
+      `;
+      attachApprovalHandlers();
+      return;
+    }
+    if (tab === 'gstr3b') {
+      if (!gstr3b) return clearDraftView();
+      const outward = gstr3b.outward_supplies;
+      const inward = gstr3b.recorded_inward_supplies;
+      content.innerHTML = `
+        <div class="card">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Recorded outward tax amounts</h3><span class="sub">Not a filed return</span></div>
+          <div class="tw"><table><thead><tr><th>Taxable value</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">IGST</th></tr></thead><tbody>
+            <tr><td>${inr(outward.taxable_value)}</td><td class="r">${inr(outward.cgst)}</td><td class="r">${inr(outward.sgst)}</td><td class="r">${inr(outward.igst)}</td></tr>
+          </tbody></table></div>
+        </div>
+        <div class="card" style="margin-top:14px;">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Recorded inward transaction tax</h3></div>
+          <div class="tw"><table><thead><tr><th>Source</th><th class="r">Taxable / expense value</th><th class="r">Recorded tax</th></tr></thead><tbody>
+            <tr><td>Posted bills</td><td class="r">${inr(inward.bill_taxable_value)}</td><td class="r">${inr(inward.bill_recorded_tax)}</td></tr>
+            <tr><td>Expenses</td><td class="r">${inr(inward.expense_value)}</td><td class="r">${inr(inward.expense_recorded_tax)}</td></tr>
+          </tbody></table></div>
+          <div class="cb sub">Input tax eligibility, reversals, utilization, reverse charge and net cash payable are not determined by this draft.</div>
+          ${approvalControls('GSTR3B')}
+        </div>
+      `;
+      attachApprovalHandlers();
+      return;
+    }
+    if (tab === 'itc') {
+      if (!gstr3b) return clearDraftView();
+      const inward = gstr3b.recorded_inward_supplies;
+      content.innerHTML = `
+        <div class="card">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Recorded input tax (eligibility not assessed)</h3></div>
+          <div class="tw"><table><thead><tr><th>Source</th><th class="r">Recorded tax</th></tr></thead><tbody>
+            <tr><td>Bills</td><td class="r">${inr(inward.bill_recorded_tax)}</td></tr>
+            <tr><td>Expenses</td><td class="r">${inr(inward.expense_recorded_tax)}</td></tr>
+            <tr><th>Total recorded tax</th><th class="r">${inr(inward.total_recorded_tax)}</th></tr>
+          </tbody></table></div>
+          <div class="cb sub">This is not an ITC eligibility determination or a reconciliation with GSTR-2A/2B.</div>
+        </div>
+      `;
+      return;
+    }
+    if (tab === 'tax') {
+      if (!gstr3b) return clearDraftView();
+      const amounts = gstr3b.outward_supplies;
+      content.innerHTML = `
+        <div class="card">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Recorded outward tax by ledger component</h3></div>
+          <div class="tw"><table><thead><tr><th>Component</th><th class="r">Amount</th></tr></thead><tbody>
+            <tr><td>CGST</td><td class="r">${inr(amounts.cgst)}</td></tr>
+            <tr><td>SGST</td><td class="r">${inr(amounts.sgst)}</td></tr>
+            <tr><td>IGST</td><td class="r">${inr(amounts.igst)}</td></tr>
+          </tbody></table></div>
+          <div class="cb sub">These recorded amounts are not a final liability, tax offset, or portal-calculated payment amount.</div>
+        </div>
+      `;
+    }
+  }
+
+  $('#gst-export-gstr1', root).addEventListener('click', () => prepareDraft('GSTR1'));
+  $('#gst-export-gstr3b', root).addEventListener('click', () => prepareDraft('GSTR3B'));
   $('#gst-returns-hist', root).addEventListener('click', async () => {
     try {
       const hist = await api('gst/returns/history/');
       Modal.open({
-        title: 'GSTN Return Filing History & Digital Signatures',
+        title: 'GST return draft history',
         wide: true,
         body: `
-          <div class="tw"><table><thead><tr><th>Return</th><th>Period</th><th>Status</th><th>ARN Acknowledgment</th><th>Filed Date</th><th>Tax Payable</th></tr></thead><tbody>
-            ${hist.length ? hist.map(h => `<tr><td><b>${esc(h.return_type)}</b></td><td>${esc(h.tax_period)}</td><td><span class="pastel-chip chip-mint">${esc(h.status)}</span></td><td><code>${esc(h.arn || '—')}</code></td><td>${esc(h.filed_at ? fd(h.filed_at) : '—')}</td><td>${inr(h.total_tax)}</td></tr>`).join('') : '<tr><td colspan="6" class="sub" style="text-align:center;padding:16px;">No filed returns yet. File your first return above.</td></tr>'}
+          <div class="tw"><table><thead><tr><th>GSTIN</th><th>Return</th><th>Period</th><th>Status</th><th>ARN</th><th>Tax recorded</th></tr></thead><tbody>
+            ${hist.length ? hist.map(h => `<tr><td>${esc(h.gstin || '—')}</td><td><b>${esc(h.return_type)}</b></td><td>${esc(h.tax_period)}</td><td><span class="pastel-chip ${h.status === 'draft' ? 'chip-sky' : 'chip-amber'}">${h.status === 'draft' ? 'Local draft' : 'Unverified legacy status'}</span></td><td><code>${h.filing_status_verified ? esc(h.arn || '—') : 'Not verified'}</code></td><td>${inr(h.total_tax)}</td></tr>`).join('') : '<tr><td colspan="6" class="sub" style="text-align:center;padding:16px;">No local return drafts exist.</td></tr>'}
           </tbody></table></div>
         `,
         footer: '<button type="button" class="btn" data-close>Close</button>'
@@ -10225,107 +10469,24 @@ async function gstFilingPage(root, tab = 'overview') {
     } catch (e) { toast(e.message, 'err'); }
   });
 
+  periodSelect.addEventListener('change', clearDraftView);
+  registrationSelect.addEventListener('change', clearDraftView);
   try {
-    const cBox = $('#gst-content-box', root);
-    if (tab === 'overview') {
-      const [g1, g3] = await Promise.all([api('reports/gstr1/'), api('reports/gstr3b/')]);
-      cBox.innerHTML = `
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:16px;">
-          <div class="card" style="padding:16px;">
-            <div class="sub" style="font-size:12px;">Total Outward Supplies (GSTR-1)</div>
-            <div style="font-size:22px;font-weight:700;color:var(--tx);margin:6px 0;">${inr(g1.summary?.total_value || 0)}</div>
-            <div class="sub" style="font-size:11px;">B2B Taxable: ${inr(g1.b2b?.reduce((s, x) => s + num(x.taxable), 0) || 0)}</div>
-          </div>
-          <div class="card" style="padding:16px;">
-            <div class="sub" style="font-size:12px;">Output Tax Liability</div>
-            <div style="font-size:22px;font-weight:700;color:var(--dn);margin:6px 0;">${inr(g1.summary?.total_tax || 0)}</div>
-            <div class="sub" style="font-size:11px;">IGST + CGST + SGST</div>
-          </div>
-          <div class="card" style="padding:16px;">
-            <div class="sub" style="font-size:12px;">Eligible Input Tax Credit (ITC)</div>
-            <div style="font-size:22px;font-weight:700;color:var(--up);margin:6px 0;">${inr(g3.table_4_eligible_itc?.total_itc || 0)}</div>
-            <div class="sub" style="font-size:11px;">Offset against purchases & bills</div>
-          </div>
-          <div class="card" style="padding:16px;">
-            <div class="sub" style="font-size:12px;">Net Tax Payable (GSTR-3B)</div>
-            <div style="font-size:22px;font-weight:700;color:var(--accent);margin:6px 0;">${inr(g3.table_5_net_tax_payable?.total_net_tax || 0)}</div>
-            <div class="sub" style="font-size:11px;">Payable in Cash Ledger</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="tb"><h3 style="margin:0;font-size:14px;">GST Compliance Status & Filing Calendar</h3></div>
-          <div class="cb" style="display:flex;flex-direction:column;gap:12px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;background:var(--surface-glass-subtle);border-radius:8px;border:1px solid var(--bd);">
-              <div><b>GSTR-1 (Outward Supplies)</b><div class="sub" style="font-size:12px;">Due 11th of every month · Ready to upload JSON payload</div></div>
-              <span class="badge up">Ready to File</span>
-            </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;background:var(--surface-glass-subtle);border-radius:8px;border:1px solid var(--bd);">
-              <div><b>GSTR-3B (Summary Return & Tax Payment)</b><div class="sub" style="font-size:12px;">Due 20th of every month · Reconciled with Purchase ITC</div></div>
-              <span class="badge up">Reconciled</span>
-            </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;background:var(--surface-glass-subtle);border-radius:8px;border:1px solid var(--bd);">
-              <div><b>E-Invoicing & E-Way Bill System</b><div class="sub" style="font-size:12px;">NIC Gateway Connected · IRN & QR generation active</div></div>
-              <span class="badge up">Compliant</span>
-            </div>
-          </div>
-        </div>
-      `;
-    } else if (tab === 'gstr1') {
-      const g1 = await api('reports/gstr1/');
-      cBox.innerHTML = `
-        <div class="card" style="margin-bottom:14px;">
-          <div class="tb"><h3 style="margin:0;font-size:14px;">Table 4: B2B Taxable Invoices</h3><span class="sub">${(g1.b2b || []).length} invoices</span></div>
-          <div class="tw">
-            <table><thead><tr><th>GSTIN</th><th>Invoice#</th><th>Date</th><th class="r">Invoice Value</th><th class="r">Taxable Value</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">IGST</th></tr></thead><tbody>
-              ${(g1.b2b || []).map(r => `<tr><td><b>${esc(r.gstin)}</b></td><td>${esc(r.number)}</td><td>${fd(r.date)}</td><td class="r">${inr(r.total)}</td><td class="r">${inr(r.taxable)}</td><td class="r">${inr(r.cgst)}</td><td class="r">${inr(r.sgst)}</td><td class="r">${inr(r.igst)}</td></tr>`).join('') || '<tr><td colspan="8"><div class="empty">No B2B taxable invoices in this period</div></td></tr>'}
-            </tbody></table>
-          </div>
-        </div>
-        <div class="card">
-          <div class="tb"><h3 style="margin:0;font-size:14px;">Table 12: HSN Summary</h3></div>
-          <div class="tw">
-            <table><thead><tr><th>HSN / SAC</th><th>Description</th><th class="r">Total Qty</th><th class="r">Total Value</th><th class="r">Taxable</th><th class="r">Tax Amount</th></tr></thead><tbody>
-              ${(g1.hsn_summary || []).map(h => `<tr><td><b>${esc(h.hsn)}</b></td><td>${esc(h.description)}</td><td class="r">${qty(h.quantity)}</td><td class="r">${inr(h.total_value)}</td><td class="r">${inr(h.taxable_value)}</td><td class="r">${inr(h.tax_amount)}</td></tr>`).join('') || '<tr><td colspan="6"><div class="empty">No HSN data found</div></td></tr>'}
-            </tbody></table>
-          </div>
-        </div>
-      `;
-    } else if (tab === 'gstr3b') {
-      const g3 = await api('reports/gstr3b/');
-      cBox.innerHTML = `
-        <div class="card" style="margin-bottom:14px;">
-          <div class="tb"><h3 style="margin:0;font-size:14px;">3.1 Details of Outward Supplies and inward supplies liable to reverse charge</h3></div>
-          <div class="tw">
-            <table><thead><tr><th>Nature of Supplies</th><th class="r">Total Taxable Value</th><th class="r">Integrated Tax</th><th class="r">Central Tax</th><th class="r">State/UT Tax</th></tr></thead><tbody>
-              <tr><td>(a) Outward taxable supplies (other than zero rated, nil rated and exempted)</td><td class="r"><b>${inr(g3.table_3_1_outward_supplies?.taxable || 0)}</b></td><td class="r">${inr(g3.table_3_1_outward_supplies?.igst || 0)}</td><td class="r">${inr(g3.table_3_1_outward_supplies?.cgst || 0)}</td><td class="r">${inr(g3.table_3_1_outward_supplies?.sgst || 0)}</td></tr>
-            </tbody></table>
-          </div>
-        </div>
-        <div class="card">
-          <div class="tb"><h3 style="margin:0;font-size:14px;">4. Eligible ITC (Input Tax Credit Available)</h3></div>
-          <div class="tw">
-            <table><thead><tr><th>Details</th><th class="r">Integrated Tax</th><th class="r">Central Tax</th><th class="r">State/UT Tax</th><th class="r">Total ITC</th></tr></thead><tbody>
-              <tr><td>(A) ITC Available (All other ITC - Purchases & Expenses)</td><td class="r">${inr(g3.table_4_eligible_itc?.igst || 0)}</td><td class="r">${inr(g3.table_4_eligible_itc?.cgst || 0)}</td><td class="r">${inr(g3.table_4_eligible_itc?.sgst || 0)}</td><td class="r"><b>${inr(g3.table_4_eligible_itc?.total_itc || 0)}</b></td></tr>
-            </tbody></table>
-          </div>
-        </div>
-      `;
-    } else if (tab === 'itc' || tab === 'tax') {
-      const rep = await api(tab === 'itc' ? 'reports/itc-summary/' : 'reports/tax-liability/');
-      cBox.innerHTML = `
-        <div class="card">
-          <div class="tb"><h3 style="margin:0;font-size:14px;">${tab === 'itc' ? 'Input Tax Credit (ITC) Breakdown' : 'Tax Liability by GST Slab'}</h3></div>
-          <div class="tw">
-            <table><thead><tr><th>Category / Slab</th><th class="r">Taxable Value</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">IGST</th><th class="r">Total Tax</th></tr></thead><tbody>
-              ${(rep.details || []).map(d => `<tr><td><b>${esc(d.name || d.slab || 'General')}</b></td><td class="r">${inr(d.taxable || 0)}</td><td class="r">${inr(d.cgst || 0)}</td><td class="r">${inr(d.sgst || 0)}</td><td class="r">${inr(d.igst || 0)}</td><td class="r"><b>${inr(d.total || 0)}</b></td></tr>`).join('') || '<tr><td colspan="6"><div class="empty">No tax records found for this period</div></td></tr>'}
-            </tbody></table>
-          </div>
-        </div>
-      `;
+    settingsData = await api('/settings/taxes/');
+    const registrations = settingsData.gst_registrations || [];
+    const active = registrations.filter(item => item.active);
+    const preferredId = APP.selectedGstRegistrationId || active.find(item => item.gstin === APP.org?.gstin)?.id;
+    registrationSelect.innerHTML = `<option value="">Select a GSTIN</option>${registrations.map(item =>
+      `<option value="${item.id}" ${item.id === preferredId ? 'selected' : ''}>${esc(item.gstin)}${item.business_location ? ` · ${esc(item.business_location)}` : ''}${item.active ? '' : ' · inactive'}</option>`
+    ).join('')}`;
+    if (!preferredId && active.length === 1) registrationSelect.value = String(active[0].id);
+    if (!registrations.length && tab !== 'registrations') {
+      content.innerHTML = '<div class="card"><div class="cb">No GST registrations are configured. Open <a href="#/filing/gst-gstins">List of GSTINs</a> to add one.</div></div>';
+      return;
     }
-  } catch (e) {
-    $('#gst-content-box', root).innerHTML = errBox(e.message, true);
+    if (tab !== 'registrations') renderPreparedView();
+  } catch (error) {
+    content.innerHTML = errBox(error.message || 'GST registration data could not be loaded.', true);
   }
 }
 
@@ -12111,10 +12272,10 @@ async function securityCompliancePage(root) {
         <div class="card" style="padding:18px;">
           <div class="sub" style="font-size:11.5px;text-transform:uppercase;letter-spacing:0.5px;font-weight:600;">Regional Tax Engines</div>
           <div style="font-size:24px;font-weight:800;color:var(--accent);margin:6px 0;">GST + Multi-VAT</div>
-          <div class="sub" style="font-size:12px;">E-Way Bill & E-Invoice IRN Out-of-the-Box</div>
+          <div class="sub" style="font-size:12px;">GST accounting and internal filing preparation</div>
         </div>
       </div>
-          <div class="sub" style="font-size:12px;">E-Way Bill & E-Invoice IRN Out-of-the-Box</div>
+          <div class="sub" style="font-size:12px;">GST accounting and internal filing preparation</div>
         </div>
       </div>
 
@@ -12254,7 +12415,7 @@ async function securityCompliancePage(root) {
               <div style="background:var(--surface-glass-subtle);border:1px solid var(--bd);border-radius:10px;padding:14px;">
                 <div style="font-weight:600;font-size:13px;margin-bottom:4px;color:var(--accent);">Regional Tax Engines</div>
                 <div class="sub" style="font-size:12px;line-height:1.5;">
-                  Pre-configured compliance for Indian GST (CGST/SGST/IGST, E-Way Bill, E-Invoicing IRN), UAE VAT (5%), US Sales Tax, and UK/EU VAT (20%).
+                  Tax configuration tools are provided for reference; statutory calculations, rates, and filing integrations must be independently verified and may not be available.
                 </div>
               </div>
             </div>

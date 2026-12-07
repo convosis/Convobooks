@@ -2534,34 +2534,78 @@ async function renderAiControlCenterPage(container) {
 async function renderTaxesPage(container) {
   let taxesData = {};
   let currentTab = 'tax-rates';
+  let gstSettingsTab = 'general';
+  let loadError = '';
+  let selectedGstinId = APP.selectedGstRegistrationId || null;
+  const shouldCreateGstRegistration = Boolean(APP.createGstRegistration);
 
   async function loadData() {
     try {
       taxesData = await api('/settings/taxes/');
+      loadError = '';
     } catch(e) {
+      loadError = e.message || 'Tax settings could not be loaded.';
       taxesData = { taxes: [], tax_exemptions: [], tax_settings: {} };
     }
   }
 
   await loadData();
+  if (APP.createGstRegistration) {
+    APP.createGstRegistration = false;
+    currentTab = 'registered-gstins';
+  }
 
   function renderView() {
     const taxes = taxesData.taxes || [];
     const exemptions = taxesData.tax_exemptions || [];
     const ts = taxesData.tax_settings || {};
+    const registrations = taxesData.gst_registrations || [];
+    const selectedRegistration = registrations.find(item => item.id === Number(selectedGstinId));
 
     const items = [
       { key: 'tax-rates',      label: 'Tax Rates' },
       { key: 'tax-exemptions', label: 'Tax Exemptions' },
-      { key: 'default-pref',   label: 'Default Tax Preference' },
       { key: 'gst-settings',   label: 'GST Settings' },
       { key: 'gst-tds',        label: 'GST TDS Settings' },
-      { key: 'online-filing',  label: 'Online Filing Settings' },
+      { key: 'registered-gstins', label: 'Registered GSTINs' },
     ];
 
     let contentHtml = '';
 
-    if (currentTab === 'tax-rates') {
+    if (loadError) {
+      contentHtml = errBox(loadError, true);
+    } else if (currentTab === 'registered-gstins') {
+      contentHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 style="font-size:18px;font-weight:700;margin:0;">Registered GSTINs</h2>
+            <p style="font-size:13px;color:var(--tx-dim);margin:4px 0 0;">Manage organization registrations and the business location associated with each GSTIN.</p>
+          </div>
+          <button type="button" class="btn-primary" id="btnNewGstRegistration">New GSTIN</button>
+        </div>
+        <div class="settings-table-card">
+          <table class="settings-data-table">
+            <thead><tr><th>GSTIN</th><th>BUSINESS LOCATION</th><th>REGISTRATION</th><th>STATUS</th><th>GST FILING</th><th></th></tr></thead>
+            <tbody>
+              ${registrations.length ? registrations.map(registration => `
+                <tr>
+                  <td><b>${esc(registration.gstin)}</b><div style="font-size:12px;color:var(--tx-dim);">${esc(registration.legal_name || 'Legal name not verified')}</div></td>
+                  <td>${esc(registration.business_location || 'Organization')}</td>
+                  <td>${registration.registration_type === 'isd' ? 'Input Service Distributor (ISD)' : 'Registered Business - Regular'}</td>
+                  <td>${registration.active ? 'Active' : 'Inactive'}</td>
+                  <td>${registration.filing_enabled ? 'Enabled for offline drafts' : 'Disabled'}</td>
+                  <td><button type="button" class="btn-outline" data-edit-gst-registration="${registration.id}">Settings</button></td>
+                </tr>
+              `).join('') : '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--tx-dim);">No GST registrations configured.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+        <div class="settings-form-card" style="margin-top:14px;color:var(--tx-dim);">
+          GSTIN details entered here are not verified with GSTN. Taxpayer lookup and statutory filing require an authorized integration.
+          <button type="button" class="btn-outline" id="btnCloseGstSettings" style="margin-left:12px;">Close Settings</button>
+        </div>
+      `;
+    } else if (currentTab === 'tax-rates') {
       contentHtml = `
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; flex-wrap:wrap; gap:10px;">
           <div style="display:flex; align-items:center; gap:10px;">
@@ -2642,138 +2686,145 @@ async function renderTaxesPage(container) {
           </table>
         </div>
       `;
-    } else if (currentTab === 'default-pref') {
-      contentHtml = `
-        <div style="margin-bottom:18px;">
-          <h2 style="font-size:18px; font-weight:700; margin:0;">Default Tax Preference</h2>
-          <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Specify default tax behavior when adding items and new transactions.</p>
-        </div>
-
-        <div class="settings-form-card">
-          <div style="display:flex; flex-direction:column; gap:16px;">
-            <label class="custom-radio-label">
-              <input type="radio" name="taxPref" value="taxable" ${ts.default_tax_preference !== 'non-taxable' ? 'checked' : ''}>
-              <span><b>Taxable</b> (Sales and purchases are taxable unless specifically exempted)</span>
-            </label>
-            <label class="custom-radio-label">
-              <input type="radio" name="taxPref" value="non-taxable" ${ts.default_tax_preference === 'non-taxable' ? 'checked' : ''}>
-              <span><b>Non-Taxable / Exempt</b> (Default all lines as non-taxable / exempt)</span>
-            </label>
-
-            <div class="form-group" style="margin-top:10px;">
-              <label style="font-weight:600; font-size:13px;">Default Intra-State Tax Rate</label>
-              <select id="defTaxRate" class="form-control" style="max-width:320px;">
-                <option value="GST18" ${ts.default_rate === 'GST18' ? 'selected' : ''}>GST 18% (Standard Rate)</option>
-                <option value="GST12" ${ts.default_rate === 'GST12' ? 'selected' : ''}>GST 12%</option>
-                <option value="GST5" ${ts.default_rate === 'GST5' ? 'selected' : ''}>GST 5%</option>
-                <option value="GST0" ${ts.default_rate === 'GST0' ? 'selected' : ''}>GST 0%</option>
-                <option value="GST28" ${ts.default_rate === 'GST28' ? 'selected' : ''}>GST 28%</option>
-              </select>
-            </div>
-
-            <div>
-              <button type="button" class="btn-primary" id="btnSaveTaxPref">Save Preference</button>
-            </div>
-          </div>
-        </div>
-      `;
     } else if (currentTab === 'gst-settings') {
-      contentHtml = `
-        <div style="margin-bottom:18px;">
-          <h2 style="font-size:18px; font-weight:700; margin:0;">GST Settings</h2>
-          <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Manage Goods and Services Tax configuration and registration profile.</p>
-        </div>
-
-        <div class="settings-form-card">
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">GSTIN*</label>
-              <input type="text" id="gstSettingsGstin" value="${esc(APP.org?.gstin || ts.gstin || '')}" placeholder="e.g. 29ABCDE1234F1Z5" class="form-control" style="text-transform:uppercase;">
-            </div>
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">GST Registration Type</label>
-              <select id="gstRegType" class="form-control">
-                <option value="regular" ${ts.reg_type !== 'composition' ? 'selected' : ''}>Regular Scheme</option>
-                <option value="composition" ${ts.reg_type === 'composition' ? 'selected' : ''}>Composition Scheme</option>
-                <option value="sez" ${ts.reg_type === 'sez' ? 'selected' : ''}>Special Economic Zone (SEZ)</option>
-              </select>
-            </div>
+      if (!selectedRegistration) {
+        contentHtml = `
+          <div class="settings-form-card">
+            <h2 style="font-size:18px;margin-top:0;">GST Settings</h2>
+            <p style="color:var(--tx-dim);">Select a GSTIN from Registered GSTINs to manage its settings.</p>
+            <button type="button" class="btn-outline" id="btnChooseGstRegistration">Choose GSTIN</button>
           </div>
-
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px;">
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">Filing Periodicity</label>
-              <select id="gstFilingPeriod" class="form-control">
-                <option value="monthly" ${ts.filing_period !== 'quarterly' ? 'selected' : ''}>Monthly (GSTR-1 & GSTR-3B)</option>
-                <option value="quarterly" ${ts.filing_period === 'quarterly' ? 'selected' : ''}>Quarterly (QRMP Scheme)</option>
-              </select>
+        `;
+      } else {
+        const intraTaxes = taxes.filter(tax => tax.type === 'Tax Group' || String(tax.name).startsWith('GST'));
+        const interTaxes = taxes.filter(tax => tax.type === 'IGST' || String(tax.name).startsWith('IGST'));
+        const taxOptions = (options, selected) => `<option value="">Select a configured tax</option>${options.map(tax =>
+          `<option value="${esc(tax.name)}" ${selected === tax.name ? 'selected' : ''}>${esc(tax.name)} (${esc(String(tax.rate))}%)</option>`
+        ).join('')}`;
+        const locations = taxesData.business_locations || [];
+        const accounts = taxesData.customs_duty_accounts || [];
+        const approverOptions = taxesData.gst_approver_options || [];
+        const selectedApprovers = new Set(selectedRegistration.approver_ids || []);
+        const subTabs = [
+          ['general', 'General'],
+          ['online', 'Online Filing Settings'],
+          ['default', 'Default Tax Preference'],
+        ];
+        let settingsContent = '';
+        if (gstSettingsTab === 'general') {
+          settingsContent = `
+            <div class="settings-form-card">
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">
+                <div class="form-group"><label>Associated Location</label>
+                  <select id="gstBusinessLocation" class="form-control"><option value="">Organization</option>${locations.map(location =>
+                    `<option value="${location.id}" ${selectedRegistration.business_location_id === location.id ? 'selected' : ''}>${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`
+                  ).join('')}</select>
+                </div>
+                <div class="form-group"><label>GSTIN*</label><input id="gstRegistrationGstin" maxlength="15" value="${esc(selectedRegistration.gstin)}" class="form-control" style="text-transform:uppercase;" autocomplete="off"></div>
+                <div class="form-group"><label>Registration Type</label>
+                  <select id="gstRegistrationType" class="form-control">
+                    <option value="regular" ${selectedRegistration.registration_type === 'regular' ? 'selected' : ''}>Registered Business - Regular</option>
+                    <option value="isd" ${selectedRegistration.registration_type === 'isd' ? 'selected' : ''}>Input Service Distributor (ISD)</option>
+                  </select>
+                </div>
+                <div class="form-group"><label>Business Legal Name</label><input id="gstLegalName" maxlength="200" value="${esc(selectedRegistration.legal_name)}" class="form-control"></div>
+                <div class="form-group"><label>Business Trade Name</label><input id="gstTradeName" maxlength="200" value="${esc(selectedRegistration.trade_name)}" class="form-control"></div>
+                <div class="form-group"><label>GST Registered On</label><input id="gstRegisteredOn" type="date" value="${esc(selectedRegistration.registered_on)}" class="form-control"></div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:12px;margin-top:16px;">
+                <label class="custom-checkbox-label"><input type="checkbox" id="gstReverseCharge" ${selectedRegistration.reverse_charge_enabled ? 'checked' : ''}><span>Enable reverse charge tracking</span></label>
+                <label class="custom-checkbox-label"><input type="checkbox" id="gstImportExport" ${selectedRegistration.import_export_enabled ? 'checked' : ''}><span>My business is involved in SEZ / overseas trading</span></label>
+                <div class="form-group"><label>Custom Duty Tracking Account</label>
+                  <select id="gstCustomDutyAccount" class="form-control"><option value="">Select an expense account</option>${accounts.map(account =>
+                    `<option value="${account.id}" ${selectedRegistration.customs_duty_account_id === account.id ? 'selected' : ''}>${esc(account.code)} · ${esc(account.name)}</option>`
+                  ).join('')}</select>
+                </div>
+                <label class="custom-checkbox-label"><input type="checkbox" id="gstDigitalServices" ${selectedRegistration.digital_services_enabled ? 'checked' : ''}><span>Track digital services to overseas customers</span></label>
+              </div>
+              <div class="settings-form-card" style="margin-top:16px;color:var(--tx-dim);">
+                Taxpayer details are not fetched or verified here. Confirm registration information directly through the GST portal.
+              </div>
+              <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
+                <button type="button" class="btn-primary" id="btnSaveGstGeneral">Save General Settings</button>
+                <button type="button" class="btn-outline" id="btnToggleGstRegistration">${selectedRegistration.active ? 'Mark as Inactive' : 'Mark as Active'}</button>
+                <button type="button" class="btn-outline" id="btnCloseGstSettings">Close Settings</button>
+              </div>
             </div>
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">Reverse Charge Mechanism (RCM)</label>
-              <label class="custom-checkbox-label" style="margin-top:8px;">
-                <input type="checkbox" id="gstRcmEnabled" ${ts.rcm_enabled ? 'checked' : ''}>
-                <span>Track reverse charge on inward supplies</span>
-              </label>
+          `;
+        } else if (gstSettingsTab === 'online') {
+          settingsContent = `
+            <div class="settings-form-card">
+              <div style="margin-bottom:16px;color:var(--tx-dim);">
+                No authorized GSTN/GSP connection is configured. These preferences control local draft preparation only; no return can be submitted from Convosis Books.
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">
+                <div class="form-group"><label>GSTN Username (reference only)</label><input id="gstPortalUsername" maxlength="120" value="${esc(selectedRegistration.portal_username)}" class="form-control" autocomplete="off"></div>
+                <div class="form-group"><label>Reporting Period</label>
+                  <select id="gstReportingPeriod" class="form-control">
+                    <option value="monthly" ${selectedRegistration.reporting_period === 'monthly' ? 'selected' : ''}>Monthly</option>
+                    <option value="quarterly" ${selectedRegistration.reporting_period === 'quarterly' ? 'selected' : ''}>Quarterly</option>
+                  </select>
+                </div>
+                <div class="form-group"><label>Generate First Tax Return From</label><input id="gstFirstReturnPeriod" type="month" value="${esc(selectedRegistration.first_return_period)}" class="form-control"></div>
+              </div>
+              <label class="custom-checkbox-label" style="margin-top:14px;"><input type="checkbox" id="gstFilingEnabled" ${selectedRegistration.filing_enabled ? 'checked' : ''}><span>Enable GST filing draft preparation for this GSTIN</span></label>
+              <label class="custom-checkbox-label" style="margin-top:14px;"><input type="checkbox" id="gstApprovalEnabled" ${selectedRegistration.filing_approval_enabled ? 'checked' : ''}><span>Enable approval process for GST return drafts</span></label>
+              <div class="form-group" id="gstApproverGroup" style="margin-top:14px;${selectedRegistration.filing_approval_enabled ? '' : 'display:none;'}">
+                <label>Select Approvers (maximum 5)</label>
+                <select id="gstApprovers" class="form-control" multiple size="5">${approverOptions.map(user => {
+                  const name = [user.first_name, user.last_name].filter(Boolean).join(' ') || user.username;
+                  return `<option value="${user.id}" ${selectedApprovers.has(user.id) ? 'selected' : ''}>${esc(name)}</option>`;
+                }).join('')}</select>
+              </div>
+              <p class="sub" style="margin-top:14px;">Quarterly scheme eligibility and the first reporting period must be confirmed against the taxpayer's actual GST portal profile.</p>
+              <div style="margin-top:18px;"><button type="button" class="btn-primary" id="btnSaveGstOnline">Save Online Filing Settings</button></div>
             </div>
+          `;
+        } else {
+          settingsContent = `
+            <div class="settings-form-card">
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">
+                <div class="form-group"><label>Intra-State Tax Rate</label><select id="gstIntraRate" class="form-control">${taxOptions(intraTaxes, selectedRegistration.intra_state_tax_rate)}</select></div>
+                <div class="form-group"><label>Inter-State Tax Rate</label><select id="gstInterRate" class="form-control">${taxOptions(interTaxes, selectedRegistration.inter_state_tax_rate)}</select></div>
+              </div>
+              <p class="sub">Saved as configuration references only; these selections do not change transaction tax calculation. Existing transactions are not recalculated.</p>
+              <button type="button" class="btn-primary" id="btnSaveGstDefaults">Save Default Tax Preference</button>
+            </div>
+          `;
+        }
+        contentHtml = `
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap;">
+            <div><h2 style="font-size:18px;font-weight:700;margin:0;">GST Settings</h2><p class="sub">${esc(selectedRegistration.gstin)} · ${esc(selectedRegistration.business_location || 'Organization')}</p></div>
+            <button type="button" class="btn-outline" id="btnReturnToGstins">Registered GSTINs</button>
           </div>
-
-          <div style="margin-top:20px;">
-            <button type="button" class="btn-primary" id="btnSaveGstSettings">Save GST Settings</button>
-          </div>
-        </div>
-      `;
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">${subTabs.map(([key, label]) => `<button type="button" class="${key === gstSettingsTab ? 'btn-primary' : 'btn-outline'} gst-settings-subtab" data-gst-settings-tab="${key}">${esc(label)}</button>`).join('')}</div>
+          ${settingsContent}
+        `;
+      }
     } else if (currentTab === 'gst-tds') {
       contentHtml = `
         <div style="margin-bottom:18px;">
           <h2 style="font-size:18px; font-weight:700; margin:0;">GST TDS Settings</h2>
-          <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Tax Deducted at Source under GST Section 51 for government/specified deductors.</p>
+          <p style="font-size:13px; color:var(--tx-dim); margin:4px 0 0;">Configure which counterparty types may be considered for GST TDS. This setting does not calculate or deduct tax.</p>
         </div>
-
         <div class="settings-form-card">
           <div style="display:flex; flex-direction:column; gap:14px;">
             <label class="custom-checkbox-label">
               <input type="checkbox" id="gstTdsApplicable" ${ts.gst_tds_applicable ? 'checked' : ''}>
-              <span><b>This organization is required to deduct GST TDS</b> (Specified Government entities, PSUs, Local authorities)</span>
+              <span><b>GST TDS enabled</b></span>
             </label>
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">Threshold Limit for Contract Value (₹)</label>
-              <input type="number" id="gstTdsThreshold" value="${ts.gst_tds_threshold || 250000}" class="form-control" style="max-width:320px;">
-              <small style="color:#6b7280;">Statutory mandate: ₹2,50,000 per supply contract</small>
+            <div class="form-group" id="gstTdsPartiesGroup" style="${ts.gst_tds_applicable ? '' : 'display:none;'}">
+              <label>Apply GST TDS settings for</label>
+              <select id="gstTdsParties" class="form-control" style="max-width:360px;">
+                <option value="customers" ${ts.gst_tds_parties === 'customers' ? 'selected' : ''}>Customers</option>
+                <option value="vendors" ${ts.gst_tds_parties === 'vendors' ? 'selected' : ''}>Vendors</option>
+                <option value="customers_and_vendors" ${!ts.gst_tds_parties || ts.gst_tds_parties === 'customers_and_vendors' ? 'selected' : ''}>Customers and Vendors</option>
+              </select>
             </div>
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">GST TDS Rate (%)</label>
-              <input type="number" id="gstTdsRate" value="${ts.gst_tds_rate || 2}" class="form-control" style="max-width:320px;" readonly>
-              <small style="color:#6b7280;">Fixed by statute at 2% (1% CGST + 1% SGST, or 2% IGST)</small>
-            </div>
+            <p class="sub">GST TDS is separate from income-tax TDS and GST TCS. Statutory applicability, thresholds and deductions are not evaluated by this setting.</p>
             <div>
               <button type="button" class="btn-primary" id="btnSaveGstTds">Save GST TDS Settings</button>
             </div>
-          </div>
-        </div>
-      `;
-    } else if (currentTab === 'online-filing') {
-      contentHtml = `
-        <div style="margin-bottom:18px;">
-          <h2 style="font-size:18px; font-weight:700; margin:0;">Online Filing Settings</h2>
-          <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Direct GST Common Portal connectivity for seamless return filing and reconciliation.</p>
-        </div>
-
-        <div class="settings-form-card">
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">GST Portal Username</label>
-              <input type="text" id="gstPortalUser" value="${esc(ts.portal_user || '')}" placeholder="Portal Username" class="form-control">
-            </div>
-            <div class="form-group">
-              <label style="font-weight:600; font-size:13px;">Auto-Reconciliation Frequency</label>
-              <select id="gstAutoRecon" class="form-control">
-                <option value="weekly" ${ts.auto_recon === 'weekly' ? 'selected' : ''}>Weekly GSTR-2B Sync</option>
-                <option value="monthly" ${ts.auto_recon !== 'weekly' ? 'selected' : ''}>Monthly Sync before 14th</option>
-              </select>
-            </div>
-          </div>
-          <div style="margin-top:20px;">
-            <button type="button" class="btn-primary" id="btnSaveOnlineFiling">Save Online Filing Settings</button>
           </div>
         </div>
       `;
@@ -2804,7 +2855,47 @@ async function renderTaxesPage(container) {
       });
     });
 
-    // Hook handlers for active tab
+    const newGstRegistration = container.querySelector('#btnNewGstRegistration');
+    if (newGstRegistration) {
+      newGstRegistration.addEventListener('click', () => {
+        openGstRegistrationModal(taxesData, async registration => {
+          selectedGstinId = registration.id;
+          APP.selectedGstRegistrationId = registration.id;
+          await loadData();
+          currentTab = 'gst-settings';
+          gstSettingsTab = 'general';
+          renderView();
+        });
+      });
+    }
+    container.querySelectorAll('[data-edit-gst-registration]').forEach(button => {
+      button.addEventListener('click', () => {
+        selectedGstinId = Number(button.dataset.editGstRegistration);
+        APP.selectedGstRegistrationId = selectedGstinId;
+        currentTab = 'gst-settings';
+        gstSettingsTab = 'general';
+        renderView();
+      });
+    });
+      const closeGstSettings = container.querySelector('#btnCloseGstSettings');
+      if (closeGstSettings) closeGstSettings.addEventListener('click', () => { location.hash = '#/filing/gst-gstins'; });
+    const chooseGstRegistration = container.querySelector('#btnChooseGstRegistration');
+    if (chooseGstRegistration) chooseGstRegistration.addEventListener('click', () => {
+      currentTab = 'registered-gstins';
+      renderView();
+    });
+    const returnToGstins = container.querySelector('#btnReturnToGstins');
+    if (returnToGstins) returnToGstins.addEventListener('click', () => {
+      currentTab = 'registered-gstins';
+      renderView();
+    });
+    container.querySelectorAll('.gst-settings-subtab').forEach(button => {
+      button.addEventListener('click', () => {
+        gstSettingsTab = button.dataset.gstSettingsTab;
+        renderView();
+      });
+    });
+
     if (currentTab === 'tax-rates') {
       const btnNew = container.querySelector('#btnOpenNewTax');
       if (btnNew) {
@@ -2825,55 +2916,84 @@ async function renderTaxesPage(container) {
           });
         });
       }
-    } else if (currentTab === 'default-pref') {
-      const btnSave = container.querySelector('#btnSaveTaxPref');
-      if (btnSave) {
-        btnSave.addEventListener('click', async () => {
-          const pref = container.querySelector('input[name="taxPref"]:checked')?.value || 'taxable';
-          const defRate = container.querySelector('#defTaxRate').value;
-          try {
-            await api('/settings/taxes/', {
-              method: 'POST',
-              body: { tax_settings: { default_tax_preference: pref, default_rate: defRate } }
-            });
-            toast('Default tax preference saved.', 'success');
-            await loadData();
-          } catch(err) {
-            toast(err.message || 'Failed to save preference.', 'error');
+    } else if (currentTab === 'gst-settings') {
+      const registration = (taxesData.gst_registrations || []).find(item => item.id === Number(selectedGstinId));
+      const saveRegistration = async payload => {
+        try {
+          await api('/settings/taxes/', {
+            method: 'POST',
+            body: { gst_registration: { id: registration.id, ...payload } }
+          });
+          toast('GST registration settings saved.', 'success');
+          await loadData();
+          renderView();
+        } catch (error) {
+          toast(error.message || 'Failed to save GST registration settings.', 'error');
+        }
+      };
+      const btnSaveGeneral = container.querySelector('#btnSaveGstGeneral');
+      if (btnSaveGeneral && registration) {
+        btnSaveGeneral.addEventListener('click', () => saveRegistration({
+          business_location_id: container.querySelector('#gstBusinessLocation').value || null,
+          gstin: container.querySelector('#gstRegistrationGstin').value.trim().toUpperCase(),
+          registration_type: container.querySelector('#gstRegistrationType').value,
+          legal_name: container.querySelector('#gstLegalName').value.trim(),
+          trade_name: container.querySelector('#gstTradeName').value.trim(),
+          registered_on: container.querySelector('#gstRegisteredOn').value || null,
+          reverse_charge_enabled: container.querySelector('#gstReverseCharge').checked,
+          import_export_enabled: container.querySelector('#gstImportExport').checked,
+          customs_duty_account_id: container.querySelector('#gstCustomDutyAccount').value || null,
+          digital_services_enabled: container.querySelector('#gstDigitalServices').checked
+        }));
+      }
+      const btnToggleRegistration = container.querySelector('#btnToggleGstRegistration');
+      if (btnToggleRegistration && registration) {
+        btnToggleRegistration.addEventListener('click', () => saveRegistration({ active: !registration.active }));
+      }
+      const btnSaveOnline = container.querySelector('#btnSaveGstOnline');
+      if (btnSaveOnline && registration) {
+        btnSaveOnline.addEventListener('click', () => {
+          const approvalEnabled = container.querySelector('#gstApprovalEnabled').checked;
+          const approverIds = Array.from(container.querySelector('#gstApprovers').selectedOptions).map(option => Number(option.value));
+          if (approverIds.length > 5 || (approvalEnabled && approverIds.length === 0)) {
+            toast('Choose between one and five approvers when approval is enabled.', 'error');
+            return;
           }
+          saveRegistration({
+            portal_username: container.querySelector('#gstPortalUsername').value.trim(),
+            reporting_period: container.querySelector('#gstReportingPeriod').value,
+            first_return_period: container.querySelector('#gstFirstReturnPeriod').value,
+            filing_enabled: container.querySelector('#gstFilingEnabled').checked,
+            filing_approval_enabled: approvalEnabled,
+            approver_ids: approverIds
+          });
         });
       }
-    } else if (currentTab === 'gst-settings') {
-      const btnSave = container.querySelector('#btnSaveGstSettings');
-      if (btnSave) {
-        btnSave.addEventListener('click', async () => {
-          const gstin = container.querySelector('#gstSettingsGstin').value.trim().toUpperCase();
-          const reg_type = container.querySelector('#gstRegType').value;
-          const filing_period = container.querySelector('#gstFilingPeriod').value;
-          const rcm_enabled = container.querySelector('#gstRcmEnabled').checked;
-          try {
-            await api('/settings/taxes/', {
-              method: 'POST',
-              body: { tax_settings: { gstin, reg_type, filing_period, rcm_enabled } }
-            });
-            if (gstin && APP.org) APP.org.gstin = gstin;
-            toast('GST settings updated successfully.', 'success');
-            await loadData();
-          } catch(err) {
-            toast(err.message || 'Failed to update GST settings.', 'error');
-          }
-        });
+      const approvalToggle = container.querySelector('#gstApprovalEnabled');
+      if (approvalToggle) approvalToggle.addEventListener('change', () => {
+        container.querySelector('#gstApproverGroup').style.display = approvalToggle.checked ? '' : 'none';
+      });
+      const btnSaveDefaults = container.querySelector('#btnSaveGstDefaults');
+      if (btnSaveDefaults && registration) {
+        btnSaveDefaults.addEventListener('click', () => saveRegistration({
+          intra_state_tax_rate: container.querySelector('#gstIntraRate').value,
+          inter_state_tax_rate: container.querySelector('#gstInterRate').value
+        }));
       }
     } else if (currentTab === 'gst-tds') {
+      const gstTdsToggle = container.querySelector('#gstTdsApplicable');
+      if (gstTdsToggle) gstTdsToggle.addEventListener('change', () => {
+        container.querySelector('#gstTdsPartiesGroup').style.display = gstTdsToggle.checked ? '' : 'none';
+      });
       const btnSave = container.querySelector('#btnSaveGstTds');
       if (btnSave) {
         btnSave.addEventListener('click', async () => {
           const gst_tds_applicable = container.querySelector('#gstTdsApplicable').checked;
-          const gst_tds_threshold = parseFloat(container.querySelector('#gstTdsThreshold').value) || 250000;
+          const gst_tds_parties = container.querySelector('#gstTdsParties').value;
           try {
             await api('/settings/taxes/', {
               method: 'POST',
-              body: { tax_settings: { gst_tds_applicable, gst_tds_threshold } }
+              body: { tax_settings: { gst_tds_applicable, gst_tds_parties } }
             });
             toast('GST TDS settings saved.', 'success');
             await loadData();
@@ -2882,28 +3002,105 @@ async function renderTaxesPage(container) {
           }
         });
       }
-    } else if (currentTab === 'online-filing') {
-      const btnSave = container.querySelector('#btnSaveOnlineFiling');
-      if (btnSave) {
-        btnSave.addEventListener('click', async () => {
-          const portal_user = container.querySelector('#gstPortalUser').value.trim();
-          const auto_recon = container.querySelector('#gstAutoRecon').value;
-          try {
-            await api('/settings/taxes/', {
-              method: 'POST',
-              body: { tax_settings: { portal_user, auto_recon } }
-            });
-            toast('Online filing preferences saved.', 'success');
-            await loadData();
-          } catch(err) {
-            toast(err.message || 'Failed to save online filing settings.', 'error');
-          }
-        });
-      }
     }
   }
 
   renderView();
+  if (currentTab === 'registered-gstins' && shouldCreateGstRegistration) {
+    APP.createGstRegistration = false;
+    openGstRegistrationModal(taxesData, async registration => {
+      selectedGstinId = registration.id;
+      APP.selectedGstRegistrationId = registration.id;
+      await loadData();
+      currentTab = 'gst-settings';
+      gstSettingsTab = 'general';
+      renderView();
+    });
+  }
+}
+
+function openGstRegistrationModal(settingsData, onSuccess) {
+  const locations = settingsData.business_locations || [];
+  const accounts = settingsData.customs_duty_accounts || [];
+  const modal = document.createElement('div');
+  modal.className = 'modal-backdrop';
+  modal.innerHTML = `
+    <div class="modal-box" style="max-width:680px;">
+      <div class="modal-header">
+        <h3>New GSTIN</h3>
+        <button type="button" class="modal-close-btn" data-close-gst-registration>✕</button>
+      </div>
+      <div class="modal-body" style="max-height:70vh;overflow:auto;">
+        <div class="form-grid-2">
+          <div class="form-group"><label>Branch for GST Transactions</label>
+            <select id="newGstLocation" class="form-control"><option value="">Organization</option>${locations.map(location =>
+              `<option value="${location.id}">${esc(location.name)}${location.is_default ? ' (Default)' : ''}</option>`
+            ).join('')}</select>
+          </div>
+          <div class="form-group"><label>GSTIN*</label><input id="newGstGstin" maxlength="15" class="form-control" autocomplete="off" style="text-transform:uppercase;"></div>
+          <div class="form-group"><label>Registration Type</label>
+            <select id="newGstRegistrationType" class="form-control">
+              <option value="regular">Registered Business - Regular</option>
+              <option value="isd">Input Service Distributor (ISD)</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Business Legal Name</label><input id="newGstLegalName" maxlength="200" class="form-control"></div>
+          <div class="form-group"><label>Business Trade Name</label><input id="newGstTradeName" maxlength="200" class="form-control"></div>
+          <div class="form-group"><label>GST Registered On</label><input id="newGstRegisteredOn" type="date" class="form-control"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-top:16px;">
+          <label class="custom-checkbox-label"><input type="checkbox" id="newGstReverseCharge"><span>Enable reverse charge tracking</span></label>
+          <label class="custom-checkbox-label"><input type="checkbox" id="newGstImportExport"><span>My business is involved in SEZ / overseas trading</span></label>
+          <div class="form-group"><label>Custom Duty Tracking Account</label>
+            <select id="newGstCustomDutyAccount" class="form-control"><option value="">Select an expense account</option>${accounts.map(account =>
+              `<option value="${account.id}">${esc(account.code)} · ${esc(account.name)}</option>`
+            ).join('')}</select>
+          </div>
+          <label class="custom-checkbox-label"><input type="checkbox" id="newGstDigitalServices"><span>Track digital services to overseas customers</span></label>
+        </div>
+        <p class="sub" style="margin-top:16px;">GSTIN format and check digit are validated. Taxpayer details must be confirmed directly through the GST portal; no lookup integration is configured.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-gst-registration>Cancel</button>
+        <button type="button" class="btn-primary" id="btnCreateGstRegistration">Save GSTIN</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('[data-close-gst-registration]').forEach(button => button.addEventListener('click', () => modal.remove()));
+  modal.querySelector('#btnCreateGstRegistration').addEventListener('click', async () => {
+    const gstin = modal.querySelector('#newGstGstin').value.trim().toUpperCase();
+    if (!gstin) {
+      toast('GSTIN is required.', 'error');
+      return;
+    }
+    try {
+      const result = await api('/settings/taxes/', {
+        method: 'POST',
+        body: {
+          new_gst_registration: {
+            gstin,
+            business_location_id: modal.querySelector('#newGstLocation').value || null,
+            registration_type: modal.querySelector('#newGstRegistrationType').value,
+            legal_name: modal.querySelector('#newGstLegalName').value.trim(),
+            trade_name: modal.querySelector('#newGstTradeName').value.trim(),
+            registered_on: modal.querySelector('#newGstRegisteredOn').value || null,
+            reverse_charge_enabled: modal.querySelector('#newGstReverseCharge').checked,
+            import_export_enabled: modal.querySelector('#newGstImportExport').checked,
+            customs_duty_account_id: modal.querySelector('#newGstCustomDutyAccount').value || null,
+            digital_services_enabled: modal.querySelector('#newGstDigitalServices').checked,
+          }
+        }
+      });
+      const registration = (result.gst_registrations || []).find(item => item.gstin === gstin);
+      if (!registration) throw new Error('The saved GSTIN could not be loaded. Refresh settings and verify the registration.');
+      toast('GSTIN saved. Taxpayer details remain unverified.', 'success');
+      modal.remove();
+      if (typeof onSuccess === 'function') await onSuccess(registration);
+    } catch (error) {
+      toast(error.message || 'Failed to save GSTIN.', 'error');
+    }
+  });
 }
 
 function openAddTaxModal(onSuccess) {
@@ -5083,7 +5280,7 @@ async function renderEwayBillsPage(container) {
     <div class="settings-page-header">
       <div class="settings-page-header-left">
         <h1>e-Way Bills</h1>
-        <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Configure e-Way Bill thresholds, GSP portal integration, and automated generation under GST Rule 138.</p>
+        <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Local preferences only. No authorized GSTN/GSP connection or e-Way Bill generation is configured.</p>
       </div>
       <div class="settings-page-header-right">
         <button type="button" class="btn-primary" id="btnSaveEwayBill">Save Changes</button>
@@ -5095,38 +5292,38 @@ async function renderEwayBillsPage(container) {
       <div style="display:flex; flex-direction:column; gap:12px;">
         <label class="custom-checkbox-label">
           <input type="checkbox" id="ewbEnabled" ${ewb.enabled !== false ? 'checked' : ''}>
-          <span><b>Enable e-Way Bill Generation</b> (Allow generating e-way bills for applicable sales invoices, delivery challans and transfers)</span>
+          <span><b>e-Way Bill preference</b> (This setting does not generate or submit e-way bills)</span>
         </label>
         <label class="custom-checkbox-label">
           <input type="checkbox" id="ewbAutoGenerate" ${ewb.auto_generate ? 'checked' : ''}>
-          <span><b>Auto-Generate on Approval</b> (Automatically generate Part-A / Part-B upon invoice authorization)</span>
+          <span><b>Automatic generation preference</b> (Inactive until an authorized portal integration is configured)</span>
         </label>
         <label class="custom-checkbox-label">
           <input type="checkbox" id="ewbAutoDistance" ${ewb.auto_distance !== false ? 'checked' : ''}>
-          <span><b>Auto-calculate distance</b> based on dispatch and delivery PIN codes</span>
+          <span><b>Distance preference</b> (Distance is not calculated or applied by this build)</span>
         </label>
       </div>
     </div>
 
     <div class="settings-form-card" style="margin-bottom:18px;">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:14px;">Consignment Threshold Limits</h3>
+      <h3 style="font-size:15px; font-weight:600; margin-bottom:14px;">Consignment Threshold References</h3>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
         <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Inter-State Threshold Limit (₹)*</label>
+          <label style="font-weight:600; font-size:13px;">Inter-State Reference Limit (₹)*</label>
           <input type="number" id="ewbInterThreshold" value="${ewb.inter_state_threshold || 50000}" class="form-control" style="max-width:320px;">
-          <small style="color:#6b7280;">Statutory mandate: ₹50,000 for inter-state movements</small>
+          <small style="color:#6b7280;">Local reference only; verify current applicability and limits with the GST portal.</small>
         </div>
         <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Intra-State Threshold Limit (₹)*</label>
+          <label style="font-weight:600; font-size:13px;">Intra-State Reference Limit (₹)*</label>
           <input type="number" id="ewbIntraThreshold" value="${ewb.intra_state_threshold || 100000}" class="form-control" style="max-width:320px;">
-          <small style="color:#6b7280;">Default is ₹1,00,000 (varies by state jurisdiction)</small>
+          <small style="color:#6b7280;">Local reference only; state-specific applicability is not assessed here.</small>
         </div>
       </div>
     </div>
 
     <div class="settings-form-card">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:6px;">e-Way Bill Portal (NIC / GSP) Credentials</h3>
-      <p style="font-size:12.5px; color:#6b7280; margin-bottom:14px;">Credentials used to communicate with the Government e-Way Bill system via official GST Suvidha Provider (GSP).</p>
+      <h3 style="font-size:15px; font-weight:600; margin-bottom:6px;">e-Way Bill Portal Credentials (inactive)</h3>
+      <p style="font-size:12.5px; color:#6b7280; margin-bottom:14px;">No portal connection is configured. Values entered here are stored as organization settings only and are not used to communicate with a government portal.</p>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
         <div class="form-group">
           <label style="font-weight:600; font-size:13px;">Portal Username</label>
@@ -5180,7 +5377,7 @@ async function renderEinvoicingPage(container) {
     <div class="settings-page-header">
       <div class="settings-page-header-left">
         <h1>e-Invoicing Settings</h1>
-        <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Manage electronic invoicing, Invoice Registration Portal (IRP) connections, and IRN/Signed QR code generation.</p>
+        <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Local e-invoicing preferences only. No Invoice Registration Portal connection, IRN issuance, or signed QR generation is configured.</p>
       </div>
       <div class="settings-page-header-right">
         <button type="button" class="btn-primary" id="btnSaveEinvoice">Save Changes</button>
@@ -5188,33 +5385,33 @@ async function renderEinvoicingPage(container) {
     </div>
 
     <div class="settings-form-card" style="margin-bottom:18px;">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:12px;">e-Invoicing Status & Eligibility</h3>
+      <h3 style="font-size:15px; font-weight:600; margin-bottom:12px;">e-Invoicing Preferences (not verified)</h3>
       <div style="display:flex; flex-direction:column; gap:12px;">
         <label class="custom-checkbox-label">
           <input type="checkbox" id="einvEnabled" ${einv.enabled ? 'checked' : ''}>
-          <span><b>Enable e-Invoicing</b> (Mandatory for businesses with annual turnover exceeding statutory threshold)</span>
+          <span><b>e-Invoicing preference</b> (Does not establish statutory eligibility or enable portal submission)</span>
         </label>
         <label class="custom-checkbox-label">
           <input type="checkbox" id="einvAutoIrn" ${einv.auto_irn ? 'checked' : ''}>
-          <span><b>Auto-Generate IRN on Approval</b> (Instantly register invoices with IRP upon approval)</span>
+          <span><b>Automatic IRN preference</b> (Inactive until an authorized IRP integration is configured)</span>
         </label>
         <label class="custom-checkbox-label">
           <input type="checkbox" id="einvEwbTogether" ${einv.ewb_together !== false ? 'checked' : ''}>
-          <span><b>Generate e-Way Bill along with e-Invoice</b> when transportation details are present</span>
+          <span><b>Generate e-Way Bill with e-Invoice preference</b> (Inactive without authorized portal integrations)</span>
         </label>
       </div>
     </div>
 
     <div class="settings-form-card" style="margin-bottom:18px;">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:14px;">Statutory Threshold & Details</h3>
+      <h3 style="font-size:15px; font-weight:600; margin-bottom:14px;">Eligibility Reference (verify current official criteria)</h3>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
         <div class="form-group">
           <label style="font-weight:600; font-size:13px;">Aggregate Annual Turnover Threshold (₹)</label>
           <select id="einvThreshold" class="form-control" style="max-width:320px;">
-            <option value="5cr" ${einv.threshold === '5cr' ? 'selected' : ''}>Exceeding ₹5 Crore (Mandatory Phase IV)</option>
-            <option value="10cr" ${einv.threshold === '10cr' ? 'selected' : ''}>Exceeding ₹10 Crore</option>
-            <option value="20cr" ${einv.threshold === '20cr' ? 'selected' : ''}>Exceeding ₹20 Crore</option>
-            <option value="voluntary" ${einv.threshold === 'voluntary' ? 'selected' : ''}>Voluntary Adoption</option>
+            <option value="5cr" ${einv.threshold === '5cr' ? 'selected' : ''}>₹5 Crore reference (not verified)</option>
+            <option value="10cr" ${einv.threshold === '10cr' ? 'selected' : ''}>₹10 Crore reference (not verified)</option>
+            <option value="20cr" ${einv.threshold === '20cr' ? 'selected' : ''}>₹20 Crore reference (not verified)</option>
+            <option value="voluntary" ${einv.threshold === 'voluntary' ? 'selected' : ''}>Voluntary preference (not eligibility)</option>
           </select>
         </div>
         <div class="form-group">
@@ -5230,8 +5427,8 @@ async function renderEinvoicingPage(container) {
     </div>
 
     <div class="settings-form-card">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:6px;">IRP Integration Credentials</h3>
-      <p style="font-size:12.5px; color:#6b7280; margin-bottom:14px;">Direct API credentials generated from the e-Invoice system for your registered GSTIN.</p>
+      <h3 style="font-size:15px; font-weight:600; margin-bottom:6px;">IRP Credentials (inactive)</h3>
+      <p style="font-size:12.5px; color:#6b7280; margin-bottom:14px;">No IRP connection is configured. Values entered here are stored as organization settings only and are not used to communicate with a portal.</p>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
         <div class="form-group">
           <label style="font-weight:600; font-size:13px;">API Username</label>

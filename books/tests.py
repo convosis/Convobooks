@@ -5263,7 +5263,7 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
     - Clone Document
     - Create Credit Note & Debit Note from invoice
     - View Journal entries
-    - Add e-Way Bill
+    - e-Way Bill integration failure handling
     """
     def setUp(self):
         super().setUp()
@@ -5650,10 +5650,220 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
             }),
             content_type='application/json'
         )
-        self.assertEqual(res_ewb.status_code, 200)
-        data_ewb = res_ewb.json()
-        self.assertEqual(data_ewb['status'], 'ok')
-        self.assertEqual(data_ewb['bill_number'], '123456789012')
+        self.assertEqual(res_ewb.status_code, 503)
+        self.assertIn('no authorized e-way bill integration', res_ewb.json()['error'].lower())
+
+    def test_unconfigured_gst_integrations_do_not_create_fabricated_records(self):
+        from books.models import EInvoiceRecord, EWayBill
+
+        before_einvoice_count = EInvoiceRecord.objects.filter(invoice=self.inv).count()
+        before_eway_bill_count = EWayBill.objects.filter(doc_number=self.inv.number).count()
+
+        for endpoint in (
+            f'/api/einvoice/{self.inv.pk}/generate/',
+            f'/api/einvoice/authenticated/{self.inv.pk}/',
+            f'/api/eway-bill/INV/{self.inv.pk}/generate/',
+        ):
+            response = self.client.post(endpoint, data=json.dumps({}), content_type='application/json')
+            self.assertEqual(response.status_code, 503, response.content)
+
+        self.assertEqual(EInvoiceRecord.objects.filter(invoice=self.inv).count(), before_einvoice_count)
+        self.assertEqual(EWayBill.objects.filter(doc_number=self.inv.number).count(), before_eway_bill_count)
+
+        lookup = self.client.get(f'/api/compliance/gstin-lookup/{self.org.gstin}/')
+        self.assertEqual(lookup.status_code, 503, lookup.content)
+        self.assertIn('no authorized gst taxpayer lookup integration', lookup.json()['error'].lower())
+
+
+class TestGSTRegistrationAndDrafts(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.admin_user)
+
+    def create_registration(self, **overrides):
+        from books.models import GSTRegistration
+
+        payload = {
+            'gstin': self.org.gstin,
+            'filing_enabled': True,
+            **overrides,
+        }
+        existing = GSTRegistration.objects.filter(
+            organization=self.org, gstin=payload['gstin']
+        ).first()
+        request_payload = (
+            {'gst_registration': {'id': existing.pk, **payload}}
+            if existing else {'new_gst_registration': payload}
+        )
+        response = self.client.post(
+            '/api/settings/taxes/',
+            data=json.dumps(request_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        registration = next(
+            item for item in response.json()['gst_registrations']
+            if item['gstin'] == payload['gstin']
+        )
+        return registration
+
+    def create_invoice(self, number, status, subtotal=Decimal('1000.00')):
+        today = timezone.localdate()
+        tax = subtotal * Decimal('0.18')
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number=number,
+            date=today,
+            due_date=today + timedelta(days=30),
+            subtotal=subtotal,
+            cgst=tax / 2,
+            sgst=tax / 2,
+            total=subtotal + tax,
+            status=status,
+        )
+        InvoiceLine.objects.create(
+            invoice=invoice,
+            item=self.item,
+            description='GST draft test item',
+            quantity=Decimal('1.000'),
+            rate=subtotal,
+            taxable=subtotal,
+            gst_rate=Decimal('18.00'),
+            tax_amount=tax,
+            line_total=subtotal + tax,
+        )
+        return invoice
+
+    def get_gstr1_draft(self, registration_id):
+        today = timezone.localdate()
+        fy_start = today.year if today.month >= 4 else today.year - 1
+        fy = f'{fy_start}-{str(fy_start + 1)[-2:]}'
+        return self.client.get(
+            '/api/gst/returns/gstr1/',
+            {
+                'registration_id': registration_id,
+                'period': today.strftime('%m%Y'),
+                'fy': fy,
+            },
+        )
+
+    def test_registration_edit_updates_organization_gstin(self):
+        registration = self.create_registration()
+        update = self.client.post(
+            '/api/settings/taxes/',
+            data=json.dumps({
+                'gst_registration': {
+                    'id': registration['id'],
+                    'gstin': '29AAACI1681G1ZL',
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(update.status_code, 200, update.content)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.gstin, '29AAACI1681G1ZL')
+
+    def test_branch_gstin_stays_synchronized_when_registration_changes_location(self):
+        from books.models import Branch
+
+        first_branch = Branch.objects.create(organization=self.org, name='GST draft branch one')
+        second_branch = Branch.objects.create(organization=self.org, name='GST draft branch two')
+        registration = self.create_registration(
+            gstin='29AAACI1681G1ZL',
+            business_location_id=first_branch.pk,
+        )
+        first_branch.refresh_from_db()
+        self.assertEqual(first_branch.gstin, '29AAACI1681G1ZL')
+
+        update = self.client.post(
+            '/api/settings/taxes/',
+            data=json.dumps({
+                'gst_registration': {
+                    'id': registration['id'],
+                    'gstin': '27AAACT2727Q1ZW',
+                    'business_location_id': second_branch.pk,
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(update.status_code, 200, update.content)
+        first_branch.refresh_from_db()
+        second_branch.refresh_from_db()
+        self.assertEqual(first_branch.gstin, '')
+        self.assertEqual(second_branch.gstin, '27AAACT2727Q1ZW')
+
+    def test_gst_draft_approval_reapproval_and_organization_isolation(self):
+        registration = self.create_registration()
+        settings_response = self.client.post(
+            '/api/settings/taxes/',
+            data=json.dumps({
+                'gst_registration': {
+                    'id': registration['id'],
+                    'filing_approval_enabled': True,
+                    'approver_ids': [self.admin_user.pk],
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(settings_response.status_code, 200, settings_response.content)
+        invoice = self.create_invoice('INV-GST-DRAFT-1', 'sent')
+        self.create_invoice('INV-GST-DRAFT-2', 'draft')
+
+        draft = self.get_gstr1_draft(registration['id'])
+        self.assertEqual(draft.status_code, 200, draft.content)
+        data = draft.json()
+        self.assertEqual(data['approval_status'], 'pending')
+        self.assertEqual(len(data['draft_data']['outward_invoices']), 1)
+        self.assertEqual(data['draft_data']['outward_invoices'][0]['number'], invoice.number)
+
+        file_response = self.client.post(
+            f"/api/gst/returns/{data['id']}/file/",
+            data=json.dumps({}),
+            content_type='application/json',
+        )
+        self.assertEqual(file_response.status_code, 503, file_response.content)
+
+        approval = self.client.post(
+            f"/api/gst/returns/{data['id']}/approval/",
+            data=json.dumps({'decision': 'approved'}),
+            content_type='application/json',
+        )
+        self.assertEqual(approval.status_code, 200, approval.content)
+
+        invoice.subtotal = Decimal('2000.00')
+        invoice.total = Decimal('2360.00')
+        invoice.cgst = Decimal('180.00')
+        invoice.sgst = Decimal('180.00')
+        invoice.save(update_fields=['subtotal', 'total', 'cgst', 'sgst'])
+        regenerated = self.get_gstr1_draft(registration['id'])
+        self.assertEqual(regenerated.status_code, 200, regenerated.content)
+        self.assertEqual(regenerated.json()['approval_status'], 'pending')
+
+        from books.models import GSTRReturnApproval
+        self.assertEqual(GSTRReturnApproval.objects.filter(gst_return_id=data['id']).count(), 1)
+
+        other_org = Organization.objects.create(name='Other GST Organization')
+        other_user = User.objects.create_user(username='other_gst_admin', password='TestPassword123!')
+        UserProfile.objects.create(user=other_user, organization=other_org, role=UserProfile.ADMIN)
+        self.client.force_login(other_user)
+        foreign_draft = self.get_gstr1_draft(registration['id'])
+        self.assertEqual(foreign_draft.status_code, 404)
+        self.assertEqual(self.client.get('/api/gst/returns/history/').json(), [])
+
+    def test_invalid_gstin_check_digit_is_rejected(self):
+        before_count = self.org.gst_registrations.count()
+        response = self.client.post(
+            '/api/settings/taxes/',
+            data=json.dumps({
+                'new_gst_registration': {
+                    'gstin': '32AANCC9298C1ZA',
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(self.org.gst_registrations.count(), before_count)
 
 
 class TestBooksSubscriptionAndBilling(TestCase):

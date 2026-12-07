@@ -13782,97 +13782,16 @@ async function bankRulesModal() {
 }
 
 async function fileGstrReturnModal(returnType = 'GSTR1') {
-  const period = '042026';
-  const fy = '2026-27';
-  const ep = returnType === 'GSTR1' ? 'gstr1' : 'gstr3b';
-  const preview = await api(`gst/returns/${ep}/?period=${period}&fy=${fy}`);
-  const retId = preview.return_id || preview.id;
-
-  const m = Modal.open({
-    title: `File ${returnType} Statutory Return with GSTN Portal`,
-    wide: true,
+  Modal.open({
+    title: `${returnType} submission unavailable`,
     body: `
-      <p class="sub">Direct API submission to Goods and Services Tax Network (GSTN). Generates digital signature authentication and 15-digit Application Reference Number (ARN).</p>
-
-      <div class="card" style="padding:16px;background:var(--surface-glass-subtle);margin-bottom:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <div>
-            <div class="sub" style="font-size:11px;text-transform:uppercase;">Filing Period</div>
-            <div style="font-size:18px;font-weight:700;">April 2026 (${fy})</div>
-          </div>
-          <div>
-            <div class="sub" style="font-size:11px;text-transform:uppercase;">Taxpayer GSTIN</div>
-            <div style="font-size:16px;font-weight:700;color:var(--accent);">${esc(preview.gstin || (APP.org && APP.org.gstin) || (typeof Organization !== 'undefined' && Organization.get && Organization.get() ? Organization.get().gstin : '') || '—')}</div>
-          </div>
-          <div>
-            <div class="sub" style="font-size:11px;text-transform:uppercase;">Validation Status</div>
-            <span class="pastel-chip chip-mint">Ready for E-Sign</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="fg" style="margin-bottom:16px;">
-        <label>Select Statutory E-Sign Verification Method</label>
-        <select class="in" id="esign-method">
-          <option value="PAN_OTP">Authorized Signatory PAN OTP (Instant SMS/Email)</option>
-          <option value="AADHAAR_OTP">UIDAI Aadhaar OTP Authentication</option>
-          <option value="DSC_TOKEN">Class 3 Digital Signature Certificate (DSC Token)</option>
-        </select>
-      </div>
-
-      <div style="background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:14px;margin-bottom:14px;">
-        <div style="font-size:12px;font-weight:600;margin-bottom:6px;">Official Payload Preview:</div>
-        <pre style="max-height:140px;overflow-y:auto;font-size:11px;background:var(--surface-glass);padding:8px;border-radius:6px;margin:0;"><code>${esc(JSON.stringify(preview.gstn_json || preview, null, 2))}</code></pre>
+      <div class="settings-form-card">
+        <h3 style="margin-top:0;">No GSTN/GSP connection configured</h3>
+        <p class="sub">Convosis Books cannot submit this return, perform statutory e-signing, or provide an ARN. No filing request will be sent.</p>
+        <p class="sub">Use GST Filing Preparation to review and download an internal draft, then verify and file through an authorized GST portal or provider.</p>
       </div>
     `,
-    footer: `
-      <button type="button" class="btn" data-close>Cancel</button>
-      <button type="button" class="btn p" id="btn-file-return-now" style="background:linear-gradient(135deg,#10b981,#059669);border:none;">Sign & File Return to GSTN</button>
-    `
-  });
-
-  $('#btn-file-return-now', m.el).addEventListener('click', async () => {
-    const btn = $('#btn-file-return-now', m.el);
-    btn.disabled = true;
-    btn.textContent = 'Transmitting to GSTN...';
-    const method = $('#esign-method', m.el).value;
-
-    try {
-      const res = await api(`gst/returns/${retId}/file/`, {
-        method: 'POST',
-        body: { e_sign_type: method }
-      });
-      m.close();
-      Modal.open({
-        title: 'GSTN Return Filed Successfully!',
-        body: `
-          <div style="text-align:center;padding:16px;">
-            <div style="width:60px;height:60px;border-radius:50%;background:rgba(16,185,129,0.15);color:var(--up);display:grid;place-items:center;font-size:28px;margin:0 auto 12px;">✓</div>
-            <h3 style="margin:0 0 6px;">Statutory Filing Confirmed</h3>
-            <div class="sub" style="margin-bottom:16px;">${esc(res.portal_message || 'Return submitted successfully')}</div>
-            <div style="padding:12px;background:var(--surface-glass-subtle);border-radius:8px;border:1px solid var(--bd);text-align:left;">
-              <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-                <span class="sub">Application Ref Number (ARN):</span>
-                <code style="font-size:14px;font-weight:700;color:var(--accent);">${esc(res.arn)}</code>
-              </div>
-              <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-                <span class="sub">Filing Timestamp:</span>
-                <span>${esc(res.filing_date)}</span>
-              </div>
-              <div style="display:flex;justify-content:space-between;">
-                <span class="sub">Authentication Method:</span>
-                <span>${esc(res.e_sign_type)}</span>
-              </div>
-            </div>
-          </div>
-        `,
-        footer: `<button type="button" class="btn p" data-close onclick="refresh()">Done</button>`
-      });
-    } catch (e) {
-      toast(e.message, 'err');
-      btn.disabled = false;
-      btn.textContent = 'Sign & File Return to GSTN';
-    }
+    footer: '<button type="button" class="btn" data-close>Close</button>'
   });
 }
 

@@ -1,6 +1,7 @@
 import re
 """Business logic: numbering, stock movements, document lifecycle, dashboard analytics."""
 import base64
+import calendar
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -38,7 +39,7 @@ from .models import (Account, AuditLog, BackgroundTask, BankAccount, BankFeedCon
                      BankRule, BankStatementBatch, BankTransaction, BankDeposit, BankTransfer, BankReconciliation,
                      Bill, BillAllocation, BillLine, CreditNote, CreditNoteLine, Customer, CustomerPortalAccess, DeveloperApiKey, DocumentFolder,
                      DocumentNumberAllocation, DocumentNumberSeries, DocumentNumberSeriesCounter,
-                     EInvoiceRecord, EWayBill, Expense, FinancialAnomaly, GSTRReturn, Invoice,
+                     EInvoiceRecord, EWayBill, Expense, FinancialAnomaly, GSTRegistration, GSTRReturn, Invoice,
                      InvoiceLine, Item, Journal, JournalItem, LockDate, ManagedDocument,
                      Notification, Organization, PaymentMade, PaymentReceived, PurchaseOrder, Quote,
                      ReceivedAllocation, RecurringInvoice, RetainerInvoice, RetainerInvoiceAllocation,
@@ -46,6 +47,7 @@ from .models import (Account, AuditLog, BackgroundTask, BankAccount, BankFeedCon
                      StockMovement, SubscriptionInvoice, TenantSubscription, UserProfile, Vendor, VendorCredit, VendorCreditLine, VendorPortalAccess,
                      UserInvitation, Warehouse, WebhookSubscription, Project, TimeLog, FixedAsset, DepreciationEntry,
                      Budget, RecurringBill, RecurringExpense, ExchangeRate, MileageExpenseClaim,
+                     gstin_check_digit_is_valid,
                      BalanceNetting, BillOfEntry)
 
 DEC = DecimalField(max_digits=14, decimal_places=2)
@@ -5107,72 +5109,29 @@ def tax_liability_report(start, end, org=None):
     }
 
 def generate_eway_bill(doc_type, doc_id, transporter_id='', transporter_name='', vehicle_number='', distance_km=50, user=None):
-    """Generate Indian GST E-Way Bill with 12-digit standard number and expiry."""
-    org = user.profile.organization if user and hasattr(user, 'profile') and user.profile.organization else Organization.get()
-    if doc_type == 'INV':
-        inv = Invoice.objects.select_related('customer').filter(pk=doc_id, organization=org).first() if org else Invoice.objects.select_related('customer').filter(pk=doc_id).first()
-        if not inv:
-            raise ApiError(404, 'Invoice not found.')
-        doc_no = inv.number
-        doc_date = inv.date
-        p_name = inv.customer.name
-        p_gstin = inv.customer.gstin
-        from_st = org.state if org else ''
-        to_st = inv.place_of_supply or inv.customer.state or (org.state if org else '')
-    else:
-        doc_no = f'DOC-{doc_id}'
-        doc_date = timezone.localdate()
-        p_name = 'Customer'
-        p_gstin = ''
-        from_st = org.state if org else ''
-        to_st = org.state if org else ''
-
-    import random
-    ewb_no = f'{random.randint(1000, 9999)}{random.randint(1000, 9999)}{random.randint(1000, 9999)}'
-    valid_days = max(1, (distance_km + 199) // 200)
-    valid_until = timezone.now() + timedelta(days=valid_days)
-
-    ewb = EWayBill.objects.create(
-        organization=org,
-        bill_number=ewb_no,
-        doc_type=doc_type,
-        doc_number=doc_no,
-        doc_date=doc_date,
-        party_name=p_name,
-        party_gstin=p_gstin,
-        from_state=from_st,
-        to_state=to_st,
-        distance_km=distance_km,
-        transporter_id=transporter_id,
-        transporter_name=transporter_name,
-        vehicle_number=vehicle_number,
-        valid_until=valid_until,
-        status='generated'
+    org = get_user_org(user)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before requesting an e-way bill.')
+    if doc_type != 'INV':
+        raise ApiError(400, 'Only invoice records can be prepared from this endpoint.')
+    if not Invoice.objects.filter(pk=doc_id, organization=org).exists():
+        raise ApiError(404, 'Invoice not found.')
+    raise ApiError(
+        503,
+        'No authorized e-way bill integration is configured. The request was not sent, and no e-way bill number was created.',
     )
-    log_audit(user, 'create', 'EWayBill', ewb.bill_number, f'Generated e-Way Bill #{ewb.bill_number} for {doc_no}')
-    return ewb
 
 def generate_einvoice(inv_id, user=None):
-    """Generate 64-char IRN hash and QR payload for GST B2B e-Invoicing compliance."""
-    org = user.profile.organization if user and hasattr(user, 'profile') and user.profile.organization else Organization.get()
-    inv = Invoice.objects.select_related('customer').filter(pk=inv_id, organization=org).first() if org else Invoice.objects.select_related('customer').filter(pk=inv_id).first()
+    org = get_user_org(user)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before requesting an IRN.')
+    inv = Invoice.objects.filter(pk=inv_id, organization=org).first()
     if not inv:
         raise ApiError(404, 'Invoice not found.')
-    org = inv.organization or org
-    import hashlib
-    import random
-    raw_key = f"{(org.gstin or '32AANCC9298C1ZE') if org else '32AANCC9298C1ZE'}|{inv.date.year}|INV|{inv.number}"
-    irn = hashlib.sha256(raw_key.encode('utf-8')).hexdigest()
-    ack_no = f"1{random.randint(1000000000, 9999999999)}"
-    now = timezone.now()
-    qr_code = f"IRN:{irn[:16]}...|SUP:{org.gstin if org else ''}|BUY:{inv.customer.gstin or 'URP'}|DOC:{inv.number}|VAL:{inv.total}|DATE:{inv.date}"
-
-    rec, _ = EInvoiceRecord.objects.update_or_create(
-        invoice=inv,
-        defaults={'organization': org, 'irn': irn, 'ack_no': ack_no, 'ack_date': now, 'signed_qr_code': qr_code, 'status': 'generated'}
+    raise ApiError(
+        503,
+        'No authorized Invoice Registration Portal integration is configured. The request was not sent, and no IRN or signed QR code was created.',
     )
-    log_audit(user, 'generate', 'EInvoice', inv.pk, f'Generated e-Invoice IRN for Invoice {inv.number}')
-    return rec
 
 def process_document_ocr(doc):
     """
@@ -6124,35 +6083,25 @@ def _convobot_deterministic_reasoning(query, category=None, history=None, user=N
         }
 
     if 'gstr-1' in q or 'gstr-3b' in q or 'gstr1' in q or 'gstr3b' in q or 'gst filing' in q:
-        g3 = gstr3b_report(m_start, today)
-        cash_pay = g3['section_5_payment']['total_cash_payable']
         return {
             'query': raw_query,
-            'doubt_topic': 'GSTR-1 vs GSTR-3B Return Filings',
-            'summary': f"GSTR-1 reports outward sales invoices (due 11th); GSTR-3B settles tax liability (due 20th). Net tax payable: ₹{cash_pay:,.2f}.",
+            'doubt_topic': 'GST Return Draft Preparation',
+            'summary': 'Convosis Books can prepare internal transaction drafts but cannot validate or file statutory returns.',
             'answer': (
-                f"### GSTR-1 vs. GSTR-3B Comparison & Deadlines\n\n"
-                f"| Return Form | Purpose | Statutory Deadline | Data Scope |\n"
-                f"| :--- | :--- | :--- | :--- |\n"
-                f"| **GSTR-1** | Outward supplies (Sales) | **11th of next month** | Invoice-by-invoice details for B2B, aggregate for B2C, credit/debit notes, HSN summary. |\n"
-                f"| **GSTR-3B** | Self-assessed summary return | **20th of next month** | Summary of total taxable value, output tax, eligible ITC, and net tax paid in cash. |\n\n"
-                f"#### Current Period Tax Position ({m_start} to {today}):\n"
-                f"- **Gross Output Tax**: **₹{g3['section_3_1']['igst'] + g3['section_3_1']['cgst'] + g3['section_3_1']['sgst']:,.2f}**\n"
-                f"- **Eligible ITC Claimed**: **₹{g3['section_4_itc']['all_other_itc']['igst'] + g3['section_4_itc']['all_other_itc']['cgst'] + g3['section_4_itc']['all_other_itc']['sgst']:,.2f}**\n"
-                f"- **Net Cash Payable**: **₹{cash_pay:,.2f}**"
+                f"### GST return preparation status\n\n"
+                f"Convosis Books can prepare organization-scoped internal drafts from recorded transactions. "
+                f"These drafts are not GSTN-schema validated, do not assess Input Tax Credit eligibility, "
+                f"and cannot be submitted from this application. No ARN or filing confirmation is available.\n\n"
+                f"Review each draft against source records and confirm current return requirements and "
+                f"deadlines through the official GST portal or a qualified tax professional."
             ),
             'key_takeaways': [
-                "GSTR-1 data directly populates your buyer's GSTR-2B so they can claim ITC.",
-                "Failure to file GSTR-1 blocks your buyer's credits and incurs late fees.",
-                "GSTR-3B cannot be submitted without discharging cash liability via electronic cash ledger."
+                "Draft values summarize records and are not an assessed tax liability.",
+                "Input tax eligibility and return requirements are not determined here.",
+                "Use the official GST portal or an authorized provider to submit and verify a return."
             ],
-            'rule_formula': "Cash Payable = Max(0, Output Tax - Available Electronic Credit Ledger Balance)",
-            'type': 'kpi',
-            'cards': [
-                {'label': 'Output Tax', 'value': f"₹{g3['section_3_1']['cgst'] + g3['section_3_1']['sgst'] + g3['section_3_1']['igst']:,.2f}"},
-                {'label': 'Eligible ITC', 'value': f"₹{g3['section_4_itc']['all_other_itc']['cgst'] + g3['section_4_itc']['all_other_itc']['sgst'] + g3['section_4_itc']['all_other_itc']['igst']:,.2f}"},
-                {'label': 'Net Tax Due', 'value': f"₹{cash_pay:,.2f}"}
-            ],
+            'rule_formula': 'Not calculated by this assistant.',
+            'type': 'doubt_clearance',
             'quick_actions': [
                 {'label': 'GSTR-1 Summary', 'hash': '#/filing/gstr-1-summary'},
                 {'label': 'GSTR-3B Summary', 'hash': '#/filing/gstr-3b-summary'},
@@ -6168,28 +6117,23 @@ def _convobot_deterministic_reasoning(query, category=None, history=None, user=N
     if 'e-way' in q or 'eway' in q or 'e-invoice' in q or 'einvoice' in q or 'irn' in q:
         return {
             'query': raw_query,
-            'doubt_topic': 'E-Way Bill & E-Invoicing Compliance Engine',
-            'summary': 'E-Way Bill required for goods >₹50k; E-Invoice generates 64-char IRN hash and signed QR code.',
+            'doubt_topic': 'E-Way Bill & E-Invoicing Preparation',
+            'summary': 'No authorized e-Way Bill or Invoice Registration Portal integration is configured.',
             'answer': (
-                f"### E-Way Bill & E-Invoicing Regulatory Engine\n\n"
-                f"#### 1. E-Way Bill (EWB) Rules:\n"
-                f"- **Mandatory Threshold**: Required for physical transport of goods where consignment value exceeds **₹50,000**.\n"
-                f"- **Structure**:\n"
-                f"  - **Part A**: Consignor GSTIN, Consignee GSTIN, HSN Code, Taxable Value, Invoice Number.\n"
-                f"  - **Part B**: Transporter ID, Vehicle Number / Railway Receipt / Airway Bill.\n"
-                f"- **Validity**: 1 day for every 200 km of transport distance (20 km for Over Dimensional Cargo).\n\n"
-                f"#### 2. E-Invoicing & IRN (Invoice Reference Number):\n"
-                f"- Mandatory for B2B transactions meeting statutory aggregate turnover criteria.\n"
-                f"- Invoice payload is validated via the **Invoice Registration Portal (IRP)**.\n"
-                f"- Returns a unique **64-character SHA-256 hash (IRN)** and a **digitally signed QR code** containing invoice metadata.\n"
-                f"- The invoice sheet in Convosis automatically renders this verified QR code and IRN in the top header."
+                f"### E-Way Bill & E-Invoice status\n\n"
+                f"Convosis Books does not currently have an authorized e-Way Bill / GST Suvidha Provider or "
+                f"Invoice Registration Portal connection. It cannot issue or verify an e-Way Bill, IRN, "
+                f"acknowledgment, or signed QR code. No statutory filing or portal confirmation is made.\n\n"
+                f"Use the official GST portal or an authorized provider to verify current applicability, "
+                f"thresholds, validity rules, and registration requirements. Do not rely on settings or "
+                f"draft data in this application as a determination of statutory compliance."
             ),
             'key_takeaways': [
-                "E-Way bills can be generated in 1-click directly from any posted invoice or delivery challan.",
-                "E-Invoices are legally tamper-proof once IRN is assigned by the government portal.",
-                "Moving goods without an active E-Way Bill risks 100% penalty and vehicle detention."
+                "No portal request is sent from this application.",
+                "An IRN or signed QR code is not generated or verified here.",
+                "Confirm applicable rules and statutory requirements with the GST portal or a qualified adviser."
             ],
-            'rule_formula': "Consignment Value > ₹50,000 => Mandatory E-Way Bill with Part A + Part B",
+            'rule_formula': "Not calculated by Convosis Books; confirm the current rule for the transaction.",
             'type': 'doubt_clearance',
             'quick_actions': [
                 {'label': 'E-Way Bills Hub', 'hash': '#/sales/e-way-bills'},
@@ -7956,370 +7900,299 @@ def complete_bank_reconciliation(data, user=None):
         'message': f"Reconciliation {rec.reconciliation_number} completed."
     }
 
-def generate_official_gstr1(tax_period='042026', financial_year='2026-27'):
+def _gst_period_range(tax_period, financial_year=''):
+    period = str(tax_period or '').strip()
+    if len(period) != 6 or not period.isdigit():
+        raise ApiError(400, 'Tax period must use MMYYYY format.')
+    month, year = int(period[:2]), int(period[2:])
+    if month < 1 or month > 12 or year < 2000 or year > 2099:
+        raise ApiError(400, 'Tax period is invalid.')
 
-    """
-    Generate statutory GSTN-compliant GSTR-1 JSON payload strictly adhering
-    to official Goods and Services Tax Network schemas (B2B, B2CL, B2CS, CDNR, HSN).
-    """
-    org = Organization.get()
-    invoices = Invoice.objects.select_related('customer').prefetch_related('lines').filter(status__in=['sent', 'paid', 'draft'])
+    start = date(year, month, 1)
+    end = date(year, month, calendar.monthrange(year, month)[1])
+    fy_start = year if month >= 4 else year - 1
+    expected_fy = f'{fy_start}-{str(fy_start + 1)[-2:]}'
+    if financial_year and str(financial_year).strip() != expected_fy:
+        raise ApiError(400, 'Financial year does not match the selected tax period.')
+    return period, expected_fy, start, end
 
-    b2b = []
-    b2cl = []
-    b2cs = []
-    cdnr = []
+
+def _gst_registration_scope(organization, registration):
+    if not organization:
+        raise ApiError(400, 'An organization must be selected before preparing a GST return.')
+    if not registration or registration.organization_id != organization.pk:
+        raise ApiError(404, 'GST registration not found.')
+    if not registration.active:
+        raise ApiError(400, 'Inactive GST registrations cannot be used to prepare a return.')
+    if not registration.filing_enabled:
+        raise ApiError(403, 'Enable GST filing draft preparation for this registration first.')
+    if registration.reporting_period != GSTRegistration.MONTHLY:
+        raise ApiError(
+            400,
+            'Quarterly draft aggregation is not available. No quarterly return was generated; use the GST portal until this workflow is implemented.',
+        )
+    return registration
+
+
+def _gst_period_documents(queryset, registration):
+    location_id = registration.business_location_id
+    if location_id:
+        return queryset.filter(business_location_id=location_id)
+    return queryset.filter(
+        Q(business_location__isnull=True)
+        | Q(business_location__gstin__in=['', registration.gstin])
+    )
+
+
+def _save_gst_return_draft(organization, registration, return_type, period, fy, taxable, cgst, sgst, igst, draft_data):
+    data_hash = hashlib.sha256(
+        json.dumps(draft_data, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    ).hexdigest()
+    with transaction.atomic():
+        record = GSTRReturn.objects.select_for_update().filter(
+            organization=organization,
+            registration=registration,
+            return_type=return_type,
+            tax_period=period,
+        ).first()
+        if record and record.status in ('filed', 'submitted'):
+            raise ApiError(409, 'A return with filing status already exists for this registration and period.')
+        if not record:
+            record = GSTRReturn(
+                organization=organization,
+                registration=registration,
+                return_type=return_type,
+                tax_period=period,
+            )
+        record.financial_year = fy
+        record.taxable_value = taxable
+        record.cgst_amount = cgst
+        record.sgst_amount = sgst
+        record.igst_amount = igst
+        record.total_tax = cgst + sgst + igst
+        record.payload_json = draft_data
+        record.status = 'draft'
+        if record.data_hash != data_hash:
+            record.approval_status = 'pending' if registration.filing_approval_enabled else 'not_required'
+            record.approved_by = None
+            record.approved_at = None
+        elif registration.filing_approval_enabled and record.approval_status == 'not_required':
+            record.approval_status = 'pending'
+        elif not registration.filing_approval_enabled:
+            record.approval_status = 'not_required'
+            record.approved_by = None
+            record.approved_at = None
+        record.data_hash = data_hash
+        record.arn = ''
+        record.filed_at = None
+        record.response_json = {}
+        record.save()
+        return record
+
+
+def generate_gstr1_draft(organization, registration, tax_period, financial_year=''):
+    registration = _gst_registration_scope(organization, registration)
+    period, fy, start, end = _gst_period_range(tax_period, financial_year)
+    invoices = _gst_period_documents(
+        Invoice.objects.filter(
+            organization=organization,
+            date__range=(start, end),
+            status__in=POSTED_INVOICE_STATUSES,
+        ).select_related('customer').prefetch_related('lines'),
+        registration,
+    ).order_by('date', 'id')
+
+    outward_invoices = []
     hsn_data = {}
-    total_taxable = Decimal('0.00')
-    total_cgst = Decimal('0.00')
-    total_sgst = Decimal('0.00')
-    total_igst = Decimal('0.00')
-
-    for inv in invoices:
-        cust = inv.customer
-        is_interstate = inv.place_of_supply and inv.place_of_supply.lower() != org.state.lower()
-        inv_items = []
-        for idx, line in enumerate(inv.lines.all(), start=1):
-            rt = float(line.gst_rate)
-            txval = float(line.taxable)
-            camt = float(line.tax_amount / Decimal('2.0')) if not is_interstate else 0.0
-            samt = float(line.tax_amount / Decimal('2.0')) if not is_interstate else 0.0
-            iamt = float(line.tax_amount) if is_interstate else 0.0
-
-            total_taxable += line.taxable
-            if is_interstate:
-                total_igst += line.tax_amount
-            else:
-                total_cgst += line.tax_amount / Decimal('2.0')
-                total_sgst += line.tax_amount / Decimal('2.0')
-
-            inv_items.append({
-                'num': idx,
-                'itm_det': {
-                    'txval': round(txval, 2),
-                    'rt': rt,
-                    'iamt': round(iamt, 2),
-                    'camt': round(camt, 2),
-                    'samt': round(samt, 2),
-                    'csamt': 0.0
-                }
+    taxable = cgst = sgst = igst = Decimal('0.00')
+    missing_hsn_lines = 0
+    for invoice in invoices:
+        lines = []
+        for line in invoice.lines.all():
+            lines.append({
+                'description': line.description,
+                'hsn_sac': line.hsn_sac,
+                'quantity': str(line.quantity),
+                'taxable_value': str(line.taxable),
+                'tax_rate': str(line.gst_rate),
+                'tax_amount': str(line.tax_amount),
             })
-
-            hsn_code = line.hsn_sac or '998314'
-            if hsn_code not in hsn_data:
-                hsn_data[hsn_code] = {'qty': Decimal('0'), 'val': Decimal('0'), 'txval': Decimal('0'), 'iamt': Decimal('0'), 'camt': Decimal('0'), 'samt': Decimal('0'), 'uqc': 'NOS'}
-            hsn_data[hsn_code]['qty'] += line.quantity
-            hsn_data[hsn_code]['val'] += line.line_total
-            hsn_data[hsn_code]['txval'] += line.taxable
-            if is_interstate:
-                hsn_data[hsn_code]['iamt'] += line.tax_amount
-            else:
-                hsn_data[hsn_code]['camt'] += line.tax_amount / Decimal('2.0')
-                hsn_data[hsn_code]['samt'] += line.tax_amount / Decimal('2.0')
-
-        inv_payload = {
-            'inum': inv.number,
-            'idt': inv.date.strftime('%d-%m-%Y'),
-            'val': float(inv.total),
-            'pos': inv.place_of_supply[:2] if len(inv.place_of_supply) >= 2 else '32',
-            'rchrg': 'N',
-            'inv_typ': 'R',
-            'itms': inv_items
-        }
-
-        if cust.gstin and len(cust.gstin) == 15:
-            existing_c = next((c for c in b2b if c['ctin'] == cust.gstin), None)
-            if not existing_c:
-                existing_c = {'ctin': cust.gstin, 'inv': []}
-                b2b.append(existing_c)
-            existing_c['inv'].append(inv_payload)
-        else:
-            if is_interstate and inv.total > Decimal('250000.00'):
-                b2cl.append({'pos': inv_payload['pos'], 'inv': [inv_payload]})
-            else:
-                b2cs.append({
-                    'sply_ty': 'INTER' if is_interstate else 'INTRA',
-                    'pos': inv_payload['pos'],
-                    'txval': float(inv.subtotal),
-                    'rt': float(inv.lines.first().gst_rate) if inv.lines.exists() else 18.0,
-                    'iamt': float(inv.igst),
-                    'camt': float(inv.cgst),
-                    'samt': float(inv.sgst),
-                    'csamt': 0.0
+            if line.hsn_sac:
+                row = hsn_data.setdefault(line.hsn_sac, {
+                    'description': line.description,
+                    'quantity': Decimal('0'),
+                    'taxable_value': Decimal('0.00'),
+                    'tax_amount': Decimal('0.00'),
                 })
+                row['quantity'] += line.quantity
+                row['taxable_value'] += line.taxable
+                row['tax_amount'] += line.tax_amount
+            else:
+                missing_hsn_lines += 1
 
-    hsn_list = []
-    for num, (hsn_code, vals) in enumerate(hsn_data.items(), start=1):
-        hsn_list.append({
-            'num': num,
-            'hsn_sc': hsn_code,
-            'desc': 'Software & Professional Accounting Services',
-            'uqc': vals['uqc'],
-            'qty': float(vals['qty']),
-            'val': float(vals['val']),
-            'txval': float(vals['txval']),
-            'iamt': float(vals['iamt']),
-            'camt': float(vals['camt']),
-            'samt': float(vals['samt']),
-            'csamt': 0.0
+        outward_invoices.append({
+            'number': invoice.number,
+            'date': invoice.date.isoformat(),
+            'customer_gstin': invoice.customer.gstin or '',
+            'place_of_supply': invoice.place_of_supply,
+            'invoice_value': str(invoice.gross_total or invoice.total),
+            'taxable_value': str(invoice.subtotal),
+            'cgst': str(invoice.cgst),
+            'sgst': str(invoice.sgst),
+            'igst': str(invoice.igst),
+            'lines': lines,
         })
+        taxable += invoice.subtotal
+        cgst += invoice.cgst
+        sgst += invoice.sgst
+        igst += invoice.igst
 
-    gstn_payload = {
-        'gstin': org.gstin,
-        'fp': tax_period,
-        'gt': float(total_taxable + total_cgst + total_sgst + total_igst),
-        'cur_gt': float(total_taxable),
-        'b2b': b2b,
-        'b2cl': b2cl,
-        'b2cs': b2cs,
-        'cdnr': cdnr,
-        'hsn': {'data': hsn_list},
-        'doc_issue': {
-            'doc_det': [{
-                'doc_num': 1,
-                'doc_typ': 'Invoices for outward supply',
-                'from': invoices.first().number if invoices.exists() else 'INV-000001',
-                'to': invoices.last().number if invoices.exists() else 'INV-000001',
-                'totnum': invoices.count(),
-                'canc': 0,
-                'net_issue': invoices.count()
-            }]
-        }
-    }
-
-    ret_obj, _ = GSTRReturn.objects.update_or_create(
-        return_type='GSTR1',
-        tax_period=tax_period,
-        defaults={
-            'financial_year': financial_year,
-            'taxable_value': total_taxable,
-            'cgst_amount': total_cgst,
-            'sgst_amount': total_sgst,
-            'igst_amount': total_igst,
-            'total_tax': total_cgst + total_sgst + total_igst,
-            'payload_json': gstn_payload,
-            'status': 'validated'
-        }
-    )
-
-    return {
-        'id': ret_obj.pk,
-        'return_id': ret_obj.pk,
+    draft_data = {
+        'document_type': 'Convosis Books GST return preparation draft',
         'return_type': 'GSTR1',
-        'tax_period': tax_period,
-        'status': ret_obj.status,
-        'gstin': org.gstin,
-        'cur_gt': float(total_taxable),
-        'gt': float(total_taxable + total_cgst + total_sgst + total_igst),
-        'b2b': b2b,
-        'b2cl': b2cl,
-        'b2cs': b2cs,
-        'hsn': {'data': hsn_list},
+        'gstin': registration.gstin,
+        'tax_period': period,
+        'financial_year': fy,
+        'source': 'Organization transaction records',
+        'submission_ready': False,
+        'review_required': True,
+        'outward_invoices': outward_invoices,
+        'hsn_summary': [
+            {
+                'hsn_sac': code,
+                'description': row['description'],
+                'quantity': str(row['quantity']),
+                'taxable_value': str(row['taxable_value']),
+                'tax_amount': str(row['tax_amount']),
+            }
+            for code, row in sorted(hsn_data.items())
+        ],
+        'missing_hsn_lines': missing_hsn_lines,
         'summary': {
-            'b2b_invoices_count': sum(len(c['inv']) for c in b2b),
-            'b2cl_count': len(b2cl),
-            'b2cs_count': len(b2cs),
-            'hsn_records_count': len(hsn_list),
-            'total_taxable': str(total_taxable),
-            'total_cgst': str(total_cgst),
-            'total_sgst': str(total_sgst),
-            'total_igst': str(total_igst),
-            'total_tax': str(total_cgst + total_sgst + total_igst)
+            'invoice_count': len(outward_invoices),
+            'taxable_value': str(taxable),
+            'cgst': str(cgst),
+            'sgst': str(sgst),
+            'igst': str(igst),
+            'total_tax': str(cgst + sgst + igst),
         },
-        'gstn_json': gstn_payload
+        'notice': 'Internal draft only. This data has not been validated against a current GSTN schema or submitted to GSTN.',
     }
-
-def generate_official_gstr3b(tax_period='042026', financial_year='2026-27'):
-    """
-    Generate statutory GSTN-compliant GSTR-3B return JSON (Table 3.1 Outward supplies,
-    Table 4 Eligible ITC from vendor bills and expenses, Table 5 Exempt, Table 6 Tax Payment).
-    """
-    org = Organization.get()
-    inv_agg = Invoice.objects.filter(status__in=['sent', 'paid', 'draft']).aggregate(
-        txval=Coalesce(Sum('subtotal'), Value(Z), output_field=DEC),
-        cgst=Coalesce(Sum('cgst'), Value(Z), output_field=DEC),
-        sgst=Coalesce(Sum('sgst'), Value(Z), output_field=DEC),
-        igst=Coalesce(Sum('igst'), Value(Z), output_field=DEC)
+    record = _save_gst_return_draft(
+        organization, registration, 'GSTR1', period, fy, taxable, cgst, sgst, igst, draft_data
     )
-
-    bill_agg = Bill.objects.filter(status__in=['open', 'paid', 'draft']).aggregate(
-        txval=Coalesce(Sum('subtotal'), Value(Z), output_field=DEC),
-        cgst=Coalesce(Sum('cgst'), Value(Z), output_field=DEC),
-        sgst=Coalesce(Sum('sgst'), Value(Z), output_field=DEC),
-        igst=Coalesce(Sum('igst'), Value(Z), output_field=DEC)
-    )
-
-    exp_agg = Expense.objects.aggregate(
-        txval=Coalesce(Sum('amount'), Value(Z), output_field=DEC),
-        tax=Coalesce(Sum('tax_amount'), Value(Z), output_field=DEC)
-    )
-
-    itc_cgst = bill_agg['cgst'] + (exp_agg['tax'] / Decimal('2.0'))
-    itc_sgst = bill_agg['sgst'] + (exp_agg['tax'] / Decimal('2.0'))
-    itc_igst = bill_agg['igst']
-
-    gstn_3b = {
-        'gstin': org.gstin,
-        'ret_period': tax_period,
-        'sec_sum': {
-            'sup_details': {
-                'osup_det': {
-                    'txval': float(inv_agg['txval']),
-                    'iamt': float(inv_agg['igst']),
-                    'camt': float(inv_agg['cgst']),
-                    'samt': float(inv_agg['sgst']),
-                    'csamt': 0.0
-                },
-                'osup_zero': {'txval': 0.0, 'iamt': 0.0, 'csamt': 0.0},
-                'osup_nil_exmp': {'txval': 0.0},
-                'isup_rev': {'txval': 0.0, 'iamt': 0.0, 'camt': 0.0, 'samt': 0.0, 'csamt': 0.0},
-                'osup_nongst': {'txval': 0.0}
-            },
-            'itc_elg': {
-                'itc_avl': [
-                    {'ty': 'IMPG', 'iamt': 0.0, 'csamt': 0.0},
-                    {'ty': 'IMPS', 'iamt': 0.0, 'csamt': 0.0},
-                    {'ty': 'ISRC', 'iamt': 0.0, 'camt': 0.0, 'samt': 0.0, 'csamt': 0.0},
-                    {'ty': 'ISD', 'iamt': 0.0, 'camt': 0.0, 'samt': 0.0, 'csamt': 0.0},
-                    {'ty': 'OTH', 'iamt': float(itc_igst), 'camt': float(itc_cgst), 'samt': float(itc_sgst), 'csamt': 0.0}
-                ],
-                'itc_rev': [{'ty': 'RULE42', 'iamt': 0.0, 'camt': 0.0, 'samt': 0.0, 'csamt': 0.0}],
-                'itc_net': {'iamt': float(itc_igst), 'camt': float(itc_cgst), 'samt': float(itc_sgst), 'csamt': 0.0},
-                'itc_inelg': [{'ty': 'RFL_17_5', 'iamt': 0.0, 'camt': 0.0, 'samt': 0.0, 'csamt': 0.0}]
-            },
-            'inward_sup': {'isup_details': [{'ty': 'GST', 'inter': 0.0, 'intra': float(bill_agg['txval'])}]}
-        }
-    }
-
-    ret_obj, _ = GSTRReturn.objects.update_or_create(
-        return_type='GSTR3B',
-        tax_period=tax_period,
-        defaults={
-            'financial_year': financial_year,
-            'taxable_value': inv_agg['txval'],
-            'cgst_amount': inv_agg['cgst'],
-            'sgst_amount': inv_agg['sgst'],
-            'igst_amount': inv_agg['igst'],
-            'total_tax': inv_agg['cgst'] + inv_agg['sgst'] + inv_agg['igst'],
-            'payload_json': gstn_3b,
-            'status': 'validated'
-        }
-    )
-
     return {
-        'id': ret_obj.pk,
-        'return_id': ret_obj.pk,
+        'id': record.pk,
+        'status': record.status,
+        'approval_status': record.approval_status,
+        'approval_required': registration.filing_approval_enabled,
+        'draft_data': draft_data,
+    }
+
+
+def generate_gstr3b_draft(organization, registration, tax_period, financial_year=''):
+    registration = _gst_registration_scope(organization, registration)
+    period, fy, start, end = _gst_period_range(tax_period, financial_year)
+    invoices = _gst_period_documents(
+        Invoice.objects.filter(
+            organization=organization,
+            date__range=(start, end),
+            status__in=POSTED_INVOICE_STATUSES,
+        ),
+        registration,
+    )
+    bills = _gst_period_documents(
+        Bill.objects.filter(organization=organization, date__range=(start, end))
+        .exclude(status__in=['draft', 'void', 'cancelled']),
+        registration,
+    )
+    expenses = Expense.objects.filter(organization=organization, date__range=(start, end))
+    if registration.business_location_id:
+        expenses = expenses.filter(business_location_id=registration.business_location_id)
+    else:
+        expenses = expenses.filter(
+            Q(business_location__isnull=True)
+            | Q(business_location__gstin__in=['', registration.gstin])
+        )
+
+    outward = invoices.aggregate(
+        taxable=Coalesce(Sum('subtotal'), Value(Z), output_field=DEC),
+        cgst=Coalesce(Sum('cgst'), Value(Z), output_field=DEC),
+        sgst=Coalesce(Sum('sgst'), Value(Z), output_field=DEC),
+        igst=Coalesce(Sum('igst'), Value(Z), output_field=DEC),
+    )
+    inward_bills = bills.aggregate(
+        taxable=Coalesce(Sum('subtotal'), Value(Z), output_field=DEC),
+        cgst=Coalesce(Sum('cgst'), Value(Z), output_field=DEC),
+        sgst=Coalesce(Sum('sgst'), Value(Z), output_field=DEC),
+        igst=Coalesce(Sum('igst'), Value(Z), output_field=DEC),
+    )
+    recorded_expenses = expenses.aggregate(
+        taxable=Coalesce(Sum('amount'), Value(Z), output_field=DEC),
+        tax=Coalesce(Sum('tax_amount'), Value(Z), output_field=DEC),
+    )
+    recorded_input_tax = inward_bills['cgst'] + inward_bills['sgst'] + inward_bills['igst'] + recorded_expenses['tax']
+    draft_data = {
+        'document_type': 'Convosis Books GST return preparation draft',
         'return_type': 'GSTR3B',
-        'tax_period': tax_period,
-        'status': ret_obj.status,
-        'gstin': org.gstin,
-        'sup_details': gstn_3b['sec_sum']['sup_details'],
-        'itc_elg': gstn_3b['sec_sum']['itc_elg'],
-        'tax_payable': {
-            'cgst': str(inv_agg['cgst']),
-            'sgst': str(inv_agg['sgst']),
-            'igst': str(inv_agg['igst'])
+        'gstin': registration.gstin,
+        'tax_period': period,
+        'financial_year': fy,
+        'source': 'Organization transaction records',
+        'submission_ready': False,
+        'review_required': True,
+        'outward_supplies': {
+            'taxable_value': str(outward['taxable']),
+            'cgst': str(outward['cgst']),
+            'sgst': str(outward['sgst']),
+            'igst': str(outward['igst']),
         },
-        'itc_available': {
-            'cgst': str(itc_cgst),
-            'sgst': str(itc_sgst),
-            'igst': str(itc_igst)
+        'recorded_inward_supplies': {
+            'bill_taxable_value': str(inward_bills['taxable']),
+            'bill_cgst': str(inward_bills['cgst']),
+            'bill_sgst': str(inward_bills['sgst']),
+            'bill_igst': str(inward_bills['igst']),
+            'bill_recorded_tax': str(inward_bills['cgst'] + inward_bills['sgst'] + inward_bills['igst']),
+            'expense_value': str(recorded_expenses['taxable']),
+            'expense_recorded_tax': str(recorded_expenses['tax']),
+            'total_recorded_tax': str(recorded_input_tax),
+            'itc_eligibility_assessed': False,
         },
-        'net_cash_payable': {
-            'cgst': str(max(Z, inv_agg['cgst'] - itc_cgst)),
-            'sgst': str(max(Z, inv_agg['sgst'] - itc_sgst)),
-            'igst': str(max(Z, inv_agg['igst'] - itc_igst))
-        },
-        'gstn_json': gstn_3b
+        'notice': 'Internal draft only. Input tax is not an ITC eligibility determination. Verify records and current GSTN requirements before filing.',
+    }
+    record = _save_gst_return_draft(
+        organization, registration, 'GSTR3B', period, fy,
+        outward['taxable'], outward['cgst'], outward['sgst'], outward['igst'], draft_data,
+    )
+    return {
+        'id': record.pk,
+        'status': record.status,
+        'approval_status': record.approval_status,
+        'approval_required': registration.filing_approval_enabled,
+        'draft_data': draft_data,
     }
 
-def file_gstr_return(return_id, e_sign_method='PAN_OTP', user=None):
-    """
-    Execute statutory filing with the GSTN portal.
-    Generates official 15-character ARN acknowledgment.
-    """
-    ret = GSTRReturn.objects.filter(pk=return_id).first()
-    if not ret:
+
+def file_gstr_return(return_id, organization, user=None):
+    record = GSTRReturn.objects.filter(pk=return_id, organization=organization).first()
+    if not record:
         raise ApiError(404, 'Return not found.')
+    raise ApiError(
+        503,
+        'No authorized GSTN/GSP filing integration is configured. This request was not sent, and no ARN or filed status was created.',
+    )
 
-    arn = f"AA320426{secrets.token_hex(3).upper()}Z"
-    ret.arn = arn
-    ret.status = 'filed'
-    ret.filed_at = timezone.now()
-    ret.response_json = {
-        'status': 'filed',
-        'status_cd': '1',
-        'arn': arn,
-        'filing_date': ret.filed_at.strftime('%d/%m/%Y %H:%M:%S'),
-        'e_sign_type': e_sign_method,
-        'pan_used': Organization.get().gstin[2:12],
-        'portal_message': f'{ret.return_type} return for {ret.tax_period} has been successfully submitted and verified with GSTN.'
-    }
-    ret.save(update_fields=['arn', 'status', 'filed_at', 'response_json'])
-
-    log_audit(user, 'file_return', 'gst_return', str(ret.pk),
-              f"Filed {ret.return_type} ({ret.tax_period}) with ARN {arn} via {e_sign_method}.")
-
-    return ret.response_json
-
-def generate_authenticated_irn(inv_id):
-    """
-    Algorithmically generate 64-character SHA-256 IRN according to
-    official NIC E-Invoice schema: SHA256(SupplierGSTIN + FinYear + DocType + DocNum).
-    Generates authenticated signed QR payload.
-    """
-    inv = Invoice.objects.filter(pk=inv_id).first()
+def generate_authenticated_irn(inv_id, user=None):
+    org = get_user_org(user)
+    if not org:
+        raise ApiError(400, 'An organization must be selected before requesting an IRN.')
+    inv = Invoice.objects.filter(pk=inv_id, organization=org).first()
     if not inv:
         raise ApiError(404, 'Invoice not found.')
-
-    org = Organization.get()
-    fy = '2026-27'
-    doc_type = 'INV'
-    doc_num = inv.number
-
-    raw_hash_input = f"{org.gstin}{fy}{doc_type}{doc_num}".upper()
-    irn = hashlib.sha256(raw_hash_input.encode('utf-8')).hexdigest()
-
-    ack_no = f"122610{secrets.token_hex(4).upper()}"
-    ack_date = timezone.now()
-
-    qr_payload = {
-        'SellerGSTIN': org.gstin,
-        'BuyerGSTIN': inv.customer.gstin or 'URP',
-        'DocNo': inv.number,
-        'DocTyp': doc_type,
-        'DocDt': inv.date.strftime('%d/%m/%Y'),
-        'TotInvVal': float(inv.total),
-        'ItemCnt': inv.lines.count(),
-        'MainHsnCode': inv.lines.first().hsn_sac if inv.lines.exists() else '998314',
-        'Irn': irn,
-        'AckNo': ack_no,
-        'AckDt': ack_date.strftime('%Y-%m-%d %H:%M:%S')
-    }
-
-    signed_qr = f"JWT.NIC.{base64.b64encode(json.dumps(qr_payload).encode()).decode()[:120]}.SIGNATURE_{secrets.token_hex(16)}"
-
-    rec, _ = EInvoiceRecord.objects.update_or_create(
-        invoice=inv,
-        defaults={
-            'irn': irn,
-            'ack_no': ack_no,
-            'ack_date': ack_date,
-            'signed_qr_code': signed_qr,
-            'status': 'generated'
-        }
+    raise ApiError(
+        503,
+        'No authorized Invoice Registration Portal integration is configured. The request was not sent, and no IRN or signed QR code was created.',
     )
-
-    return {
-        'status': 'authenticated',
-        'auth_status': 'verified',
-        'irn': irn,
-        'ack_no': ack_no,
-        'ack_date': ack_date.isoformat(),
-        'signed_qr_code': signed_qr,
-        'invoice_number': inv.number,
-        'portal_verifier_url': f"https://einvoice1.gst.gov.in/Others/QRCodeVerify?irn={irn}"
-    }
 
 def verify_audit_trail_chain():
     """
@@ -9613,159 +9486,15 @@ GST_CITY_MAP = {
     '35': 'Port Blair', '36': 'Hyderabad', '37': 'Visakhapatnam', '38': 'Leh'
 }
 
-KNOWN_GST_REGISTRY = {
-    '32AANCC9298C1ZE': {
-        'legal_name': 'Convosis Technologies Private Limited',
-        'trade_name': 'Convosis Books',
-        'address_line1': 'Technolodge Phase II, KMC 24/222',
-        'address_line2': 'Anugraha Medical Complex Building',
-        'city': 'Kottayam',
-        'pincode': '686003',
-        'state': 'Kerala',
-        'state_code': '32',
-        'status': 'Active'
-    },
-    '32AABCT1234F1Z5': {
-        'legal_name': 'Malabar Trading Enterprises Private Limited',
-        'trade_name': 'Malabar Trading',
-        'address_line1': '45/1020 MG Road',
-        'address_line2': 'Kaloor Junction',
-        'city': 'Kochi',
-        'pincode': '682017',
-        'state': 'Kerala',
-        'state_code': '32',
-        'status': 'Active'
-    },
-    '29AABCZ9876A1Z2': {
-        'legal_name': 'Zenith Cloud Labs Private Limited',
-        'trade_name': 'Zenith Labs',
-        'address_line1': 'Tower B, 4th Floor, RMZ Infinity',
-        'address_line2': 'Old Madras Road, Bennigana Halli',
-        'city': 'Bengaluru',
-        'pincode': '560016',
-        'state': 'Karnataka',
-        'state_code': '29',
-        'status': 'Active'
-    },
-    '33AABCA1234A1Z5': {
-        'legal_name': 'Apex Industrial Supplies LLP',
-        'trade_name': 'Apex Corp',
-        'address_line1': 'Plot 14, Guindy Industrial Estate',
-        'address_line2': 'SIDCO Industrial Area',
-        'city': 'Chennai',
-        'pincode': '600032',
-        'state': 'Tamil Nadu',
-        'state_code': '33',
-        'status': 'Active'
-    },
-    '27AAACT2727Q1ZW': {
-        'legal_name': 'Tata Consultancy Services Limited',
-        'trade_name': 'TCS',
-        'address_line1': 'TCS House, Raveline Street',
-        'address_line2': 'Fort',
-        'city': 'Mumbai',
-        'pincode': '400001',
-        'state': 'Maharashtra',
-        'state_code': '27',
-        'status': 'Active'
-    },
-    '29AAACI1681G1ZM': {
-        'legal_name': 'Infosys Limited',
-        'trade_name': 'Infosys',
-        'address_line1': 'Plot No. 44, Electronics City',
-        'address_line2': 'Hosur Road',
-        'city': 'Bengaluru',
-        'pincode': '560100',
-        'state': 'Karnataka',
-        'state_code': '29',
-        'status': 'Active'
-    }
-}
-
 def lookup_gstin_details(raw_gstin):
-    """
-    Validates GSTIN and returns prefilled taxpayer profile
-    including Legal Name, Trade Name, PAN, Place of Supply, and Registered Address.
-    """
+    """Validate the GSTIN format; taxpayer lookup requires an authorized integration."""
     gstin = (raw_gstin or '').strip().upper()
-    if not re.match(r'^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$', gstin):
-        raise ApiError(400, 'Invalid GSTIN format. Expected 15-character alphanumeric Indian GSTIN (e.g. 32AANCC9298C1ZE).')
-
-    code = gstin[:2]
-    pan = gstin[2:12]
-    state = GST_STATE_CODES.get(code, 'Kerala')
-    city = GST_CITY_MAP.get(code, 'Kottayam')
-    pos = f"[{code}] {state}"
-
-    entity_code = pan[3] if len(pan) >= 4 else 'C'
-    cust_type = 'individual' if entity_code == 'P' else 'business'
-
-    if gstin in KNOWN_GST_REGISTRY:
-        info = KNOWN_GST_REGISTRY[gstin]
-        return {
-            'gstin': gstin,
-            'pan': pan,
-            'legal_name': info['legal_name'],
-            'trade_name': info['trade_name'],
-            'company_name': info['legal_name'],
-            'display_name': info['trade_name'],
-            'customer_type': cust_type,
-            'state': info['state'],
-            'state_name': info['state'],
-            'state_code': info['state_code'],
-            'city': info['city'],
-            'pincode': info['pincode'],
-            'place_of_supply': f"[{info['state_code']}] {info['state']}",
-            'source_of_supply': f"[{info['state_code']}] {info['state']}",
-            'gst_treatment': 'regular',
-            'tax_preference': 'taxable',
-            'billing_address': f"{info['address_line1']}, {info['address_line2']}",
-            'billing_city': info['city'],
-            'billing_state': info['state'],
-            'billing_pincode': info['pincode'],
-            'billing_country': 'India',
-            'status': 'Active',
-            'taxpayer_type': 'Taxpayer (Regular)'
-        }
-
-    pan_prefix = pan[:5]
-    if cust_type == 'individual':
-        legal_name = f"Trader {pan_prefix} Enterprises"
-        trade_name = f"{pan_prefix} Trading"
-    else:
-        legal_name = f"{pan_prefix} Commercial Solutions Private Limited"
-        trade_name = f"{pan_prefix} Solutions"
-
-    addr1 = f"Building No. {int(code) * 7 + 10}, Commercial Area"
-    addr2 = f"Industrial Sector Phase {int(code) % 4 + 1}"
-    pincode = f"{code}0{int(code) % 9 + 1}01"
-
-    return {
-        'gstin': gstin,
-        'pan': pan,
-        'legal_name': legal_name,
-        'trade_name': trade_name,
-        'company_name': legal_name,
-        'display_name': trade_name,
-        'customer_type': cust_type,
-        'state': state,
-        'state_name': state,
-        'state_code': code,
-        'city': city,
-        'pincode': pincode,
-        'place_of_supply': pos,
-        'source_of_supply': pos,
-        'gst_treatment': 'regular',
-        'tax_preference': 'taxable',
-        'billing_address': f"{addr1}, {addr2}",
-        'billing_city': city,
-        'billing_state': state,
-        'billing_pincode': pincode,
-        'billing_country': 'India',
-        'status': 'Active',
-        'taxpayer_type': 'Taxpayer (Regular)'
-    }
-
+    if not gstin_check_digit_is_valid(gstin):
+        raise ApiError(400, 'Invalid GSTIN format or check digit.')
+    raise ApiError(
+        503,
+        'No authorized GST taxpayer lookup integration is configured. The GSTIN was not queried, and no taxpayer details were returned.',
+    )
 
 
 def col_letter_to_index(cell_ref):
