@@ -1148,6 +1148,17 @@ class Quote(Document):
     converted_at = models.DateTimeField(null=True, blank=True)
     status_before_conversion = models.CharField(max_length=20, blank=True, default='')
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(converted_to_invoice__isnull=True)
+                    | Q(converted_to_sales_order__isnull=True)
+                ),
+                name='quote_single_conversion_target',
+            ),
+        ]
+
     def __str__(self):
         return self.number
 
@@ -1254,6 +1265,10 @@ class RetainerInvoiceAllocation(models.Model):
 class DeliveryChallan(models.Model):
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='delivery_challans')
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)
+    source_sales_order = models.ForeignKey(
+        'SalesOrder', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='delivery_challans',
+    )
     CHALLAN_TYPES = [
         ('relocating_goods', 'Relocating Goods'),
         ('delivering_goods', 'Delivering Goods'),

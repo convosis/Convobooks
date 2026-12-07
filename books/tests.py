@@ -7,6 +7,7 @@ Comprehensive automated tests for ConvosisBooks:
 """
 import json
 import base64
+from io import StringIO
 import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
@@ -18,7 +19,7 @@ from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.db import ProgrammingError
+from django.db import IntegrityError, ProgrammingError, transaction
 from django.test import Client, RequestFactory, TestCase
 from django.test.utils import override_settings
 from django.utils import timezone
@@ -3415,6 +3416,357 @@ class TestQuoteModule(BaseAccountingTestCase):
             f'/api/quotes/{quote_id}/convert-to-sales-order/'
         )
         self.assertEqual(retry_order.status_code, 200, retry_order.content)
+
+    def test_sales_order_form_creation_records_and_enforces_quote_source(self):
+        quote = Quote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='EST-FORM-SO-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='accepted',
+        )
+        payload = {
+            'customer': self.customer.pk,
+            'source_quote': quote.pk,
+            'date': timezone.localdate().isoformat(),
+            'order_number': quote.number,
+            'branch': 'Second Branch',
+            'lines': [{
+                'item_id': self.item.pk,
+                'quantity': '1',
+                'rate': '100.00',
+                'tax_rate': '18.00',
+            }],
+        }
+
+        created = self.client.post(
+            '/api/sales-orders/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        sales_order = SalesOrder.objects.get(pk=created.json()['id'])
+        quote.refresh_from_db()
+        self.assertEqual(sales_order.source_quote_id, quote.pk)
+        self.assertEqual(quote.converted_to_sales_order_id, sales_order.pk)
+        self.assertEqual(quote.status, 'ordered')
+
+        duplicate = self.client.post(
+            f'/api/quotes/{quote.pk}/convert-to-invoice/'
+        )
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(
+            duplicate.json()['error'],
+            f'This Quote has already been converted into Sales Order '
+            f'{sales_order.number}. Further conversion is not permitted.',
+        )
+
+        duplicate_form = self.client.post(
+            '/api/sales-orders/',
+            data=json.dumps({
+                **payload,
+                'branch': 'Different Branch',
+                'transaction_series': 'Different Series',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(duplicate_form.status_code, 409)
+        self.assertEqual(SalesOrder.objects.filter(source_quote=quote).count(), 1)
+
+        deleted = self.client.delete(f'/api/sales-orders/{sales_order.pk}/')
+        self.assertEqual(deleted.status_code, 204, deleted.content)
+        quote.refresh_from_db()
+        self.assertIsNone(quote.converted_to_sales_order_id)
+        self.assertEqual(quote.status, 'accepted')
+
+    def test_invoice_form_creation_records_quote_and_sales_order_sources(self):
+        quote = Quote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='EST-FORM-INV-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='accepted',
+        )
+        quote_payload = {
+            'customer': self.customer.pk,
+            'source_quote': quote.pk,
+            'date': timezone.localdate().isoformat(),
+            'order_number': quote.number,
+            'branch': 'Invoice Branch',
+            'lines': [{
+                'item_id': self.item.pk,
+                'quantity': '1',
+                'rate': '100.00',
+                'tax_rate': '18.00',
+            }],
+        }
+        created_invoice = self.client.post(
+            '/api/invoices/',
+            data=json.dumps(quote_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(created_invoice.status_code, 201, created_invoice.content)
+        invoice = Invoice.objects.get(pk=created_invoice.json()['id'])
+        quote.refresh_from_db()
+        self.assertEqual(invoice.source_quote_id, quote.pk)
+        self.assertEqual(quote.converted_to_invoice_id, invoice.pk)
+        self.assertEqual(quote.status, 'invoiced')
+
+        edit_link = self.client.patch(
+            f'/api/invoices/{invoice.pk}/',
+            data=json.dumps({**quote_payload, 'source_quote': None}),
+            content_type='application/json',
+        )
+        self.assertEqual(edit_link.status_code, 200, edit_link.content)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.source_quote_id, quote.pk)
+
+        duplicate_quote_invoice = self.client.post(
+            '/api/invoices/',
+            data=json.dumps({
+                **quote_payload,
+                'branch': 'Another Branch',
+                'transaction_series': 'Another Series',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(duplicate_quote_invoice.status_code, 409)
+        duplicate_quote_order = self.client.post(
+            f'/api/quotes/{quote.pk}/convert-to-sales-order/'
+        )
+        self.assertEqual(duplicate_quote_order.status_code, 409)
+        self.assertEqual(
+            Invoice.objects.filter(
+                source_quote=quote, source_sales_order__isnull=True
+            ).count(),
+            1,
+        )
+
+        sales_order = SalesOrder.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='SO-FORM-SOURCE-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='confirmed',
+        )
+        sales_order_payload = {
+            'customer': self.customer.pk,
+            'source_sales_order': sales_order.pk,
+            'date': timezone.localdate().isoformat(),
+            'order_number': sales_order.number,
+            'lines': [{
+                'item_id': self.item.pk,
+                'quantity': '1',
+                'rate': '200.00',
+                'tax_rate': '18.00',
+            }],
+        }
+        created_from_order = self.client.post(
+            '/api/invoices/',
+            data=json.dumps(sales_order_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(created_from_order.status_code, 201, created_from_order.content)
+        source_invoice = Invoice.objects.get(pk=created_from_order.json()['id'])
+        sales_order.refresh_from_db()
+        self.assertEqual(source_invoice.source_sales_order_id, sales_order.pk)
+        self.assertEqual(sales_order.converted_to_invoice_id, source_invoice.pk)
+        self.assertEqual(sales_order.status, 'closed')
+
+        duplicate_order_invoice = self.client.post(
+            '/api/invoices/',
+            data=json.dumps({
+                **sales_order_payload,
+                'branch': 'Different Branch',
+                'order_number': 'Different reference',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(duplicate_order_invoice.status_code, 409)
+        duplicate_order_action = self.client.post(
+            f'/api/sales-orders/{sales_order.pk}/convert-to-invoice/'
+        )
+        self.assertEqual(duplicate_order_action.status_code, 409)
+        self.assertEqual(
+            Invoice.objects.filter(source_sales_order=sales_order).count(), 1
+        )
+
+    def test_reference_only_historical_conversion_blocks_new_conversion(self):
+        quote = Quote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='EST-LEGACY-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='accepted',
+        )
+        SalesOrder.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='SO-LEGACY-001',
+            order_number=quote.number,
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='confirmed',
+        )
+
+        response = self.client.post(
+            f'/api/quotes/{quote.pk}/convert-to-sales-order/'
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('without a permanent source link', response.json()['error'])
+        self.assertIn('manual review is required', response.json()['error'].lower())
+
+    def test_duplicate_conversion_report_flags_reference_only_history(self):
+        quote = Quote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='EST-REPORT-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='accepted',
+        )
+        order = SalesOrder.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='SO-REPORT-001',
+            order_number=quote.number,
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='confirmed',
+        )
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='INV-REPORT-001',
+            order_number=quote.number,
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='draft',
+            subtotal=Decimal('100.00'),
+            cgst=Decimal('9.00'),
+            sgst=Decimal('9.00'),
+            tds_amount=Decimal('1.00'),
+            tcs_amount=Decimal('2.00'),
+            total=Decimal('119.00'),
+        )
+
+        output = StringIO()
+        call_command('report_duplicate_conversions', stdout=output)
+        report = json.loads(output.getvalue())
+        group = next(
+            entry for entry in report['groups']
+            if entry['source_type'] == 'Quote' and entry['source_id'] == quote.pk
+        )
+        self.assertTrue(group['manual_review_required'])
+        reported_order = next(
+            row for row in group['destinations'] if row['type'] == 'Sales Order'
+        )
+        self.assertEqual(reported_order['id'], order.pk)
+        self.assertTrue(reported_order['reference_only'])
+        reported_invoice = next(
+            row for row in group['destinations'] if row['type'] == 'Invoice'
+        )
+        self.assertEqual(reported_invoice['id'], invoice.pk)
+        self.assertEqual(reported_invoice['payment_status'], 'draft')
+        self.assertEqual(reported_invoice['amount'], '119.00')
+        self.assertEqual(reported_invoice['tax']['tds'], '1.00')
+        self.assertEqual(reported_invoice['tax']['tcs'], '2.00')
+        self.assertTrue(reported_invoice['reference_only'])
+
+    def test_delivery_challan_invoice_preserves_sales_order_source(self):
+        sales_order = SalesOrder.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='SO-CHALLAN-SOURCE-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+            status='confirmed',
+            subtotal=Decimal('100.00'),
+            total=Decimal('118.00'),
+        )
+        sales_order.lines.create(
+            item=self.item,
+            description='Challan conversion item',
+            quantity=Decimal('1.000'),
+            rate=Decimal('100.00'),
+            taxable=Decimal('100.00'),
+            tax_amount=Decimal('18.00'),
+            gst_rate=Decimal('18.00'),
+            line_total=Decimal('118.00'),
+        )
+
+        created_challan = self.client.post(
+            f'/api/sales-orders/{sales_order.pk}/convert-to-challan/'
+        )
+        self.assertEqual(created_challan.status_code, 200, created_challan.content)
+        challan_id = created_challan.json()['id']
+        challan_detail = self.client.get(
+            f'/api/delivery-challans/{challan_id}/'
+        ).json()
+        self.assertEqual(challan_detail['source_sales_order_id'], sales_order.pk)
+
+        created_invoice = self.client.post(
+            f'/api/delivery-challans/{challan_id}/convert-to-invoice/',
+            data=json.dumps({}),
+            content_type='application/json',
+        )
+        self.assertEqual(created_invoice.status_code, 201, created_invoice.content)
+        invoice = Invoice.objects.get(pk=created_invoice.json()['invoice_id'])
+        sales_order.refresh_from_db()
+        self.assertEqual(invoice.source_sales_order_id, sales_order.pk)
+        self.assertEqual(sales_order.converted_to_invoice_id, invoice.pk)
+
+        blocked_delete = self.client.delete(
+            f'/api/sales-orders/{sales_order.pk}/'
+        )
+        self.assertEqual(blocked_delete.status_code, 409, blocked_delete.content)
+        sales_order.refresh_from_db()
+        self.assertEqual(sales_order.status, 'closed')
+
+        duplicate = self.client.post(
+            f'/api/sales-orders/{sales_order.pk}/convert-to-invoice/'
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+        deleted_invoice = self.client.delete(f'/api/invoices/{invoice.pk}/')
+        self.assertEqual(deleted_invoice.status_code, 204, deleted_invoice.content)
+        sales_order.refresh_from_db()
+        self.assertIsNone(sales_order.converted_to_invoice_id)
+        self.assertEqual(sales_order.status, 'confirmed')
+
+    def test_quote_conversion_database_constraint_rejects_two_destinations(self):
+        quote = Quote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='EST-DB-CONSTRAINT-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+        )
+        sales_order = SalesOrder.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='SO-DB-CONSTRAINT-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+        )
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='INV-DB-CONSTRAINT-001',
+            date=timezone.localdate(),
+            due_date=timezone.localdate(),
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Quote.objects.filter(pk=quote.pk).update(
+                    converted_to_sales_order=sales_order,
+                    converted_to_invoice=invoice,
+                )
 
     def test_sales_order_view_and_edit(self):
         # 1. Create Sales Order

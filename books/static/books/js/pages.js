@@ -3289,7 +3289,11 @@ const LISTS = {
         const linkedNumber = r.has_active_sales_order
           ? r.converted_to_sales_order_number
           : (r.has_active_direct_invoice ? r.converted_to_invoice_number : '');
-        return `<span class="pastel-chip ${cls}">${label}</span>${linkedNumber ? `<div class="sub" style="margin-top:3px;">Linked: ${esc(linkedNumber)}</div>` : ''}`;
+        const linkedId = r.has_active_sales_order
+          ? r.converted_to_sales_order_id
+          : (r.has_active_direct_invoice ? r.converted_to_invoice_id : '');
+        const linkedKind = r.has_active_sales_order ? 'sales-order' : 'invoice';
+        return `<span class="pastel-chip ${cls}">${label}</span>${linkedNumber ? `<div class="sub" style="margin-top:3px;">Linked: <button class="lk" type="button" data-act="view-linked-${linkedKind}" data-id="${linkedId}">${esc(linkedNumber)}</button></div>` : ''}`;
       }},
       { h: 'Created By', f: r => esc(r.created_by_name || '—') }
     ],
@@ -3354,7 +3358,11 @@ const LISTS = {
         r.converted_to_invoice_id || r.converted_to_sales_order_id
       );
       const conversionReason = r.conversion_unavailable_reason ||
-        (r.status === 'declined' ? 'Declined quotes cannot be converted.' : '');
+        (r.has_active_sales_order
+          ? `This Quote has already been converted into Sales Order ${r.converted_to_sales_order_number || ''}. Further conversion is not permitted.`
+          : r.has_active_direct_invoice
+            ? `This Quote has already been converted into Invoice ${r.converted_to_invoice_number || ''}. Further conversion is not permitted.`
+            : (r.status === 'declined' ? 'Declined quotes cannot be converted.' : ''));
       const acts = [
         ['view', 'View'],
         ['edit', 'Edit'],
@@ -3373,6 +3381,8 @@ const LISTS = {
     },
     onAction: async (a, r) => {
       if (a === 'view') docMasterDetail($('#pg'), 'quotes', r.id);
+      else if (a === 'view-linked-sales-order' && r.converted_to_sales_order_id) viewSalesOrderDetail(r.converted_to_sales_order_id);
+      else if (a === 'view-linked-invoice' && r.converted_to_invoice_id) docMasterDetail($('#pg'), 'invoices', r.converted_to_invoice_id);
       else if (a === 'edit') quoteForm(r.id, $('#pg'), () => { docMasterDetail($('#pg'), 'quotes', r.id); });
       else if (a === 'sign') openSignatureModal(r, 'quotes', () => refresh());
       else if (a === 'send') {
@@ -3420,15 +3430,15 @@ const LISTS = {
           void: ['chip-rose', 'VOID']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        return `<span class="pastel-chip ${cls}">${label}</span>${r.has_linked_invoice ? `<div class="sub" style="margin-top:3px;">Invoice: ${esc(r.converted_to_invoice_number || '')}</div>` : ''}`;
+        return `<span class="pastel-chip ${cls}">${label}</span>${r.has_linked_invoice ? `<div class="sub" style="margin-top:3px;">Invoice: <button class="lk" type="button" data-act="view-linked-invoice" data-id="${r.converted_to_invoice_id}">${esc(r.converted_to_invoice_number || '')}</button></div>` : ''}`;
       }},
       { h: 'Expected Ship', s: 'expected_shipment_date', f: r => r.expected_shipment_date ? fd(r.expected_shipment_date) : (r.due_date ? fd(r.due_date) : '—') },
       { h: 'Total', s: 'total', ...money(r => inr(r.total)) }
     ],
     actions: r => {
-      const conversionReason = r.has_linked_invoice
-        ? `Already converted to Invoice ${r.converted_to_invoice_number || ''}.`
-        : (r.status === 'void' ? 'Void sales orders cannot be converted.' : '');
+      const conversionReason = r.conversion_unavailable_reason || (r.has_linked_invoice
+        ? `This Sales Order has already been converted into Invoice ${r.converted_to_invoice_number || ''}. Further conversion is not permitted.`
+        : (r.status === 'void' ? 'Void sales orders cannot be converted.' : ''));
       const acts = [
         ['view', 'View'],
         ['edit', 'Edit'],
@@ -3451,6 +3461,8 @@ const LISTS = {
     onAction: async (a, r) => {
       if (a === 'view') {
         viewSalesOrderDetail(r.id);
+      } else if (a === 'view-linked-invoice' && r.converted_to_invoice_id) {
+        docMasterDetail($('#pg'), 'invoices', r.converted_to_invoice_id);
       } else if (a === 'edit') {
         salesOrderForm(r.id);
       } else if (a === 'sign') {
@@ -3462,6 +3474,8 @@ const LISTS = {
           refresh();
         } catch (err) { toast(err.message, 'err'); }
       } else if (a === 'convert-inv') {
+        const conversionKey = beginConversionRequest('sales-order', r.id);
+        if (!conversionKey) return;
         try {
           const res = await api(`sales-orders/${r.id}/convert-to-invoice/`, { method: 'POST', body: {} });
           toast(`Sales Order ${r.number} converted to Invoice ${res.number || ''}!`, 'ok');
@@ -3469,7 +3483,12 @@ const LISTS = {
           setTimeout(() => {
             if (typeof docMasterDetail === 'function') docMasterDetail($('#pg'), 'invoices', res.id || res.invoice_id);
           }, 100);
-        } catch (err) { toast(err.message, 'err'); }
+        } catch (err) {
+          toast(err.message, 'err');
+          if (err.status === 409) refresh();
+        } finally {
+          endConversionRequest(conversionKey);
+        }
       } else if (a === 'convert-challan') {
         try {
           const res = await api(`sales-orders/${r.id}/convert-to-challan/`, { method: 'POST', body: {} });
@@ -5678,18 +5697,22 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const posted = isRetainer ? (d.raw_status === 'sent' || d.raw_status === 'partial') : (d.raw_status === (inv ? 'sent' : 'open') || d.raw_status === 'partial');
     const attCount = (d.attachments ? d.attachments.length : (d.attachment_count || 0));
     const quoteConversionReason = d.conversion_unavailable_reason ||
-      (d.status === 'declined' ? 'Declined quotes cannot be converted.' : '');
-    const salesOrderConversionReason = d.has_linked_invoice
-      ? `Already converted to Invoice ${d.converted_to_invoice_number || ''}.`
-      : (d.status === 'void' ? 'Void sales orders cannot be converted.' : '');
+      (d.has_active_sales_order
+        ? `This Quote has already been converted into Sales Order ${d.converted_to_sales_order_number || ''}. Further conversion is not permitted.`
+        : d.has_active_direct_invoice
+          ? `This Quote has already been converted into Invoice ${d.converted_to_invoice_number || ''}. Further conversion is not permitted.`
+          : (d.status === 'declined' ? 'Declined quotes cannot be converted.' : ''));
+    const salesOrderConversionReason = d.conversion_unavailable_reason || (d.has_linked_invoice
+      ? `This Sales Order has already been converted into Invoice ${d.converted_to_invoice_number || ''}. Further conversion is not permitted.`
+      : (d.status === 'void' ? 'Void sales orders cannot be converted.' : ''));
 
     detailBox.innerHTML = `
       <div class="doc-detail-bar doc-preview-toolbar${inv ? ' invoice-preview-toolbar' : ''}">
         <div class="doc-detail-title-grp">
           ${inv ? '' : `<h1 class="doc-detail-title">${esc(d.number || d.profile_name || 'Document')}</h1>`}
-          ${isQuote && d.has_active_sales_order ? `<span class="pastel-chip chip-indigo" title="Linked Sales Order">Sales Order ${esc(d.converted_to_sales_order_number || '')}</span>` : ''}
-          ${isQuote && d.has_active_direct_invoice ? `<span class="pastel-chip chip-indigo" title="Linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</span>` : ''}
-          ${isSO && d.has_linked_invoice ? `<span class="pastel-chip chip-indigo" title="Linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</span>` : ''}
+          ${isQuote && d.has_active_sales_order ? `<button type="button" class="pastel-chip chip-indigo" data-act="view-linked-sales-order" title="Open linked Sales Order">Sales Order ${esc(d.converted_to_sales_order_number || '')}</button>` : ''}
+          ${isQuote && d.has_active_direct_invoice ? `<button type="button" class="pastel-chip chip-indigo" data-act="view-linked-invoice" title="Open linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</button>` : ''}
+          ${isSO && d.has_linked_invoice ? `<button type="button" class="pastel-chip chip-indigo" data-act="view-linked-invoice" title="Open linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</button>` : ''}
           <div class="doc-detail-actions">
             ${inv ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
@@ -5752,7 +5775,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
             ` : isQuote ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
-                <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;" type="button" data-pop-toggle="convert-pop"><i class="fa-solid fa-arrow-right-arrow-left" style="font-size:11px;margin-right:4px;"></i> Convert ▾</button>
+                <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}" type="button" data-pop-toggle="convert-pop" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''}><i class="fa-solid fa-arrow-right-arrow-left" style="font-size:11px;margin-right:4px;"></i> Convert ▾</button>
                 <div class="pop right tb-pop-menu" id="convert-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:200px;z-index:120;padding:6px;background:var(--surface-glass-solid,#fff);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd-glass,#cbd5e1);">
                   <button type="button" class="btn" data-act="convert-so" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}"><i class="fa-solid fa-file-invoice" style="color:#2563eb;"></i> Convert to Sales Order</button>
                   <button type="button" class="btn" data-act="convert-inv" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}"><i class="fa-solid fa-file-invoice-dollar" style="color:#10b981;"></i> Convert to Invoice</button>
@@ -6079,6 +6102,12 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       const d = curDoc;
 
       // Conversions
+      if (act === 'view-linked-sales-order' && d.converted_to_sales_order_id) {
+        return viewSalesOrderDetail(d.converted_to_sales_order_id);
+      }
+      if (act === 'view-linked-invoice' && d.converted_to_invoice_id) {
+        return docMasterDetail($('#pg'), 'invoices', d.converted_to_invoice_id);
+      }
       if (act === 'convert-so') {
         return salesOrderForm(null, $('#pg'), (saved) => {
           if (saved) docMasterDetail($('#pg'), 'sales-orders', saved.id);
@@ -16907,7 +16936,22 @@ async function developerPlatformPage(root, tab = 'keys') {
   }
 }
 
+const conversionRequestsInFlight = new Set();
+
+function beginConversionRequest(type, id) {
+  const key = `${type}:${id}`;
+  if (conversionRequestsInFlight.has(key)) return null;
+  conversionRequestsInFlight.add(key);
+  return key;
+}
+
+function endConversionRequest(key) {
+  conversionRequestsInFlight.delete(key);
+}
+
 async function convertQuoteToInvoice(id) {
+  const conversionKey = beginConversionRequest('quote', id);
+  if (!conversionKey) return;
   try {
     const q = await api(`quotes/${id}/`);
     if (q.has_active_sales_order || q.has_active_direct_invoice ||
@@ -16929,10 +16973,15 @@ async function convertQuoteToInvoice(id) {
     location.hash = '#/sales/invoices';
   } catch (e) {
     toast(e.message, 'err');
+    if (e.status === 409) refresh();
+  } finally {
+    endConversionRequest(conversionKey);
   }
 }
 
 async function convertQuoteToSalesOrder(id) {
+  const conversionKey = beginConversionRequest('quote', id);
+  if (!conversionKey) return;
   try {
     const q = await api(`quotes/${id}/`);
     if (q.has_active_sales_order || q.has_active_direct_invoice ||
@@ -16957,6 +17006,9 @@ async function convertQuoteToSalesOrder(id) {
     }, 150);
   } catch (e) {
     toast(e.message, 'err');
+    if (e.status === 409) refresh();
+  } finally {
+    endConversionRequest(conversionKey);
   }
 }
 
@@ -17135,9 +17187,9 @@ async function viewQuoteDetail(id) {
             ${q.status === 'declined' ? `
               <span class="pastel-chip chip-rose" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-ban"></i> Quote Declined (Cannot be converted)</span>
             ` : (q.has_active_direct_invoice || q.converted_to_invoice_number) ? `
-              <span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Invoice ${esc(q.converted_to_invoice_number || '')}</span>
+              ${q.converted_to_invoice_id ? `<button type="button" class="pastel-chip chip-indigo" id="btn-q-open-linked" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Invoice ${esc(q.converted_to_invoice_number || '')}</button>` : `<span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Invoice ${esc(q.converted_to_invoice_number || '')}</span>`}
             ` : (q.has_active_sales_order || q.converted_to_sales_order_number) ? `
-              <span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Sales Order ${esc(q.converted_to_sales_order_number || '')}</span>
+              ${q.converted_to_sales_order_id ? `<button type="button" class="pastel-chip chip-indigo" id="btn-q-open-linked" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Sales Order ${esc(q.converted_to_sales_order_number || '')}</button>` : `<span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Sales Order ${esc(q.converted_to_sales_order_number || '')}</span>`}
             ` : `
               ${q.status === 'draft' ? `<button type="button" class="btn" id="btn-q-mark-sent"><i class="fa-solid fa-paper-plane"></i> Mark Sent</button>` : ''}
               ${q.status === 'sent' ? `<button type="button" class="btn" id="btn-q-mark-viewed"><i class="fa-solid fa-eye"></i> Mark as Viewed</button>` : ''}
@@ -17164,6 +17216,15 @@ async function viewQuoteDetail(id) {
     };
     $('#btn-q-sign')?.addEventListener('click', triggerQuoteSign);
     $('#q-detail-sig-box')?.addEventListener('click', triggerQuoteSign);
+    $('#btn-q-open-linked')?.addEventListener('click', () => {
+      Modal.close();
+      if (q.converted_to_sales_order_id) {
+        viewSalesOrderDetail(q.converted_to_sales_order_id);
+      } else if (q.converted_to_invoice_id) {
+        location.hash = '#/sales/invoices';
+        setTimeout(() => docMasterDetail($('#pg'), 'invoices', q.converted_to_invoice_id), 100);
+      }
+    });
 
     $('#btn-view-edit-q')?.addEventListener('click', () => {
       Modal.close();
@@ -17357,7 +17418,8 @@ async function viewSalesOrderDetail(id) {
               <button type="button" class="btn" id="btn-so-check-stock"><i class="fa-solid fa-boxes-stacked"></i> Check Stock</button>
               <button type="button" class="btn" id="btn-so-to-po"><i class="fa-solid fa-file-lines"></i> Convert to PO</button>
               <button type="button" class="btn" id="btn-so-to-challan"><i class="fa-solid fa-truck-ramp-box"></i> Delivery Challan</button>
-              <button type="button" class="btn p" id="btn-so-to-inv" ${so.has_linked_invoice ? `disabled aria-disabled="true" title="Already converted to Invoice ${esc(so.converted_to_invoice_number || '')}."` : ''} style="background:#059669;border:none;${so.has_linked_invoice ? 'opacity:.55;cursor:not-allowed;' : ''}">
+              ${so.has_linked_invoice && so.converted_to_invoice_id ? `<button type="button" class="btn" id="btn-so-open-linked-invoice">Open Invoice ${esc(so.converted_to_invoice_number || '')}</button>` : ''}
+              <button type="button" class="btn p" id="btn-so-to-inv" ${so.has_linked_invoice ? `disabled aria-disabled="true" title="${esc(so.conversion_unavailable_reason || `This Sales Order has already been converted into Invoice ${so.converted_to_invoice_number || ''}. Further conversion is not permitted.`)}"` : ''} style="background:#059669;border:none;${so.has_linked_invoice ? 'opacity:.55;cursor:not-allowed;' : ''}">
                 <i class="fa-solid fa-file-invoice"></i> ${so.has_linked_invoice ? `Invoice ${esc(so.converted_to_invoice_number || '')}` : 'Convert to Invoice'}
               </button>
             ` : ''}
@@ -17376,6 +17438,11 @@ async function viewSalesOrderDetail(id) {
     };
     $('#btn-so-sign')?.addEventListener('click', triggerSoSign);
     $('#so-detail-sig-box')?.addEventListener('click', triggerSoSign);
+    $('#btn-so-open-linked-invoice')?.addEventListener('click', () => {
+      Modal.close();
+      location.hash = '#/sales/invoices';
+      setTimeout(() => docMasterDetail($('#pg'), 'invoices', so.converted_to_invoice_id), 100);
+    });
 
     $('#btn-view-edit-so')?.addEventListener('click', () => {
       Modal.close();
@@ -17434,6 +17501,10 @@ async function viewSalesOrderDetail(id) {
       } catch (err) { toast(err.message, 'err'); }
     });
     $('#btn-so-to-inv')?.addEventListener('click', async () => {
+      const conversionKey = beginConversionRequest('sales-order', so.id);
+      if (!conversionKey) return;
+      const conversionButton = $('#btn-so-to-inv');
+      if (conversionButton) conversionButton.disabled = true;
       try {
         const res = await api(`sales-orders/${so.id}/convert-to-invoice/`, { method: 'POST', body: {} });
         toast(`Sales Order ${so.number} converted to Invoice ${res.number || ''}!`, 'ok');
@@ -17442,7 +17513,13 @@ async function viewSalesOrderDetail(id) {
         setTimeout(() => {
           if (typeof docMasterDetail === 'function') docMasterDetail($('#pg'), 'invoices', res.id || res.invoice_id);
         }, 100);
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        toast(err.message, 'err');
+        if (err.status === 409) refresh();
+      } finally {
+        endConversionRequest(conversionKey);
+        if (conversionButton && conversionButton.isConnected) conversionButton.disabled = false;
+      }
     });
     $('#btn-so-mark-confirmed')?.addEventListener('click', async () => {
       try {

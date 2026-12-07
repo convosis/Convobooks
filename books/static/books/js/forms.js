@@ -19345,9 +19345,6 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
       } else {
         saved = await api('sales-orders/', { method: 'POST', body: payload });
         toast(`Sales Order ${saved.number} created successfully!`, 'ok');
-        if (srcQuote) {
-          api(`quotes/${srcQuote.id}/action/accept/`).catch(() => {});
-        }
       }
 
       if (onDone) onDone(saved);
