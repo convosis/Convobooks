@@ -311,6 +311,9 @@ class Phase3ReportsTestCase(TestCase):
         self.assertEqual(report['profit_before_tax'], Decimal('450.00'))
         self.assertEqual(report['profit_after_tax'], Decimal('450.00'))
         self.assertEqual(report['categorized_expenses']['employee_benefits'][0]['amount'], Decimal('200.00'))
+        self.assertEqual(report['income_accounts'], report['income'])
+        self.assertEqual(report['expense_accounts'], report['operating_expenses'])
+        self.assertTrue(report['cogs_rows'])
 
         trial_balance = services.trial_balance_report(today, include_zero=False, org=self.org)
         sales_row = next(row for row in trial_balance['accounts'] if row['id'] == sales.pk)
@@ -319,6 +322,8 @@ class Phase3ReportsTestCase(TestCase):
 
         balance_sheet = services.balance_sheet_report(today, org=self.org)
         self.assertEqual(balance_sheet['total_assets'], balance_sheet['total_liabilities_and_equity'])
+        for row in balance_sheet['assets'] + balance_sheet['liabilities'] + balance_sheet['equity']:
+            self.assertEqual(row['balance'], row['amount'])
 
     def test_report_catalog_visibility_persists_without_disabling_report_api(self):
         catalog = self.client.get('/api/reports/catalog/')

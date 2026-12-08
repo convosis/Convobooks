@@ -14568,14 +14568,24 @@ function reportsCenterPage(root) {
       </div>
     </div>
     <div style="display:grid;grid-template-columns:minmax(180px,230px) minmax(0,1fr);gap:14px;align-items:start;">
-      <aside class="card" id="reportsCategorySidebar" aria-label="Report categories" style="padding:12px 14px;"></aside>
+      <aside class="card" aria-label="Report navigation" style="padding:12px 14px;">
+        <nav id="reportsPrimaryNav" style="border-bottom:1px solid var(--bd-glass-subtle);padding-bottom:10px;margin-bottom:10px;">
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-house" style="width:18px;"></i> Home</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-star" style="width:18px;"></i> Favorites</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-user-group" style="width:18px;"></i> Shared Reports</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-user" style="width:18px;"></i> My Reports</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-clock" style="width:18px;"></i> Scheduled Reports</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-chart-line" style="width:18px;"></i> Advanced Analytics</button>
+        </nav>
+        <div id="reportsCategorySidebar"></div>
+      </aside>
       <section class="card" style="padding:0;overflow:hidden;">
         <div style="padding:14px 18px;border-bottom:1px solid var(--bd-glass-subtle);font-size:17px;font-weight:700;">
           All Reports <span class="pastel-chip chip-sky" id="reportsCatalogCount" style="margin-left:6px;">0</span>
         </div>
         <div class="tw">
           <table style="width:100%;min-width:640px;">
-            <thead><tr><th>Report Name</th><th>Report Category</th><th>Created By</th><th>Last Viewed</th></tr></thead>
+            <thead><tr><th>Report Name</th><th>Report Category</th><th>Created By</th><th>Last Visited</th></tr></thead>
             <tbody id="reportsCatalogRows"><tr><td colspan="4">${spinner}</td></tr></tbody>
           </table>
         </div>

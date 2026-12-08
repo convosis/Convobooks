@@ -10729,82 +10729,79 @@ async function cashFlowPage(root) {
 }
 
 function reportsCenterPage(root) {
-  const reportingCards = [
-    { title: 'Stock Movement', sub: 'Comprehensive stock movement history, transfers, stock in/out, and warehouse tracking', href: '#/reports/stock-movement', icon: '🔄' },
-    { title: 'Inventory Summary', sub: 'Integrated stock summary with opening, inward, outward, transfers, and total valuation', href: '#/reports/inventory-summary', icon: '📦' },
-    { title: 'Stock In Report', sub: 'Detailed breakdown of all inbound stock from purchases, sales returns, and positive adjustments', href: '#/reports/stock-in-report', icon: '📥' },
-    { title: 'Stock Out Report', sub: 'Complete register of stock dispatched for invoices, purchase returns, and negative adjustments', href: '#/reports/stock-out-report', icon: '📤' },
-    { title: 'Stock Transfer Report', sub: 'Inter-warehouse stock relocation records with source and destination warehouse audit', href: '#/reports/stock-transfer-report', icon: '🚚' },
-    { title: 'Opening Stock Report', sub: 'Product-wise and warehouse-wise opening stock balances, quantities, rates, and values', href: '#/reports/opening-stock-report', icon: '📋' },
-    { title: 'Stock in Hand Report', sub: 'Available stock balances, closing quantities, and stock valuation per warehouse and product', href: '#/reports/stock-in-hand-report', icon: '📊' },
-  ];
-
-  const financialCards = [
-    { title: 'Business Overview (P&L)', sub: 'Gross profit, operating margin, net profit breakdown', href: '#/reports/business-overview', icon: '📈' },
-    { title: 'Trial Balance', sub: 'Checks whether total debits and credits match in the trial balance.', href: '#/reports/accounting-reports', icon: '⚖️' },
-    { title: 'Statement of Cash Flows', sub: 'Operating, investing, and financing cash flows', href: '#/reports/cash-flow-reports', icon: '💸' },
-    { title: 'Sales Reports by Customer', sub: 'Customer-wise turnover and GST breakdown', href: '#/reports/sales-reports', icon: '👥' },
-    { title: 'Purchases Reports by Vendor', sub: 'Vendor bill volume and expenditure trends', href: '#/reports/purchase-reports', icon: '🛒' },
-    { title: 'Accounts Receivable Aging', sub: 'Outstanding invoices bucketed by overdue duration', href: '#/reports/receivables', icon: '⏳' },
-    { title: 'Accounts Payable Aging', sub: 'Vendor payables classified by payment terms', href: '#/reports/payables', icon: '📅' },
-    { title: 'Statutory GST Reports', sub: 'GSTR-1, GSTR-3B, and Input Tax Credit returns', href: '#/reports/tax-reports', icon: '🏛️' },
-  ];
-
   root.innerHTML = `
     <div class="bc">Home / Reports</div>
-    <div class="hd">
-      <div>
-        <div style="display:flex;align-items:center;gap:10px;">
-          <h1 style="margin:0;">Reports Center</h1>
-          <span class="pastel-chip chip-sky" style="font-weight:700;font-size:12px;padding:3px 10px;">Reporting</span>
-        </div>
-        <div class="sub" style="margin-top:4px;">Enterprise stock movements, inventory traceability, and financial accounting reports</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 16px;">
+      <h1 style="margin:0;font-size:22px;">Reports Center</h1>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <input type="search" class="in" id="reportsCatalogSearch" placeholder="Search reports" aria-label="Search reports" style="min-width:220px;">
+        <button type="button" class="btn p" id="createReportDisabled" title="Custom report creation is not available in this workspace">Create New Report</button>
       </div>
     </div>
-
-    <!-- Reporting Section (Inventory & Stock Movement) -->
-    <div style="margin-top:20px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;border-bottom:1px solid var(--border);padding-bottom:8px;">
-        <div style="display:flex;align-items:center;gap:8px;">
-          <h2 style="font-size:15px;font-weight:700;margin:0;color:var(--tx);">Inventory & Stock Movement</h2>
-          <span class="pastel-chip chip-sky" style="font-size:11px;font-weight:700;">Reporting</span>
+    <div style="display:grid;grid-template-columns:minmax(180px,230px) minmax(0,1fr);gap:14px;align-items:start;">
+      <aside class="card" aria-label="Report navigation" style="padding:12px 14px;">
+        <nav style="border-bottom:1px solid var(--bd-glass-subtle);padding-bottom:10px;margin-bottom:10px;">
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-house" style="width:18px;"></i> Home</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-star" style="width:18px;"></i> Favorites</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-user-group" style="width:18px;"></i> Shared Reports</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-user" style="width:18px;"></i> My Reports</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-clock" style="width:18px;"></i> Scheduled Reports</button>
+          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-chart-line" style="width:18px;"></i> Advanced Analytics</button>
+        </nav>
+        <div id="reportsCategorySidebar"></div>
+      </aside>
+      <section class="card" style="padding:0;overflow:hidden;">
+        <div style="padding:14px 18px;border-bottom:1px solid var(--bd-glass-subtle);font-size:17px;font-weight:700;">
+          All Reports <span class="pastel-chip chip-sky" id="reportsCatalogCount" style="margin-left:6px;">0</span>
         </div>
-        <span style="font-size:12px;color:var(--tx-muted);">7 Reports</span>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;">
-        ${reportingCards.map(c => `
-          <a href="${c.href}" class="card" style="padding:16px 18px;display:flex;align-items:flex-start;gap:14px;text-decoration:none;transition:transform 0.15s,box-shadow 0.15s;border:1px solid var(--border);">
-            <div style="font-size:24px;flex-shrink:0;">${c.icon}</div>
-            <div>
-              <div style="font-weight:700;color:var(--tx);font-size:14px;margin-bottom:3px;display:flex;align-items:center;gap:6px;">
-                ${esc(c.title)}
-              </div>
-              <div class="sub" style="font-size:12px;line-height:1.4;">${esc(c.sub)}</div>
-            </div>
-          </a>
-        `).join('')}
-      </div>
-    </div>
-
-    <!-- Financial Statements Section -->
-    <div style="margin-top:28px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;border-bottom:1px solid var(--border);padding-bottom:8px;">
-        <h2 style="font-size:15px;font-weight:700;margin:0;color:var(--tx);">Financial & Management Statements</h2>
-        <span style="font-size:12px;color:var(--tx-muted);">Accounting & Tax</span>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;">
-        ${financialCards.map(c => `
-          <a href="${c.href}" class="card" style="padding:16px 18px;display:flex;align-items:flex-start;gap:14px;text-decoration:none;transition:transform 0.15s,box-shadow 0.15s;border:1px solid var(--border);">
-            <div style="font-size:24px;flex-shrink:0;">${c.icon}</div>
-            <div>
-              <div style="font-weight:700;color:var(--tx);font-size:14px;margin-bottom:3px;">${esc(c.title)}</div>
-              <div class="sub" style="font-size:12px;line-height:1.4;">${esc(c.sub)}</div>
-            </div>
-          </a>
-        `).join('')}
-      </div>
+        <div class="tw">
+          <table style="width:100%;min-width:640px;">
+            <thead><tr><th>Report Name</th><th>Report Category</th><th>Created By</th><th>Last Visited</th></tr></thead>
+            <tbody id="reportsCatalogRows"><tr><td colspan="4">${spinner}</td></tr></tbody>
+          </table>
+        </div>
+      </section>
     </div>
   `;
+  const search = $('#reportsCatalogSearch', root);
+  const categorySidebar = $('#reportsCategorySidebar', root);
+  const rows = $('#reportsCatalogRows', root);
+  let catalog = [];
+  let reportCategories = [];
+  let activeCategory = '';
+  function drawCatalog() {
+    const query = search.value.trim().toLocaleLowerCase();
+    const visible = catalog.filter(report =>
+      (!activeCategory || report.category === activeCategory) &&
+      (!query || `${report.name} ${report.category}`.toLocaleLowerCase().includes(query))
+    );
+    $('#reportsCatalogCount', root).textContent = String(visible.length);
+    rows.innerHTML = visible.length
+      ? visible.map(report => `<tr><td><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></td><td>${esc(report.category)}</td><td>${esc(report.created_by || 'System Generated')}</td><td>—</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No enabled reports match this search.</td></tr>';
+    categorySidebar.innerHTML = `<button type="button" class="btn ${activeCategory ? '' : 'p'}" data-report-category="" style="width:100%;text-align:left;margin-bottom:6px;">All Reports</button>` +
+      reportCategories.map(category =>
+        `<button type="button" class="btn ${activeCategory === category ? 'p' : ''}" data-report-category="${esc(category)}" style="width:100%;display:flex;justify-content:space-between;text-align:left;margin:3px 0;"><span>${esc(category)}</span><span class="sub">${catalog.filter(report => report.category === category).length}</span></button>`
+      ).join('');
+  }
+  search.addEventListener('input', drawCatalog);
+  categorySidebar.addEventListener('click', event => {
+    const button = event.target.closest('[data-report-category]');
+    if (!button) return;
+    activeCategory = button.dataset.reportCategory;
+    drawCatalog();
+  });
+  $('#createReportDisabled', root).addEventListener('click', () =>
+    toast('Custom report creation is not available in this workspace', 'err')
+  );
+  api('reports/catalog/').then(response => {
+    if (!root.isConnected) return;
+    catalog = response.reports || [];
+    reportCategories = response.categories || [];
+    drawCatalog();
+  }).catch(error => {
+    if (root.isConnected) rows.innerHTML = `<tr><td colspan="4">${errBox(error.message || 'Could not load reports.', true)}</td></tr>`;
+  });
 }
 
 async function reportTablePage(root, reportName, title, bc) {

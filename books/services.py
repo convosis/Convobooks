@@ -5309,15 +5309,18 @@ def profit_and_loss_report(start, end, org=None, business_location=None):
         'start': start,
         'end': end,
         'income': income_rows,
+        'income_accounts': income_rows,
         'revenue_from_operations': operating_income_rows,
         'total_revenue_from_operations': tot_operating_income,
         'other_income': other_income_rows,
         'total_other_income': tot_other_income,
         'total_income': tot_income,
         'cogs': cogs_rows,
+        'cogs_rows': cogs_rows,
         'total_cogs': tot_cogs,
         'gross_profit': gross_profit,
         'operating_expenses': expense_rows,
+        'expense_accounts': expense_rows,
         'total_operating_expenses': tot_expenses,
         'categorized_expenses': categorized_expenses,
         'current_tax_expense': current_tax_rows,
@@ -5360,21 +5363,24 @@ def balance_sheet_report(as_of_date=None, org=None, business_location=None):
             if val != 0:
                 assets.append({
                     'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type,
-                    'statement_section': _balance_sheet_statement_section(acc), 'amount': val,
+                    'statement_section': _balance_sheet_statement_section(acc),
+                    'amount': val, 'balance': val,
                 })
         elif acc.account_type == 'liability':
             val = c_sum - d_sum
             if val != 0:
                 liabilities.append({
                     'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type,
-                    'statement_section': _balance_sheet_statement_section(acc), 'amount': val,
+                    'statement_section': _balance_sheet_statement_section(acc),
+                    'amount': val, 'balance': val,
                 })
         elif acc.account_type == 'equity':
             val = c_sum - d_sum
             if val != 0:
                 equity.append({
                     'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type,
-                    'statement_section': _balance_sheet_statement_section(acc), 'amount': val,
+                    'statement_section': _balance_sheet_statement_section(acc),
+                    'amount': val, 'balance': val,
                 })
 
     
@@ -5390,7 +5396,7 @@ def balance_sheet_report(as_of_date=None, org=None, business_location=None):
         equity.append({
             'code': '3150', 'name': 'Current Period Net Earnings',
             'sub_type': 'retained_earnings', 'statement_section': 'shareholders_funds',
-            'amount': net_earnings,
+            'amount': net_earnings, 'balance': net_earnings,
         })
 
     tot_assets = sum((a['amount'] for a in assets), Decimal('0.00'))

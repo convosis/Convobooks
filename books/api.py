@@ -7691,8 +7691,16 @@ class StockAdjustmentResource(StockMovementResource):
         if account_value.isdigit():
             account_qs = account_qs.filter(pk=int(account_value))
         else:
+            aliases = {
+                'inventory adjustment': ('Inventory Stock Adjustment', '6080'),
+                'stock adjustment': ('Inventory Stock Adjustment', '6080'),
+            }
+            alias_name, alias_code = aliases.get(account_value.lower(), (account_value, account_value))
             account_qs = account_qs.filter(
-                Q(name__iexact=account_value) | Q(code__iexact=account_value)
+                Q(name__iexact=alias_name)
+                | Q(name__iexact=account_value)
+                | Q(code__iexact=alias_code)
+                | Q(code__iexact=account_value)
             )
         account = account_qs.first()
         if not account:
