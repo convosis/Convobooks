@@ -428,6 +428,7 @@ function route() {
   }
 
   const pg = $('#pg'), root = document.createElement('div');
+  pg.classList.remove('reports-center-page');
   pg.replaceChildren(root);
   drawNav(h);
   document.body.classList.remove('mo');

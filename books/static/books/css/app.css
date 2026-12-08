@@ -596,6 +596,102 @@ body.modal-open {
   flex: 1;
   overflow-y: auto;
 }
+
+#pg.reports-center-page {
+  height: calc(100dvh - 50px);
+  max-height: calc(100dvh - 50px);
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+
+.reports-center-shell {
+  height: calc(100dvh - 82px);
+  max-height: calc(100dvh - 82px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.reports-center-header {
+  flex: 0 0 auto;
+}
+
+.reports-center-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  align-items: stretch !important;
+}
+
+.reports-navigation-scroll {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+
+.reports-list-card {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.reports-list-heading {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+  background: var(--surface-glass-solid, rgba(255,255,255,.94));
+}
+
+.reports-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+
+.reports-list-scroll table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.reports-list-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface-glass-solid, #fff);
+  border-bottom: 1px solid var(--bd);
+}
+
+@media (max-width: 900px) {
+  #pg.reports-center-page {
+    height: calc(100dvh - 50px);
+    padding: 12px;
+  }
+  .reports-center-grid {
+    grid-template-columns: 180px minmax(0, 1fr) !important;
+  }
+}
+
+@media (max-width: 640px) {
+  #pg.reports-center-page {
+    height: calc(100dvh - 50px);
+  }
+  .reports-center-grid {
+    grid-template-columns: 150px minmax(520px, 1fr) !important;
+    overflow-x: auto;
+  }
+  .reports-center-header {
+    align-items: flex-start;
+  }
+}
 .doc-row-card {
   padding: 12px 14px;
   border-bottom: 1px solid var(--bd-glass-subtle);

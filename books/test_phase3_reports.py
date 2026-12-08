@@ -3,6 +3,7 @@ import io
 from datetime import timedelta
 from decimal import Decimal
 import openpyxl
+from pathlib import Path
 
 from django.contrib.auth.models import User
 from django.core import mail
@@ -379,6 +380,30 @@ class Phase3ReportsTestCase(TestCase):
                     for cell in row:
                         if isinstance(cell.value, str) and cell.value.startswith('='):
                             self.assertNotIn('!', cell.value)
+
+    def test_reports_center_independent_scroll_layout_is_mirrored(self):
+        project_root = Path(__file__).resolve().parent.parent
+        js_paths = (
+            project_root / 'books' / 'static' / 'books' / 'js' / 'pages.js',
+            project_root / 'frontend' / 'js' / 'pages.js',
+        )
+        css_paths = (
+            project_root / 'books' / 'static' / 'books' / 'css' / 'app.css',
+            project_root / 'frontend' / 'css' / 'app.css',
+        )
+        for js_path in js_paths:
+            content = js_path.read_text(encoding='utf-8')
+            self.assertIn('reports-center-page', content)
+            self.assertIn('reports-navigation-scroll', content)
+            self.assertIn('reports-list-scroll', content)
+            self.assertIn('reports-list-heading', content)
+            self.assertIn('APP.reportsCenterState', content)
+        for css_path in css_paths:
+            content = css_path.read_text(encoding='utf-8')
+            self.assertIn('overscroll-behavior-y: contain', content)
+            self.assertIn('position: sticky', content)
+            self.assertIn('.reports-navigation-scroll', content)
+            self.assertIn('.reports-list-scroll', content)
 
     def test_report_catalog_visibility_persists_without_disabling_report_api(self):
         catalog = self.client.get('/api/reports/catalog/')

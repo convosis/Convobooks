@@ -10849,17 +10849,20 @@ async function cashFlowPage(root) {
 }
 
 function reportsCenterPage(root) {
+  document.querySelector('#pg')?.classList.add('reports-center-page');
+  APP.reportsCenterState = APP.reportsCenterState || { activeCategory: '', query: '', sidebarTop: 0, listTop: 0 };
   root.innerHTML = `
+  <div class="reports-center-shell">
     <div class="bc">Home / Reports</div>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 16px;">
+    <div class="reports-center-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 16px;">
       <h1 style="margin:0;font-size:22px;">Reports Center</h1>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <input type="search" class="in" id="reportsCatalogSearch" placeholder="Search reports" aria-label="Search reports" style="min-width:220px;">
         <button type="button" class="btn p" id="createReportDisabled" title="Custom report creation is not available in this workspace">Create New Report</button>
       </div>
     </div>
-    <div style="display:grid;grid-template-columns:minmax(180px,230px) minmax(0,1fr);gap:14px;align-items:start;">
-      <aside class="card" aria-label="Report navigation" style="padding:12px 14px;">
+    <div class="reports-center-grid" style="display:grid;grid-template-columns:minmax(180px,230px) minmax(0,1fr);gap:14px;">
+      <aside class="card reports-navigation-scroll" aria-label="Report navigation" style="padding:12px 14px;">
         <nav id="reportsPrimaryNav" style="border-bottom:1px solid var(--bd-glass-subtle);padding-bottom:10px;margin-bottom:10px;">
           <button type="button" class="btn" data-report-nav="home" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-house" style="width:18px;"></i> Home</button>
           <button type="button" class="btn" data-report-nav="favorites" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-star" style="width:18px;"></i> Favorites</button>
@@ -10870,11 +10873,11 @@ function reportsCenterPage(root) {
         </nav>
         <div id="reportsCategorySidebar"></div>
       </aside>
-      <section class="card" style="padding:0;overflow:hidden;">
-        <div style="padding:14px 18px;border-bottom:1px solid var(--bd-glass-subtle);font-size:17px;font-weight:700;">
+      <section class="card reports-list-card" style="padding:0;">
+        <div class="reports-list-heading" style="padding:14px 18px;border-bottom:1px solid var(--bd-glass-subtle);font-size:17px;font-weight:700;">
           All Reports <span class="pastel-chip chip-sky" id="reportsCatalogCount" style="margin-left:6px;">0</span>
         </div>
-        <div class="tw">
+        <div class="tw reports-list-scroll">
           <table style="width:100%;min-width:640px;">
             <thead><tr><th>Report Name</th><th>Report Category</th><th>Created By</th><th>Last Visited</th></tr></thead>
             <tbody id="reportsCatalogRows"><tr><td colspan="4">${spinner}</td></tr></tbody>
@@ -10882,15 +10885,31 @@ function reportsCenterPage(root) {
         </div>
       </section>
     </div>
+  </div>
   `;
   const search = $('#reportsCatalogSearch', root);
   const categorySidebar = $('#reportsCategorySidebar', root);
   const rows = $('#reportsCatalogRows', root);
+  const navigationScroll = root.querySelector('.reports-navigation-scroll');
+  const listScroll = root.querySelector('.reports-list-scroll');
   let catalog = [];
   let reportCategories = [];
-  let activeCategory = '';
+  let activeCategory = APP.reportsCenterState.activeCategory || '';
+  search.value = APP.reportsCenterState.query || '';
+  requestAnimationFrame(() => {
+    if (navigationScroll) navigationScroll.scrollTop = APP.reportsCenterState.sidebarTop || 0;
+    if (listScroll) listScroll.scrollTop = APP.reportsCenterState.listTop || 0;
+  });
+  navigationScroll?.addEventListener('scroll', () => {
+    APP.reportsCenterState.sidebarTop = navigationScroll.scrollTop;
+  }, { passive: true });
+  listScroll?.addEventListener('scroll', () => {
+    APP.reportsCenterState.listTop = listScroll.scrollTop;
+  }, { passive: true });
   function drawCatalog() {
     const query = search.value.trim().toLocaleLowerCase();
+    APP.reportsCenterState.query = search.value;
+    APP.reportsCenterState.activeCategory = activeCategory;
     const visible = catalog.filter(report =>
       (!activeCategory || report.category === activeCategory) &&
       (!query || `${report.name} ${report.category}`.toLocaleLowerCase().includes(query))
