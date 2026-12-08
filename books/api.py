@@ -58,6 +58,7 @@ from .features.module_gating import (
 )
 from .models import (
     Account, CustomAccountView, Attachment, AuditLog, BackgroundTask, BankAccount, BankFeedConnection,
+    AssemblyRecord, AssemblyRecordLine, Brand, CompositeItem, CompositeItemComponent, Manufacturer,
     StockTransfer, StockTransferLine,
     BankRule, BankStatementBatch, BankTransaction, BankDeposit, BankTransfer, BankReconciliation,
     Bill, BillAllocation, BillLine,
@@ -202,7 +203,8 @@ def _communication_body(request):
 
 CASHIER_ALLOWED_RESOURCES = {
     'customers', 'items', 'item_categories', 'quotes', 'invoices', 'payments_received',
-    'sales_orders', 'delivery_challans', 'price_lists', 'attachments'
+    'sales_orders', 'delivery_challans', 'price_lists', 'attachments',
+    'composite-items', 'assemblies'
 }
 
 def get_user_org(user, request=None):
@@ -332,6 +334,10 @@ def check_permission(request, allowed_roles=None, resource_name=None, action_nam
             'customers': ('contacts', 'customers'),
             'vendors': ('contacts', 'vendors'),
             'items': ('items', 'item'),
+            'composite-items': ('items', 'item'),
+            'assemblies': ('items', 'item'),
+            'manufacturers': ('items', 'item'),
+            'brands': ('items', 'item'),
             'adjustments': ('items', 'adjustments'),
             'stock-adjustments': ('items', 'adjustments'),
             'stock-transfers': ('items', 'transfers'),
@@ -2246,7 +2252,11 @@ class ItemResource(Resource):
             'reorder_level': c.number('reorder_level', lo=Decimal('0'), hi=Decimal('99999999'), places=3),
             'active': c.boolean('active', True),
             'image_data': c.text('image_data', max_len=2000000),
-            'tax_preference': c.choice('tax_preference', ['taxable', 'non_taxable', 'exempt', 'nil_rated'], 'taxable'),
+            'tax_preference': c.choice(
+                'tax_preference',
+                ['taxable', 'non_taxable', 'exempt', 'nil_rated', 'out_of_scope', 'non_gst_supply'],
+                'taxable',
+            ),
             'sales_account': c.text('sales_account', max_len=100) or 'Sales',
             'purchase_account': c.text('purchase_account', max_len=100) or 'Cost of Goods Sold',
             'inventory_account': c.text('inventory_account', max_len=100) or 'Inventory Asset',
@@ -2319,6 +2329,467 @@ class ItemResource(Resource):
         for k, v in out.items():
             setattr(obj, k, v)
         obj.save()
+
+
+class CompositeItemResource(ItemResource):
+    name = 'composite-items'
+    search_fields = ('name', 'sku', 'category', 'hsn_sac', 'warehouse_code')
+    csv_cols = [
+        ('Name', 'name'), ('Composition Type', 'composition_type'), ('SKU', 'sku'),
+        ('Stock on Hand', 'stock'), ('Reorder Level', 'reorder_level'),
+        ('Status', 'status'),
+    ]
+
+    def base_qs(self):
+        return Item.objects.select_related(
+            'warehouse', 'preferred_vendor', 'composite_profile__manufacturer',
+            'composite_profile__brand',
+        ).filter(composite_profile__isnull=False)
+
+    def filter_qs(self, qs, request):
+        qs = super().filter_qs(qs, request)
+        view = str(request.GET.get('view') or '').strip().lower()
+        composition_type = request.GET.get('composition_type')
+        if composition_type in (CompositeItem.ASSEMBLY, CompositeItem.KIT):
+            qs = qs.filter(composite_profile__composition_type=composition_type)
+        if view == 'ungrouped':
+            qs = qs.filter(category='')
+        elif view == 'active':
+            qs = qs.filter(active=True)
+        elif view == 'inactive':
+            qs = qs.filter(active=False)
+        elif view == 'assembly':
+            qs = qs.filter(composite_profile__composition_type=CompositeItem.ASSEMBLY)
+        elif view == 'kit':
+            qs = qs.filter(composite_profile__composition_type=CompositeItem.KIT)
+        elif view == 'low':
+            qs = qs.filter(
+                composite_profile__composition_type=CompositeItem.ASSEMBLY,
+                track_inventory=True,
+                reorder_level__gt=0,
+                stock__lte=F('reorder_level'),
+            )
+        return qs
+
+    def row(self, obj):
+        data = super().row(obj)
+        profile = obj.composite_profile
+        if profile.composition_type == CompositeItem.KIT:
+            data['stock'] = self._kit_available(profile)
+            data['available_stock'] = float(data['stock'])
+            data['status'] = (
+                'Inactive' if not obj.active
+                else 'Low stock' if obj.reorder_level and data['stock'] <= obj.reorder_level
+                else 'Active'
+            )
+        data.update({
+            'composition_type': profile.composition_type,
+            'composition_label': profile.get_composition_type_display(),
+            'returnable': profile.returnable,
+            'unit_group': profile.unit_group,
+            'length': profile.length,
+            'width': profile.width,
+            'height': profile.height,
+            'dimension_unit': profile.dimension_unit,
+            'weight': profile.weight,
+            'weight_unit': profile.weight_unit,
+            'manufacturer_id': profile.manufacturer_id,
+            'manufacturer_name': profile.manufacturer.name if profile.manufacturer else '',
+            'brand_id': profile.brand_id,
+            'brand_name': profile.brand.name if profile.brand else '',
+            'upc': profile.upc,
+            'ean': profile.ean,
+            'mpn': profile.mpn,
+            'isbn': profile.isbn,
+            'salesman': profile.salesman,
+            'track_bin_location': profile.track_bin_location,
+            'bin_location': profile.bin_location,
+            'purchase_description': profile.purchase_description,
+            'inter_state_gst_rate': profile.inter_state_gst_rate,
+            'inventory_tracking': profile.inventory_tracking,
+            'valuation_method': profile.valuation_method,
+            'components': [{
+                'id': line.pk,
+                'item_id': line.component_id,
+                'name': line.component.name,
+                'sku': line.component.sku,
+                'type': line.component.item_type,
+                'quantity': line.quantity,
+                'selling_price': line.component.selling_price,
+                'cost_price': line.component.purchase_price,
+                'image_data': line.component.image_data,
+                'unit': line.component.unit,
+                'stock': line.component.stock,
+                'track_inventory': line.component.track_inventory,
+            } for line in profile.components.select_related('component').all()],
+        })
+        return data
+
+    def _kit_available(self, profile):
+        return services.get_composite_available_stock(profile)
+
+    def _clean_profile_and_components(self, data, user, item=None):
+        org = get_user_org(user)
+        if not org:
+            raise ApiError(403, 'An organization is required to manage composite items.')
+        Organization.objects.select_for_update().get(pk=org.pk)
+        composition_type = str(data.get('composition_type') or '').strip().lower()
+        if composition_type not in (CompositeItem.ASSEMBLY, CompositeItem.KIT):
+            raise ApiError(400, 'Select Assembly Item or Kit Item.')
+
+        payload = dict(data)
+        payload['item_type'] = Item.GOODS
+        payload['track_inventory'] = composition_type == CompositeItem.ASSEMBLY
+        if payload.get('tax_preference') in (
+            'non_taxable', 'exempt', 'nil_rated', 'out_of_scope', 'non_gst_supply',
+        ):
+            payload['gst_rate'] = Decimal('0.00')
+        item_fields, opening_stock = ItemResource.clean(self, payload, instance=item, user=user)
+        if item_fields['item_type'] != Item.GOODS:
+            raise ApiError(400, 'Composite items must be inventory goods.')
+
+        def decimal_field(name, places=3, required=False, default=None):
+            raw = data.get(name, default)
+            if raw in (None, ''):
+                if required:
+                    raise ApiError(400, f'{name.replace("_", " ").title()} is required.')
+                return None
+            try:
+                value = Decimal(str(raw))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ApiError(400, f'{name.replace("_", " ").title()} must be a valid number.')
+            if not value.is_finite() or value < 0:
+                raise ApiError(400, f'{name.replace("_", " ").title()} cannot be negative.')
+            if value.as_tuple().exponent < -places:
+                raise ApiError(400, f'{name.replace("_", " ").title()} supports at most {places} decimal places.')
+            return value
+
+        profile_data = {
+            'composition_type': composition_type,
+            'returnable': bool(data.get('returnable', True)),
+            'unit_group': str(data.get('unit_group') or '')[:80],
+            'length': decimal_field('length'),
+            'width': decimal_field('width'),
+            'height': decimal_field('height'),
+            'dimension_unit': str(data.get('dimension_unit') or '')[:20],
+            'weight': decimal_field('weight'),
+            'weight_unit': str(data.get('weight_unit') or '')[:20],
+            'upc': str(data.get('upc') or '')[:60],
+            'ean': str(data.get('ean') or '')[:60],
+            'mpn': str(data.get('mpn') or '')[:100],
+            'isbn': str(data.get('isbn') or '')[:30],
+            'salesman': str(data.get('salesman') or '')[:120],
+            'track_bin_location': bool(data.get('track_bin_location', False)),
+            'bin_location': str(data.get('bin_location') or '')[:100],
+            'purchase_description': str(data.get('purchase_description') or ''),
+            'inter_state_gst_rate': decimal_field(
+                'inter_state_gst_rate', places=2,
+                default=item_fields['gst_rate'],
+            ) or Decimal('0.00'),
+            'inventory_tracking': str(data.get('inventory_tracking') or 'none'),
+            'valuation_method': str(data.get('valuation_method') or 'weighted_average'),
+        }
+        if profile_data['inter_state_gst_rate'] > 100:
+            raise ApiError(400, 'Inter-state tax rate must be between 0% and 100%.')
+        if profile_data['inventory_tracking'] not in ('none', 'serial', 'batch'):
+            raise ApiError(400, 'Select a supported inventory tracking method.')
+        if profile_data['valuation_method'] not in ('fifo', 'weighted_average'):
+            raise ApiError(400, 'Select FIFO or Weighted Average Cost.')
+        if profile_data['inventory_tracking'] != 'none':
+            raise ApiError(
+                409,
+                'Serial and batch tracking cannot be enabled until the inventory ledger supports tracked unit records.',
+            )
+        if profile_data['valuation_method'] == 'fifo':
+            raise ApiError(
+                409,
+                'FIFO costing cannot be enabled until the inventory ledger stores FIFO cost layers. Select Weighted Average Cost.',
+            )
+        if profile_data['inter_state_gst_rate'] != item_fields['gst_rate']:
+            raise ApiError(400, 'Intra-state and inter-state GST rates must match the configured GST slab.')
+
+        manufacturer_id = data.get('manufacturer_id') or None
+        brand_id = data.get('brand_id') or None
+        profile_data['manufacturer'] = None
+        profile_data['brand'] = None
+        if manufacturer_id:
+            profile_data['manufacturer'] = Manufacturer.objects.filter(
+                pk=manufacturer_id, organization=org,
+            ).first()
+            if not profile_data['manufacturer']:
+                raise ApiError(400, 'Select a manufacturer in this organization.')
+        if brand_id:
+            profile_data['brand'] = Brand.objects.filter(pk=brand_id, organization=org).first()
+            if not profile_data['brand']:
+                raise ApiError(400, 'Select a brand in this organization.')
+
+        raw_components = data.get('components')
+        if not isinstance(raw_components, list) or not raw_components or len(raw_components) > 100:
+            raise ApiError(400, 'Add between 1 and 100 associated items.')
+        component_rows = []
+        seen_ids = set()
+        for index, raw in enumerate(raw_components):
+            if not isinstance(raw, dict):
+                raise ApiError(400, f'Associated item row {index + 1} is invalid.')
+            raw_id = raw.get('item_id', raw.get('component_id'))
+            try:
+                component_id = int(raw_id)
+                quantity = Decimal(str(raw.get('quantity')))
+            except (TypeError, ValueError, InvalidOperation):
+                raise ApiError(400, f'Associated item row {index + 1} needs an item and valid quantity.')
+            if component_id in seen_ids:
+                raise ApiError(400, 'An associated item cannot be added more than once.')
+            seen_ids.add(component_id)
+            if item and component_id == item.pk:
+                raise ApiError(400, 'A composite item cannot contain itself.')
+            if not quantity.is_finite() or quantity <= 0 or quantity.as_tuple().exponent < -3:
+                raise ApiError(400, f'Associated item row {index + 1} quantity must be positive with at most 3 decimal places.')
+            component = Item.objects.filter(pk=component_id, organization=org, active=True).first()
+            if not component:
+                raise ApiError(400, f'Associated item row {index + 1} is not available in this organization.')
+            if (
+                composition_type == CompositeItem.ASSEMBLY
+                and CompositeItem.objects.filter(
+                    item_id=component.pk, composition_type=CompositeItem.KIT,
+                ).exists()
+            ):
+                raise ApiError(
+                    400,
+                    'Kit items cannot be used as assembly components because they do not hold independent stock.',
+                )
+            component_rows.append((component, quantity))
+
+        target_id = item.pk if item else None
+        if target_id:
+            def contains_target(component_id, path):
+                if component_id == target_id:
+                    return True
+                if component_id in path:
+                    raise ApiError(409, 'Existing composite definitions contain a circular reference.')
+                profile = CompositeItem.objects.filter(item_id=component_id).first()
+                if not profile:
+                    return False
+                return any(
+                    contains_target(child_id, path | {component_id})
+                    for child_id in profile.components.values_list('component_id', flat=True)
+                )
+            for component, _ in component_rows:
+                if contains_target(component.pk, set()):
+                    raise ApiError(400, 'Composite items cannot reference themselves directly or through another composite item.')
+        return org, item_fields, opening_stock, profile_data, component_rows
+
+    def _validate_account_references(self, org, item_fields):
+        aliases = {
+            'sales': ('4000', 'income'),
+            'sales revenue': ('4000', 'income'),
+            'cost of goods sold': ('5000', 'expense'),
+            'inventory asset': ('1300', 'asset'),
+        }
+        expectations = {
+            'sales_account': 'income',
+            'purchase_account': 'expense',
+            'inventory_account': 'asset',
+        }
+        for field, expected_type in expectations.items():
+            value = str(item_fields.get(field) or '').strip()
+            alias = aliases.get(value.lower())
+            account = (
+                Account.objects.filter(organization=org, code=alias[0]).first()
+                if alias else
+                Account.objects.filter(organization=org).filter(
+                    Q(code=value) | Q(name__iexact=value)
+                ).first()
+            )
+            if not account or account.account_type != expected_type:
+                raise ApiError(400, f'Select a valid {expected_type} account for {field.replace("_", " ")}.')
+
+    def create(self, data, user):
+        org, item_fields, opening_stock, profile_data, component_rows = self._clean_profile_and_components(data, user)
+        self._validate_account_references(org, item_fields)
+        item_fields['organization'] = org
+        item = Item.objects.create(**item_fields)
+        profile = CompositeItem.objects.create(item=item, **profile_data)
+        CompositeItemComponent.objects.bulk_create([
+            CompositeItemComponent(composite=profile, component=component, quantity=quantity, position=index)
+            for index, (component, quantity) in enumerate(component_rows)
+        ])
+        if opening_stock:
+            services.move_stock(
+                item.pk, opening_stock, 'opening', 'Opening stock',
+                timezone.localdate(), user, 'Opening stock',
+                warehouse=item.warehouse, warehouse_code=item.warehouse_code,
+            )
+        return item
+
+    def _has_transaction_history(self, item):
+        from .models import (
+            BillLine, CreditNoteLine, DeliveryChallanLine, InvoiceLine,
+            PurchaseOrderLine, QuoteLine, RetainerInvoiceLine,
+            SalesOrderLine, VendorCreditLine,
+        )
+        return any(model.objects.filter(item=item).exists() for model in (
+            InvoiceLine, BillLine, QuoteLine, SalesOrderLine, RetainerInvoiceLine,
+            DeliveryChallanLine, CreditNoteLine, PurchaseOrderLine, VendorCreditLine,
+        ))
+
+    def update(self, obj, data, user):
+        current_data = self.row(obj)
+        current_data['item_type'] = Item.GOODS
+        current_data['components'] = current_data['components']
+        current_data.update(data)
+        org, item_fields, _, profile_data, component_rows = self._clean_profile_and_components(
+            current_data, user, item=obj,
+        )
+        self._validate_account_references(org, item_fields)
+        profile = obj.composite_profile
+        old_components = list(profile.components.values_list('component_id', 'quantity'))
+        new_components = [(component.pk, quantity) for component, quantity in component_rows]
+        has_inventory_history = obj.movements.exists()
+        has_transaction_history = self._has_transaction_history(obj)
+        if profile.valuation_method != profile_data['valuation_method'] and has_inventory_history:
+            raise ApiError(409, 'Inventory valuation cannot be changed after stock transactions have been recorded.')
+        if profile.inventory_tracking != profile_data['inventory_tracking'] and has_inventory_history:
+            raise ApiError(409, 'Serial or batch tracking cannot be changed after stock transactions have been recorded.')
+        if old_components != new_components and has_transaction_history:
+            raise ApiError(409, 'Associated items cannot be changed after the composite item has been used in a transaction.')
+        if profile_data['composition_type'] != profile.composition_type and (
+            has_inventory_history or has_transaction_history or profile.assemblies.exists()
+        ):
+            raise ApiError(409, 'Assembly or Kit type cannot be changed after the item has transaction history.')
+
+        for field, value in item_fields.items():
+            setattr(obj, field, value)
+        obj.save()
+        for field, value in profile_data.items():
+            setattr(profile, field, value)
+        profile.save()
+        profile.components.all().delete()
+        CompositeItemComponent.objects.bulk_create([
+            CompositeItemComponent(composite=profile, component=component, quantity=quantity, position=index)
+            for index, (component, quantity) in enumerate(component_rows)
+        ])
+
+    def destroy(self, obj):
+        profile = obj.composite_profile
+        if (
+            profile.assemblies.exists()
+            or obj.movements.exists()
+            or self._has_transaction_history(obj)
+        ):
+            raise ApiError(409, 'Composite items with inventory or transaction history cannot be deleted.')
+        if CompositeItemComponent.objects.filter(component=obj).exists():
+            raise ApiError(409, 'Composite items used as components cannot be deleted.')
+        super().destroy(obj)
+
+    def action(self, request, obj, name):
+        if name != 'assemble':
+            raise ApiError(404, f'Unknown action "{name}".')
+        check_permission(request, resource_name=self.name, action_name='create')
+        data = body(request)
+        try:
+            on_date = datetime.date.fromisoformat(str(data.get('date') or timezone.localdate().isoformat())[:10])
+        except ValueError:
+            raise ApiError(400, 'Assembly date must be a valid ISO date.')
+        record = services.assemble_composite_item(
+            obj.composite_profile.pk,
+            data.get('quantity'),
+            on_date,
+            request.user,
+            warehouse_id=data.get('warehouse_id') or None,
+            notes=str(data.get('notes') or ''),
+            idempotency_key=(
+                request.headers.get('Idempotency-Key')
+                or request.headers.get('X-Idempotency-Key')
+                or data.get('idempotency_key', '')
+            ),
+        )
+        return j({
+            'assembly': AssemblyRecordResource().row(record),
+            'composite': self.detail(self.get_object(obj.pk, request)),
+        })
+
+
+class OrganizationNameResource(Resource):
+    model = Manufacturer
+    field_label = 'manufacturer'
+
+    def base_qs(self):
+        return self.model.objects.all()
+
+    def row(self, obj):
+        return {'id': obj.pk, 'name': obj.name}
+
+    def create(self, data, user):
+        org = get_user_org(user)
+        if not org:
+            raise ApiError(403, 'An organization is required.')
+        name = str(data.get('name') or '').strip()
+        if not name or len(name) > 120:
+            raise ApiError(400, f'Enter a valid {self.field_label} name (1-120 characters).')
+        if self.model.objects.filter(organization=org, name__iexact=name).exists():
+            raise ApiError(409, f'This {self.field_label} already exists.')
+        return self.model.objects.create(organization=org, name=name)
+
+class ManufacturerResource(OrganizationNameResource):
+    name = 'manufacturers'
+    model = Manufacturer
+    field_label = 'manufacturer'
+
+class BrandResource(OrganizationNameResource):
+    name = 'brands'
+    model = Brand
+    field_label = 'brand'
+
+
+class AssemblyRecordResource(Resource):
+    name = 'assemblies'
+    module_key = 'items'
+    model = AssemblyRecord
+    search_fields = ('number', 'composite__item__name', 'composite__item__sku')
+    default_ordering = ('-date', '-id')
+
+    def base_qs(self):
+        return AssemblyRecord.objects.select_related(
+            'composite__item', 'warehouse', 'journal', 'reversal_journal',
+        ).prefetch_related('lines__component')
+
+    def row(self, obj):
+        return {
+            'id': obj.pk,
+            'number': obj.number,
+            'date': obj.date,
+            'composite_item_id': obj.composite.item_id,
+            'composite_item_name': obj.composite.item.name,
+            'composition_type': obj.composite.composition_type,
+            'quantity': obj.quantity,
+            'warehouse_id': obj.warehouse_id,
+            'warehouse_name': obj.warehouse.name if obj.warehouse else '',
+            'status': obj.status,
+            'total_cost': obj.total_cost,
+            'notes': obj.notes,
+            'journal_id': obj.journal_id,
+            'reversal_journal_id': obj.reversal_journal_id,
+            'components': [{
+                'item_id': line.component_id,
+                'name': line.component.name,
+                'quantity': line.quantity,
+                'unit_cost': line.unit_cost,
+                'total_cost': line.total_cost,
+            } for line in obj.lines.all()],
+        }
+
+    def create(self, data, user):
+        raise ApiError(405, 'Create assemblies from a Composite Item.')
+
+    def action(self, request, obj, name):
+        if name not in ('reverse', 'reverse-assembly'):
+            raise ApiError(404, f'Unknown action "{name}".')
+        check_permission(request, resource_name=self.name, action_name='edit')
+        record = services.reverse_composite_assembly(
+            obj.pk, request.user, reason=str(body(request).get('reason') or ''),
+        )
+        return j(self.row(record))
+
 
 def _parse_tds_tax_rate(val):
     if not val:
@@ -15563,7 +16034,9 @@ class BillOfEntryResource(Resource):
 
 
 RESOURCES = {r.name: r for r in (
-    CustomerResource(), VendorResource(), ItemResource(), QuoteResource(), InvoiceResource(), RetainerInvoiceResource(), BillResource(),
+    CustomerResource(), VendorResource(), ItemResource(), CompositeItemResource(),
+    ManufacturerResource(), BrandResource(), AssemblyRecordResource(),
+    QuoteResource(), InvoiceResource(), RetainerInvoiceResource(), BillResource(),
     PaymentReceivedResource(), PaymentMadeResource(), StockMovementResource(), StockAdjustmentResource(),
     AccountResource(), CustomAccountViewResource(), JournalResource(), AuditLogResource(), CustomFieldResource(), WorkflowRuleResource(),
     WebhookConfigResource(), BankAccountResource(), BankTransactionResource(), BankDepositResource(),

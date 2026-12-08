@@ -325,6 +325,126 @@ class Item(models.Model):
     def __str__(self):
         return f'{self.name} ({self.sku})'
 
+class Manufacturer(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='manufacturers')
+    name = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'name'], name='unique_org_manufacturer_name'),
+        ]
+
+    def __str__(self):
+        return self.name
+
+class Brand(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='brands')
+    name = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'name'], name='unique_org_brand_name'),
+        ]
+
+    def __str__(self):
+        return self.name
+
+class CompositeItem(models.Model):
+    ASSEMBLY, KIT = 'assembly', 'kit'
+    TRACKING_CHOICES = [
+        ('none', 'None'),
+        ('serial', 'Track Serial Number'),
+        ('batch', 'Track Batches'),
+    ]
+    VALUATION_CHOICES = [
+        ('fifo', 'FIFO'),
+        ('weighted_average', 'Weighted Average Cost'),
+    ]
+
+    item = models.OneToOneField(Item, on_delete=models.CASCADE, related_name='composite_profile')
+    composition_type = models.CharField(max_length=10, choices=[(ASSEMBLY, 'Assembly'), (KIT, 'Kit')])
+    returnable = models.BooleanField(default=True)
+    unit_group = models.CharField(max_length=80, blank=True, default='')
+    length = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    width = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    height = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    dimension_unit = models.CharField(max_length=20, blank=True, default='')
+    weight = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    weight_unit = models.CharField(max_length=20, blank=True, default='')
+    manufacturer = models.ForeignKey(Manufacturer, null=True, blank=True, on_delete=models.SET_NULL, related_name='composite_items')
+    brand = models.ForeignKey(Brand, null=True, blank=True, on_delete=models.SET_NULL, related_name='composite_items')
+    upc = models.CharField(max_length=60, blank=True, default='')
+    ean = models.CharField(max_length=60, blank=True, default='')
+    mpn = models.CharField(max_length=100, blank=True, default='')
+    isbn = models.CharField(max_length=30, blank=True, default='')
+    salesman = models.CharField(max_length=120, blank=True, default='')
+    track_bin_location = models.BooleanField(default=False)
+    bin_location = models.CharField(max_length=100, blank=True, default='')
+    purchase_description = models.TextField(blank=True, default='')
+    inter_state_gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('18.00'))
+    inventory_tracking = models.CharField(max_length=10, choices=TRACKING_CHOICES, default='none')
+    valuation_method = models.CharField(max_length=20, choices=VALUATION_CHOICES, default='weighted_average')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'{self.item.name} ({self.get_composition_type_display()})'
+
+class CompositeItemComponent(models.Model):
+    composite = models.ForeignKey(CompositeItem, on_delete=models.CASCADE, related_name='components')
+    component = models.ForeignKey(Item, on_delete=models.PROTECT, related_name='composite_usages')
+    quantity = models.DecimalField(**QTY)
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['position', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['composite', 'component'], name='unique_composite_component'),
+            models.CheckConstraint(condition=models.Q(quantity__gt=0), name='composite_component_quantity_positive'),
+        ]
+
+class AssemblyRecord(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='assemblies')
+    composite = models.ForeignKey(CompositeItem, on_delete=models.PROTECT, related_name='assemblies')
+    number = models.CharField(max_length=60)
+    date = models.DateField()
+    quantity = models.DecimalField(**QTY)
+    warehouse = models.ForeignKey('Warehouse', null=True, blank=True, on_delete=models.PROTECT, related_name='assemblies')
+    status = models.CharField(max_length=12, choices=[('completed', 'Completed'), ('reversed', 'Reversed')], default='completed')
+    total_cost = models.DecimalField(default=Decimal('0.00'), **MONEY)
+    previous_purchase_price = models.DecimalField(default=Decimal('0.00'), **MONEY)
+    inventory_account = models.CharField(max_length=100, default='Inventory Asset')
+    notes = models.TextField(blank=True, default='')
+    idempotency_key = models.CharField(max_length=120, blank=True, default='')
+    journal = models.ForeignKey('Journal', null=True, blank=True, on_delete=models.PROTECT, related_name='assemblies')
+    reversal_journal = models.ForeignKey('Journal', null=True, blank=True, on_delete=models.PROTECT, related_name='assembly_reversals')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    reversed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'number'], name='unique_org_assembly_number'),
+            models.UniqueConstraint(
+                fields=['organization', 'idempotency_key'],
+                condition=~models.Q(idempotency_key=''),
+                name='unique_org_assembly_idempotency',
+            ),
+        ]
+
+class AssemblyRecordLine(models.Model):
+    assembly = models.ForeignKey(AssemblyRecord, on_delete=models.CASCADE, related_name='lines')
+    component = models.ForeignKey(Item, on_delete=models.PROTECT, related_name='assembly_record_lines')
+    quantity = models.DecimalField(**QTY)
+    unit_cost = models.DecimalField(default=Decimal('0.00'), **MONEY)
+    total_cost = models.DecimalField(default=Decimal('0.00'), **MONEY)
+    credit_account = models.CharField(max_length=100, blank=True, default='')
+
 class Document(models.Model):
     DRAFT, VOID = 'draft', 'void'
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='%(class)ss')
@@ -687,7 +807,8 @@ class StockMovement(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)
     KINDS = [('opening', 'Opening stock'), ('sale', 'Sale'), ('sale_void', 'Sale voided'),
              ('purchase', 'Purchase'), ('purchase_void', 'Purchase voided'), ('adjustment', 'Adjustment'),
-             ('transfer', 'Warehouse Transfer')]
+             ('transfer', 'Warehouse Transfer'), ('assembly', 'Assembly'),
+             ('assembly_void', 'Assembly reversed')]
     item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name='movements')
     date = models.DateField()
     adjusted_at = models.DateTimeField(null=True, blank=True)

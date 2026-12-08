@@ -3,7 +3,7 @@ import re
 import base64
 import calendar
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import hashlib
 import hmac
 import json
@@ -1674,13 +1674,61 @@ def stock_totals(doc):
     agg = {}
     for ln in doc.lines.select_related('item', 'warehouse'):
         it = ln.item
-        if it and it.item_type == Item.GOODS and it.track_inventory:
-            wh = ln.warehouse or it.warehouse
+        if not it:
+            continue
+        for stock_item, quantity in _expand_stock_requirements(it, ln.quantity):
+            wh = ln.warehouse or stock_item.warehouse
             wh_id = wh.pk if wh else None
-            wh_code = ln.warehouse_code or (wh.code if wh else it.warehouse_code)
-            key = (it.pk, wh_id, wh_code)
-            agg[key] = agg.get(key, Decimal('0')) + ln.quantity
+            wh_code = ln.warehouse_code or (wh.code if wh else stock_item.warehouse_code)
+            key = (stock_item.pk, wh_id, wh_code)
+            agg[key] = agg.get(key, Decimal('0')) + quantity
     return agg
+
+
+def _expand_stock_requirements(item, quantity, path=()):
+    from .models import CompositeItem, CompositeItemComponent
+
+    if item.pk in path:
+        raise ApiError(409, 'Composite item definitions contain a circular component reference.')
+    profile = CompositeItem.objects.filter(
+        item_id=item.pk, composition_type=CompositeItem.KIT,
+    ).first()
+    if profile:
+        requirements = []
+        components = CompositeItemComponent.objects.filter(
+            composite=profile,
+        ).select_related('component')
+        for row in components:
+            requirements.extend(_expand_stock_requirements(
+                row.component,
+                quantity * row.quantity,
+                path + (item.pk,),
+            ))
+        return requirements
+    if item.item_type == Item.GOODS and item.track_inventory:
+        return [(item, quantity)]
+    return []
+
+
+def get_composite_available_stock(profile):
+    if profile.composition_type != 'kit':
+        return profile.item.stock
+    requirements = _expand_stock_requirements(profile.item, Decimal('1'))
+    if not requirements:
+        return Decimal('0.000')
+    required_by_item = {}
+    items_by_id = {}
+    for component, quantity in requirements:
+        required_by_item[component.pk] = required_by_item.get(component.pk, Decimal('0')) + quantity
+        items_by_id[component.pk] = component
+    return min(
+        (
+            items_by_id[item_id].stock / quantity
+            for item_id, quantity in required_by_item.items()
+        ),
+        default=Decimal('0.000'),
+    ).quantize(Decimal('0.001'), rounding=ROUND_DOWN)
+
 
 def apply_stock(doc, sign, kind, user):
     for (item_id, wh_id, wh_code), qty in sorted(stock_totals(doc).items()):
@@ -1692,6 +1740,320 @@ def apply_stock(doc, sign, kind, user):
             warehouse=wh, warehouse_code=wcode,
             business_location=getattr(doc, 'business_location', None),
         )
+
+
+@transaction.atomic
+def assemble_composite_item(
+    composite_id, quantity, on_date, user, warehouse_id=None,
+    notes='', idempotency_key='',
+):
+    from .models import (
+        AssemblyRecord, AssemblyRecordLine, CompositeItem,
+        CompositeItemComponent, Item,
+    )
+
+    org = get_user_org(user)
+    if not org:
+        raise ApiError(403, 'An organization is required to assemble inventory.')
+    key = str(idempotency_key or '').strip()
+    if not key:
+        raise ApiError(400, 'An idempotency key is required to post an assembly.')
+    try:
+        quantity = Decimal(str(quantity))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ApiError(400, 'Assembly quantity must be a positive number.')
+    if not quantity.is_finite() or quantity <= 0 or quantity.as_tuple().exponent < -3:
+        raise ApiError(400, 'Assembly quantity must be greater than zero and use at most 3 decimal places.')
+    if warehouse_id in ('', None):
+        warehouse_id = None
+    else:
+        try:
+            warehouse_id = int(warehouse_id)
+        except (TypeError, ValueError):
+            raise ApiError(400, 'Select a valid warehouse.')
+
+    previous = AssemblyRecord.objects.filter(
+        organization=org, idempotency_key=key,
+    ).select_related('composite__item').first()
+    if previous:
+        expected_warehouse_id = warehouse_id or previous.composite.item.warehouse_id
+        if (
+            previous.composite_id != composite_id
+            or previous.quantity != quantity
+            or previous.date != on_date
+            or previous.warehouse_id != expected_warehouse_id
+        ):
+            raise ApiError(409, 'This idempotency key was already used for a different assembly.')
+        return previous
+
+    profile = CompositeItem.objects.select_for_update().select_related(
+        'item', 'manufacturer', 'brand',
+    ).filter(pk=composite_id, item__organization=org).first()
+    if not profile:
+        raise ApiError(404, 'Composite item not found.')
+    previous = AssemblyRecord.objects.filter(
+        organization=org, idempotency_key=key,
+    ).select_related('composite__item').first()
+    if previous:
+        expected_warehouse_id = warehouse_id or previous.composite.item.warehouse_id
+        if (
+            previous.composite_id != composite_id
+            or previous.quantity != quantity
+            or previous.date != on_date
+            or previous.warehouse_id != expected_warehouse_id
+        ):
+            raise ApiError(409, 'This idempotency key was already used for a different assembly.')
+        return previous
+    if profile.composition_type != CompositeItem.ASSEMBLY:
+        raise ApiError(409, 'Kit items are sold as component groups and cannot be assembled into stock.')
+    if profile.inventory_tracking != 'none':
+        raise ApiError(
+            409,
+            'Serial and batch assembly tracking is not available until the inventory ledger supports tracked unit records.',
+        )
+    if profile.valuation_method == 'fifo':
+        raise ApiError(
+            409,
+            'FIFO costing cannot be posted because existing stock movements do not store FIFO cost layers. Select Weighted Average Cost.',
+        )
+    check_transaction_lock(on_date, org=org, module='accountant')
+
+    warehouse = None
+    if warehouse_id:
+        warehouse = Warehouse.objects.filter(pk=warehouse_id, organization=org, active=True).first()
+        if not warehouse:
+            raise ApiError(400, 'Select an active warehouse in this organization.')
+    else:
+        warehouse = profile.item.warehouse
+
+    component_rows = list(
+        CompositeItemComponent.objects.filter(composite=profile)
+        .select_related('component').order_by('component_id')
+    )
+    if not component_rows:
+        raise ApiError(400, 'Add at least one associated item before assembling.')
+    locked_items = {
+        row.pk: row for row in Item.objects.select_for_update().filter(
+            pk__in=[component.component_id for component in component_rows],
+            organization=org,
+        ).order_by('pk')
+    }
+    if len(locked_items) != len(component_rows):
+        raise ApiError(409, 'One or more components are no longer available in this organization.')
+
+    requirements = []
+    total_cost = Decimal('0.00')
+    for row in component_rows:
+        component = locked_items[row.component_id]
+        required = (quantity * row.quantity).quantize(Decimal('0.001'))
+        unit_cost = q2(component.purchase_price or 0)
+        line_cost = q2(required * unit_cost)
+        credit_account = (
+            component.inventory_account
+            if component.item_type == Item.GOODS and component.track_inventory
+            else component.purchase_account
+        )
+        requirements.append((row, component, required, unit_cost, line_cost, credit_account))
+        total_cost += line_cost
+        if component.item_type == Item.GOODS and component.track_inventory:
+            if component.stock < required:
+                raise ApiError(
+                    400,
+                    f'Insufficient stock for {component.name}: available {fmt_qty(component.stock)}, required {fmt_qty(required)}.',
+                )
+    total_cost = q2(total_cost)
+    target_item = Item.objects.select_for_update().get(pk=profile.item_id, organization=org)
+    previous_purchase_price = q2(target_item.purchase_price or 0)
+    previous_value = target_item.stock * previous_purchase_price
+    new_stock = target_item.stock + quantity
+    average_cost = q2(
+        (previous_value + total_cost) / new_stock
+    ) if new_stock else q2(0)
+
+    number = next_number('ASM', org=org, date=on_date)
+    try:
+        with transaction.atomic():
+            record = AssemblyRecord.objects.create(
+                organization=org,
+                composite=profile,
+                number=number,
+                date=on_date,
+                quantity=quantity,
+                warehouse=warehouse,
+                total_cost=total_cost,
+                previous_purchase_price=previous_purchase_price,
+                inventory_account=profile.item.inventory_account,
+                notes=notes,
+                idempotency_key=key,
+                created_by=user,
+            )
+    except IntegrityError:
+        previous = AssemblyRecord.objects.filter(
+            organization=org, idempotency_key=key,
+        ).select_related('composite__item').first()
+        if not previous:
+            raise
+        expected_warehouse_id = warehouse_id or previous.composite.item.warehouse_id
+        if (
+            previous.composite_id != composite_id
+            or previous.quantity != quantity
+            or previous.date != on_date
+            or previous.warehouse_id != expected_warehouse_id
+        ):
+            raise ApiError(409, 'This idempotency key was already used for a different assembly.')
+        return previous
+    journal_items = []
+    component_credits = {}
+    for row, component, required, unit_cost, line_cost, credit_account in requirements:
+        AssemblyRecordLine.objects.create(
+            assembly=record,
+            component=component,
+            quantity=required,
+            unit_cost=unit_cost,
+            total_cost=line_cost,
+            credit_account=credit_account,
+        )
+        if component.item_type == Item.GOODS and component.track_inventory:
+            component_warehouse = warehouse if warehouse_id else component.warehouse
+            move_stock(
+                component.pk, -required, 'assembly', number, on_date, user,
+                reason='Assembly component consumption',
+                warehouse=component_warehouse,
+                warehouse_code=(component_warehouse.code if component_warehouse else component.warehouse_code),
+                business_location=component_warehouse.business_location if component_warehouse else None,
+            )
+        if line_cost:
+            component_credits[credit_account] = (
+                component_credits.get(credit_account, Decimal('0.00')) + line_cost
+            )
+
+    move_stock(
+        target_item.pk, quantity, 'assembly', number, on_date, user,
+        reason='Finished item assembled',
+        warehouse=warehouse or target_item.warehouse,
+        warehouse_code=(warehouse.code if warehouse else target_item.warehouse_code),
+        business_location=warehouse.business_location if warehouse else None,
+    )
+    target_item.purchase_price = average_cost
+    target_item.save(update_fields=['purchase_price'])
+
+    if total_cost:
+        journal_items.append((
+            profile.item.inventory_account, total_cost, Decimal('0.00'),
+            f'Finished goods from assembly {number}',
+        ))
+        journal_items.extend(
+            (account, Decimal('0.00'), amount, f'Components used in assembly {number}')
+            for account, amount in sorted(component_credits.items())
+            if amount
+        )
+        record.journal = post_journal_entry(
+            on_date, 'inventory_assembly', number,
+            f'Assembly of {profile.item.name} ({fmt_qty(quantity)} units)',
+            journal_items, user, org=org,
+            business_location=warehouse.business_location if warehouse else None,
+        )
+        record.save(update_fields=['journal'])
+    log_audit(
+        user, 'assemble', 'CompositeItem', profile.item_id,
+        f'Assembled {fmt_qty(quantity)} {profile.item.name} as {number}',
+        org=org, module='items',
+    )
+    return record
+
+
+@transaction.atomic
+def reverse_composite_assembly(assembly_id, user, reason=''):
+    from .models import AssemblyRecord, Item
+
+    org = get_user_org(user)
+    record = AssemblyRecord.objects.select_for_update().select_related(
+        'composite__item', 'warehouse',
+    ).filter(pk=assembly_id, organization=org).first()
+    if not record:
+        raise ApiError(404, 'Assembly was not found.')
+    if record.status != 'completed':
+        raise ApiError(409, 'Only completed assemblies can be reversed.')
+    profile = record.composite
+    if profile.inventory_tracking != 'none':
+        raise ApiError(409, 'Serial or batch assembly reversal is unavailable until tracked unit records are supported.')
+    component_lines = list(record.lines.select_related('component').order_by('component_id'))
+    item_ids = [profile.item_id] + [line.component_id for line in component_lines]
+    locked = {
+        row.pk: row for row in Item.objects.select_for_update().filter(
+            pk__in=item_ids, organization=org,
+        ).order_by('pk')
+    }
+    finished = locked.get(profile.item_id)
+    if not finished or finished.stock < record.quantity:
+        raise ApiError(409, 'The assembled stock has already been consumed; the assembly cannot be reversed.')
+    remaining_stock = finished.stock - record.quantity
+    remaining_value = q2(finished.stock * q2(finished.purchase_price or 0) - record.total_cost)
+    if remaining_stock and remaining_value < 0:
+        raise ApiError(409, 'Current finished-goods valuation is below the assembly cost; reconcile stock valuation before reversing.')
+
+    move_stock(
+        finished.pk, -record.quantity, 'assembly_void', record.number, record.date, user,
+        reason=reason or 'Assembly reversed',
+        warehouse=record.warehouse or finished.warehouse,
+        warehouse_code=(record.warehouse.code if record.warehouse else finished.warehouse_code),
+        business_location=record.warehouse.business_location if record.warehouse else None,
+    )
+    finished.purchase_price = (
+        q2(remaining_value / remaining_stock) if remaining_stock else record.previous_purchase_price
+    )
+    finished.save(update_fields=['purchase_price'])
+    reverse_accounts = {}
+    for line in component_lines:
+        component = locked.get(line.component_id)
+        if not component:
+            raise ApiError(409, 'An assembly component is no longer available in this organization.')
+        if component.item_type == Item.GOODS and component.track_inventory:
+            source_movement = StockMovement.objects.filter(
+                item=component, reference=record.number, kind='assembly',
+            ).order_by('id').first()
+            component_warehouse = (
+                source_movement.warehouse if source_movement else record.warehouse or component.warehouse
+            )
+            move_stock(
+                component.pk, line.quantity, 'assembly_void', record.number, record.date, user,
+                reason=reason or 'Assembly component returned',
+                warehouse=component_warehouse,
+                warehouse_code=(
+                    source_movement.warehouse_code if source_movement and source_movement.warehouse_code
+                    else component_warehouse.code if component_warehouse else component.warehouse_code
+                ),
+                business_location=source_movement.business_location if source_movement else (
+                    component_warehouse.business_location if component_warehouse else None
+                ),
+            )
+        if line.total_cost:
+            reverse_accounts[line.credit_account] = (
+                reverse_accounts.get(line.credit_account, Decimal('0.00')) + line.total_cost
+            )
+    if record.total_cost:
+        reverse_items = [
+            (account, amount, Decimal('0.00'), f'Reversal of assembly {record.number}')
+            for account, amount in sorted(reverse_accounts.items()) if amount
+        ]
+        reverse_items.append((
+            record.inventory_account, Decimal('0.00'), record.total_cost,
+            f'Reversal of finished goods from assembly {record.number}',
+        ))
+        record.reversal_journal = post_journal_entry(
+            record.date, 'inventory_assembly_reversal', record.number,
+            f'Reversal of assembly {record.number}', reverse_items, user, org=org,
+            business_location=record.warehouse.business_location if record.warehouse else None,
+        )
+    record.status = 'reversed'
+    record.reversed_at = timezone.now()
+    record.save(update_fields=['status', 'reversed_at', 'reversal_journal'])
+    log_audit(
+        user, 'reverse-assembly', 'CompositeItem', profile.item_id,
+        f'Reversed assembly {record.number}: {reason or "No reason provided"}',
+        org=org, module='items',
+    )
+    return record
 
 def sync_delivery_challan_invoice_status(challan):
     from .models import InvoiceLine
@@ -3902,6 +4264,8 @@ def post_bill_of_entry(boe, user=None):
 
 def post_invoice_journal(inv, user):
     """Debit gross AR and post revenue, discounts, and output taxes."""
+    from .models import CompositeItem
+
     org = getattr(inv, 'organization', None)
     ensure_default_accounts(org)
     tcs_amt = getattr(inv, 'tcs_amount', Decimal('0.00')) or Decimal('0.00')
@@ -3927,6 +4291,28 @@ def post_invoice_journal(inv, user):
         items.append(('2230', Decimal('0.00'), inv.igst, f'Output IGST on {inv.number}'))
     if tcs_amt > 0:
         items.append(('2280', Decimal('0.00'), tcs_amt, f'Output TCS on {inv.number}'))
+    cogs_debits = {}
+    inventory_credits = {}
+    for line in inv.lines.select_related('item'):
+        item = line.item
+        if not item or not CompositeItem.objects.filter(item_id=item.pk).exists():
+            continue
+        for stock_item, quantity in _expand_stock_requirements(item, line.quantity):
+            amount = q2(stock_item.purchase_price * quantity)
+            if not amount:
+                continue
+            expense_account = stock_item.purchase_account or 'Cost of Goods Sold'
+            inventory_account = stock_item.inventory_account or 'Inventory Asset'
+            cogs_debits[expense_account] = cogs_debits.get(expense_account, Decimal('0.00')) + amount
+            inventory_credits[inventory_account] = inventory_credits.get(inventory_account, Decimal('0.00')) + amount
+    items.extend(
+        (account, q2(amount), Decimal('0.00'), f'Cost of composite items on {inv.number}')
+        for account, amount in sorted(cogs_debits.items()) if amount
+    )
+    items.extend(
+        (account, Decimal('0.00'), q2(amount), f'Composite inventory relieved on {inv.number}')
+        for account, amount in sorted(inventory_credits.items()) if amount
+    )
     return post_journal_entry(
         inv.date, 'invoice', inv.number, f'Auto-posted invoice {inv.number}',
         items, user, org=org, business_location=inv.business_location,
