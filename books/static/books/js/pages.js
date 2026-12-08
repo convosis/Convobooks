@@ -2662,8 +2662,8 @@ function listPage(root, cfg) {
         return `<div class="rowa-wrap" style="display:inline-flex;align-items:center;gap:4px;">` +
           pri.map(renderAction).join('') +
           `<div class="rowa-more-wrap" style="position:relative;display:inline-block;">` +
-            `<button type="button" class="btn-rowa-more" data-rowa-more style="padding:2px 8px;font-size:12px;border-radius:4px;border:1px solid var(--bd-glass,#cbd5e1);background:var(--bg-card,#fff);cursor:pointer;white-space:nowrap;">More ▾</button>` +
-            `<div class="rowa-menu-pop" style="display:none;position:absolute;right:0;top:100%;margin-top:4px;min-width:145px;background:var(--bg-card,#ffffff);border:1px solid var(--bd-glass,#cbd5e1);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.14);z-index:100;padding:4px 0;text-align:left;">` +
+            `<button type="button" class="btn-rowa-more" data-rowa-more aria-haspopup="menu" aria-expanded="false" aria-controls="rowa-menu-${rowId}" style="padding:2px 8px;font-size:12px;border-radius:4px;border:1px solid var(--bd-glass,#cbd5e1);background:var(--bg-card,#fff);cursor:pointer;white-space:nowrap;">More ▾</button>` +
+            `<div id="rowa-menu-${rowId}" class="rowa-menu-pop tb-pop-menu" style="display:none;min-width:145px;background:var(--bg-card,#ffffff);border:1px solid var(--bd-glass,#cbd5e1);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.14);padding:4px 0;text-align:left;">` +
               sec.map(([a, l, k, disabledReason]) => `<button type="button" class="rowa-menu-item ${k || ''}" data-act="${a}" data-id="${rowId}" ${disabledReason ? `disabled aria-disabled="true" title="${esc(disabledReason)}" style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:not-allowed;opacity:.55;color:var(--tx,#1e293b);"` : 'style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:pointer;color:var(--tx,#1e293b);"'}>${esc(l)}</button>`).join('') +
             `</div>` +
           `</div>` +
@@ -2727,7 +2727,12 @@ function listPage(root, cfg) {
     if (e.target.hasAttribute('data-size')) { st.size = Number(e.target.value); st.page = 1; load(); }
   });
   const sortBy = th => { const k = th.dataset.s; st.ordering = st.ordering === k ? '-' + k : k; st.page = 1; load(); };
-  root.addEventListener('keydown', e => { const th = e.target.closest && e.target.closest('th[data-s]'); if (th && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); sortBy(th); } });
+  root.addEventListener('keydown', e => {
+    handleToolbarMenuKeydown(e);
+    if (e.defaultPrevented) return;
+    const th = e.target.closest && e.target.closest('th[data-s]');
+    if (th && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); sortBy(th); }
+  });
   root.addEventListener('click', async e => {
     if (e.target.closest('#btn-clear-selection, [data-customer-clear-selection]')) {
       clearSelection();
@@ -2990,31 +2995,12 @@ function listPage(root, cfg) {
     if (moreBtn) {
       e.stopPropagation();
       const pop = moreBtn.nextElementSibling;
-      const isOpen = pop && pop.style.display === 'block';
-      root.querySelectorAll('.rowa-menu-pop').forEach(p => { p.style.display = 'none'; });
-      if (pop && !isOpen) {
-        pop.style.display = 'block';
-        pop.style.position = 'fixed';
-        pop.style.zIndex = '99999';
-        const rect = moreBtn.getBoundingClientRect();
-        const popHeight = pop.offsetHeight || 150;
-        const popWidth = Math.max(145, pop.offsetWidth || 145);
-        let left = rect.right - popWidth;
-        if (left < 8) left = 8;
-        if (left + popWidth > window.innerWidth - 8) left = window.innerWidth - popWidth - 8;
-        pop.style.left = `${left}px`;
-        pop.style.right = 'auto';
-
-        const spaceBelow = window.innerHeight - rect.bottom;
-        if (spaceBelow < popHeight + 10 && rect.top > popHeight + 10) {
-          pop.style.top = `${rect.top - popHeight - 4}px`;
-        } else {
-          pop.style.top = `${rect.bottom + 4}px`;
-        }
-      }
+      const isOpen = pop && isToolbarMenuOpen(pop);
+      closeToolbarMenus(root);
+      if (pop && !isOpen) openToolbarMenu(pop, moreBtn);
       return;
     }
-    root.querySelectorAll('.rowa-menu-pop').forEach(p => { p.style.display = 'none'; });
+    closeToolbarMenus(root);
 
     if (!e.target.closest('.export-dropdown-wrap')) {
       const pop = $('.export-menu-pop', root);
@@ -4867,6 +4853,23 @@ function openToolbarMenu(menu, trigger) {
 
 function handleToolbarMenuKeydown(event) {
   const targetMenu = event.target.closest('.tb-pop-menu');
+  if (!targetMenu && event.key === 'ArrowDown') {
+    const trigger = event.target.closest('[aria-haspopup="menu"]');
+    const menuId = trigger && trigger.getAttribute('aria-controls');
+    const menu = menuId ? document.getElementById(menuId) : null;
+    if (trigger && menu && menu.classList.contains('tb-pop-menu')) {
+      if (!isToolbarMenuOpen(menu)) {
+        closeToolbarMenus(event.currentTarget);
+        openToolbarMenu(menu, trigger);
+      }
+      const firstItem = menu.querySelector('button:not(:disabled)');
+      if (firstItem) {
+        event.preventDefault();
+        firstItem.focus();
+      }
+      return;
+    }
+  }
   const menu = targetMenu || (event.key === 'Escape'
     ? Array.from(event.currentTarget.querySelectorAll('.tb-pop-menu')).find(isToolbarMenuOpen)
     : null);
@@ -4903,6 +4906,8 @@ function ensureCommunicationStyles() {
     .communication-field-grid{display:grid;grid-template-columns:82px minmax(0,1fr);gap:8px 12px;align-items:center;border:1px solid var(--bd-glass,#e2e8f0);border-radius:8px;padding:12px;margin-bottom:10px}
     .communication-field-grid label,.communication-schedule-row label{color:var(--tx-muted,#64748b);font-size:12px}
     .communication-field-grid .in{height:34px}
+    .communication-field-error{color:#b91c1c;font-size:12px;line-height:1.35;margin-top:-3px}
+    .communication-field-grid .communication-field-error{grid-column:2}
     .communication-schedule-row{display:grid;grid-template-columns:82px 220px 82px minmax(0,180px);gap:8px 12px;align-items:center;margin-bottom:10px}
     .communication-editor-toolbar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;border:1px solid var(--bd-glass,#e2e8f0);border-bottom:0;border-radius:8px 8px 0 0;padding:7px 8px;background:var(--surface-glass-subtle,#f8fafc)}
     .communication-editor-toolbar button,.communication-editor-toolbar select{height:28px;border:1px solid transparent;background:transparent;border-radius:4px;color:var(--tx,#334155);padding:0 7px}
@@ -4949,9 +4954,12 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
       <div class="communication-composer">
         <div class="communication-field-grid">
           <label>From</label><input class="in" id="communication-from" value="${esc(fromEmail)}" readonly>
-          <label>Send To</label><input class="in" id="communication-to" value="${esc(recipientEmail)}" placeholder="customer@example.com" required>
-          <label>Cc</label><input class="in" id="communication-cc" value="" placeholder="Optional recipients">
-          <label>Bcc</label><input class="in" id="communication-bcc" value="" placeholder="Optional recipients">
+          <label>Send To</label><input class="in" id="communication-to" value="${esc(recipientEmail)}" placeholder="customer@example.com" aria-describedby="communication-to-error" required>
+          <div class="communication-field-error" id="communication-to-error" role="alert" hidden></div>
+          <label>Cc</label><input class="in" id="communication-cc" value="" placeholder="Optional recipients" aria-describedby="communication-cc-error">
+          <div class="communication-field-error" id="communication-cc-error" role="alert" hidden></div>
+          <label>Bcc</label><input class="in" id="communication-bcc" value="" placeholder="Optional recipients" aria-describedby="communication-bcc-error">
+          <div class="communication-field-error" id="communication-bcc-error" role="alert" hidden></div>
           <label>Subject</label><input class="in" id="communication-subject" value="${esc(data.subject || '')}" required>
         </div>
         ${scheduled ? `<div class="communication-schedule-row">
@@ -4985,9 +4993,29 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     footer: `<button class="btn" type="button" data-close>Cancel</button><button class="btn p" type="button" id="communication-send">${scheduled ? 'Schedule Email' : 'Send'}</button>`
   });
   ensureCommunicationStyles();
-  m.el.setAttribute('data-communication-dialog', 'sms');
   m.el.setAttribute('data-communication-dialog', 'email');
   const editor = $('#communication-body', m.el);
+  const recipientFields = [
+    { field: $('#communication-to', m.el), error: $('#communication-to-error', m.el), required: true },
+    { field: $('#communication-cc', m.el), error: $('#communication-cc-error', m.el), required: false },
+    { field: $('#communication-bcc', m.el), error: $('#communication-bcc-error', m.el), required: false },
+  ];
+  let recipientValidationAttempted = false;
+  const validateRecipientField = ({ field, error, required }) => {
+    const recipients = field.value.split(/[,;\n]+/).map(value => value.trim()).filter(Boolean);
+    let message = '';
+    if (required && !recipients.length) message = 'Enter at least one recipient email address.';
+    else if (recipients.some(value => !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(value))) {
+      message = 'Enter a valid email address.';
+    }
+    error.textContent = message;
+    error.hidden = !message;
+    field.setAttribute('aria-invalid', message ? 'true' : 'false');
+    return message;
+  };
+  recipientFields.forEach(recipient => recipient.field.addEventListener('input', () => {
+    if (recipientValidationAttempted) validateRecipientField(recipient);
+  }));
   let communicationIdempotencyFingerprint = '';
   let communicationIdempotencyKey = '';
   m.el.addEventListener('click', async event => {
@@ -5047,10 +5075,12 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     const bcc = $('#communication-bcc', m.el).value.trim();
     const subject = $('#communication-subject', m.el).value.trim();
     const bodyHtml = editor.innerHTML.trim();
-    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    const recipients = [to, ...cc.split(/[,;]+/), ...bcc.split(/[,;]+/)].map(value => value.trim()).filter(Boolean);
-    if (!to || recipients.some(value => !emailPattern.test(value))) {
-      toast('Enter valid To, Cc and Bcc email addresses.', 'err');
+    recipientValidationAttempted = true;
+    const recipientErrors = recipientFields.map(validateRecipientField).filter(Boolean);
+    if (recipientErrors.length) {
+      const invalidField = recipientFields.find(recipient => recipient.error.textContent);
+      toast(recipientErrors[0], 'err');
+      invalidField.field.focus();
       return;
     }
     if (!subject || !bodyHtml) {
@@ -5141,6 +5171,8 @@ function openSendSmsModal(doc, kind, onDone) {
   const orgName = (APP.org && APP.org.name) || 'Convosis';
   const defaultMsg = kind === 'payments-received'
     ? `Dear ${partyName}, we received your payment of ${inr(doc.amount)} on ${fd(doc.date)}. Receipt ${doc.number}. - ${orgName}`
+    : kind === 'quotes'
+      ? `Dear ${partyName}, quote ${doc.number} for ${inr(doc.total)} is ready for your review. - ${orgName}`
     : `Dear ${partyName}, invoice ${doc.number} for ${inr(doc.total)} has been generated. Due date: ${fd(doc.due_date)}. - ${orgName}`;
   const m = Modal.open({
     title: `Send SMS · ${esc(doc.number || '')}`,
@@ -5154,6 +5186,7 @@ function openSendSmsModal(doc, kind, onDone) {
           </select>
           <input class="in" id="communication-sms-phone" value="${esc(phone)}" placeholder="9876543210" inputmode="tel" required>
         </div>
+        <div class="communication-field-error" id="communication-sms-phone-error" role="alert" hidden></div>
         <label for="communication-sms-message">Message</label>
         <textarea class="in" id="communication-sms-message" rows="7" maxlength="1600" required>${esc(defaultMsg)}</textarea>
         <div class="communication-character-count"><span id="communication-sms-count">${defaultMsg.length}</span> characters</div>
@@ -5162,6 +5195,40 @@ function openSendSmsModal(doc, kind, onDone) {
     footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn p" type="button" id="communication-sms-send">Send SMS</button>'
   });
   ensureCommunicationStyles();
+  m.el.setAttribute('data-communication-dialog', 'sms');
+  const phoneField = $('#communication-sms-phone', m.el);
+  const countryField = $('#communication-sms-country', m.el);
+  const phoneError = $('#communication-sms-phone-error', m.el);
+  let phoneValidationAttempted = false;
+  const validatePhone = () => {
+    const rawPhone = phoneField.value.trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    const normalized = rawPhone.startsWith('+')
+      ? `+${digits}`
+      : `${countryField.value || '+91'}${digits.length === 11 && (countryField.value || '+91') === '+91' && digits.startsWith('0') ? digits.slice(1) : digits}`;
+    let message = '';
+    if (!rawPhone) {
+      message = 'Mobile phone number is required.';
+    } else if (
+      !/^\+?[\d\s().-]+$/.test(rawPhone)
+      || (rawPhone.match(/\+/g) || []).length > 1
+      || (rawPhone.includes('+') && !rawPhone.startsWith('+'))
+      || !/^\+[1-9]\d{7,14}$/.test(normalized)
+      || (normalized.startsWith('+91') && !/^\+91[6-9]\d{9}$/.test(normalized))
+    ) {
+      message = 'Enter a valid mobile phone number in international format.';
+    }
+    phoneError.textContent = message;
+    phoneError.hidden = !message;
+    phoneField.setAttribute('aria-invalid', message ? 'true' : 'false');
+    return message ? '' : normalized;
+  };
+  phoneField.addEventListener('input', () => {
+    if (phoneValidationAttempted) validatePhone();
+  });
+  countryField.addEventListener('change', () => {
+    if (phoneValidationAttempted) validatePhone();
+  });
   const textarea = $('#communication-sms-message', m.el);
   let smsIdempotencyFingerprint = '';
   let smsIdempotencyKey = '';
@@ -5171,12 +5238,16 @@ function openSendSmsModal(doc, kind, onDone) {
   $('#communication-sms-send', m.el).addEventListener('click', async event => {
     const button = event.currentTarget;
     if (button.disabled) return;
-    const countryCode = $('#communication-sms-country', m.el)?.value || '+91';
-    const localPhone = $('#communication-sms-phone', m.el).value.trim().replace(/[^\d]/g, '');
-    const phoneValue = `${countryCode}${localPhone}`;
+    phoneValidationAttempted = true;
+    const phoneValue = validatePhone();
     const messageValue = textarea.value.trim();
-    if (!phoneValue || !messageValue) {
-      toast('Phone number and message are required.', 'err');
+    if (!phoneValue) {
+      toast(phoneError.textContent, 'err');
+      phoneField.focus();
+      return;
+    }
+    if (!messageValue) {
+      toast('Message is required.', 'err');
       return;
     }
     const requestFingerprint = `${phoneValue}\u0000${messageValue}`;

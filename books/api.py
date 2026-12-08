@@ -54,8 +54,10 @@ from .cleaning import (
     GSTIN_RE,
     PAN_RE,
     PHONE_ERROR,
+    PHONE_RE,
     ApiError,
     Cleaner,
+    is_valid_mobile_phone_number,
     is_valid_phone_number,
     phone_region_for_country,
 )
@@ -18873,20 +18875,28 @@ def _validate_communication_attachment_limits(attachments):
 
 def _normalize_communication_phone(value, country_code='+91'):
     raw = str(value or '').strip()
+    if not raw:
+        raise ApiError(400, 'Mobile phone number is required.')
+    if (
+        not PHONE_RE.fullmatch(raw)
+        or raw.count('+') > 1
+        or ('+' in raw and not raw.startswith('+'))
+    ):
+        raise ApiError(400, 'Enter a valid mobile phone number in international format.')
     digits = re.sub(r'\D', '', raw)
     if raw.startswith('+'):
         normalized = f'+{digits}'
     else:
         code = str(country_code or '+91').strip()
-        code_digits = re.sub(r'\D', '', code)
+        if not re.fullmatch(r'\+[1-9]\d{0,3}', code):
+            raise ApiError(400, 'Enter a valid mobile phone number in international format.')
+        code_digits = code[1:]
         local_digits = digits
         if code_digits == '91' and len(local_digits) == 11 and local_digits.startswith('0'):
             local_digits = local_digits[1:]
         normalized = f'+{code_digits}{local_digits}'
-    if not re.fullmatch(r'\+[1-9]\d{7,14}', normalized):
-        raise ApiError(400, 'Enter a valid phone number in international format.')
-    if normalized.startswith('+91') and not re.fullmatch(r'\+91[6-9]\d{9}', normalized):
-        raise ApiError(400, 'Enter a valid 10-digit Indian mobile number.')
+    if not is_valid_mobile_phone_number(normalized):
+        raise ApiError(400, 'Enter a valid mobile phone number in international format.')
     return normalized
 
 

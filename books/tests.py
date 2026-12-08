@@ -5698,6 +5698,33 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
         self.assertIn(res.status_code, (400, 503), res.content)
         self.assertTrue(AuditLog.objects.filter(action='send_sms', entity_id=str(quote.pk)).exists() or res.status_code in (400, 503))
 
+    def test_communication_sms_rejects_invalid_phone_before_creating_event(self):
+        quote = Quote.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='GP/QTN/26-27/00004',
+            date=timezone.localdate(),
+            due_date=timezone.localdate() + timedelta(days=15),
+            subtotal=Decimal('1000.00'),
+            total=Decimal('1180.00'),
+        )
+        for phone in ('', '9876543210abc', '12345678', '02071838750'):
+            with self.subTest(phone=phone):
+                response = self.client.post(
+                    '/api/communications/send/',
+                    data=json.dumps({
+                        'kind': 'quotes',
+                        'id': quote.pk,
+                        'channel': 'sms',
+                        'phone': phone,
+                        'country_code': '+91',
+                        'message': 'Test SMS',
+                    }),
+                    content_type='application/json',
+                )
+                self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(CommunicationEvent.objects.exists())
+
     @override_settings(
         PASSWORD_RESET_EMAIL_CONFIGURED=True,
         BREVO_API_KEY='',
@@ -5769,6 +5796,19 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
         )
         self.assertEqual(invalid_attachment.status_code, 400, invalid_attachment.content)
         self.assertFalse(CommunicationEvent.objects.exists())
+
+        invalid_recipient = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps({
+                **base_payload,
+                'channel': 'email',
+                'to': 'not-an-email',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(invalid_recipient.status_code, 400, invalid_recipient.content)
+        self.assertFalse(CommunicationEvent.objects.exists())
+        self.assertEqual(len(mail.outbox), 0)
 
     @override_settings(PASSWORD_RESET_EMAIL_CONFIGURED=False, BREVO_API_KEY='')
     def test_failed_email_idempotency_does_not_return_success(self):

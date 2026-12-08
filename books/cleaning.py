@@ -59,6 +59,21 @@ def is_valid_phone_number(value, default_region: Optional[str] = 'IN') -> bool:
         return False
     return phonenumbers.is_valid_number(parsed)
 
+
+def is_valid_mobile_phone_number(value) -> bool:
+    text = str(value or '').strip()
+    if not text.startswith('+') or not is_valid_phone_number(text, None):
+        return False
+    try:
+        parsed = phonenumbers.parse(text, None)
+    except phonenumbers.NumberParseException:
+        return False
+    return phonenumbers.number_type(parsed) in (
+        phonenumbers.PhoneNumberType.MOBILE,
+        phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE,
+    )
+
+
 class ApiError(Exception):
     def __init__(self, status=400, message='Bad request.', errors=None):
         super().__init__(message)
