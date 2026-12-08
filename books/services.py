@@ -9900,7 +9900,7 @@ def col_letter_to_index(cell_ref):
 def parse_import_file(file_obj, filename=''):
     """
     Parses any uploaded file: Excel (.xlsx, .xlsm, .xls), CSV (.csv), TSV (.tsv), TXT, or JSON.
-    Pure-Python standard-library parser with zero external package requirements.
+    Uses the standard library for CSV/XLSX and xlrd for legacy XLS workbooks.
     Returns:
     {
         'status': 'ok',
@@ -10014,7 +10014,31 @@ def parse_import_file(file_obj, filename=''):
         except Exception as e:
             raise ValueError(f"Failed to parse JSON file: {str(e)}")
 
-    # 3. CSV / TSV / TXT
+    # 3. Legacy XLS workbooks
+    elif filename_lower.endswith('.xls'):
+        try:
+            import xlrd
+
+            workbook = xlrd.open_workbook(file_contents=content_bytes)
+            if workbook.nsheets < 1:
+                raise ValueError('No worksheets found in Excel workbook.')
+            sheet = workbook.sheet_by_index(0)
+            raw_rows = [
+                [sheet.cell_value(row_idx, col_idx) for col_idx in range(sheet.ncols)]
+                for row_idx in range(sheet.nrows)
+            ]
+            raw_rows = [row for row in raw_rows if any(str(value).strip() for value in row)]
+            if raw_rows:
+                headers = [str(value or f'Column {idx + 1}').strip() for idx, value in enumerate(raw_rows[0])]
+                clean_rows = [
+                    [str(value if value is not None else '').strip() for value in row]
+                    for row in raw_rows[1:]
+                    if any(str(value).strip() for value in row)
+                ]
+        except Exception as e:
+            raise ValueError(f"Failed to parse Excel workbook: {str(e)}")
+
+    # 4. CSV / TSV / TXT
     else:
         try:
             text = None

@@ -1,7 +1,10 @@
+import csv
+import io
 import json
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.utils import timezone
 
@@ -132,6 +135,55 @@ class CompositeItemApiTests(TestCase):
             {event['action'] for event in history if event['entity_id'] == str(created['id'])},
             {'create', 'update'},
         )
+
+    def test_composite_exports_round_trip_component_definitions(self):
+        self.create_composite()
+
+        for export_format, extension in (('csv', 'csv'), ('xlsx', 'xlsx'), ('xls', 'xls')):
+            with self.subTest(export_format=export_format):
+                response = self.client.get(f'/api/composite-items/?export={export_format}')
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertIn(f'composite-items.{extension}', response['Content-Disposition'])
+                parsed = services.parse_import_file(
+                    io.BytesIO(response.content),
+                    f'composite-items.{extension}',
+                )
+                self.assertEqual(parsed['total_rows'], 1)
+                components = json.loads(parsed['records'][0]['Associated Items JSON'])
+                self.assertEqual(components, [{
+                    'sku': self.component.sku,
+                    'name': self.component.name,
+                    'quantity': '2.000',
+                }])
+
+    def test_composite_csv_import_resolves_associated_items_by_sku(self):
+        csv_buffer = io.StringIO()
+        writer = csv.writer(csv_buffer)
+        writer.writerow([
+            'Name', 'Composition Type', 'SKU', 'Selling Price', 'Purchase Price',
+            'GST %', 'Inter-state GST %', 'Associated Items JSON', 'Returnable',
+        ])
+        writer.writerow([
+            'Imported Assembly', 'assembly', 'CMP-IMPORTED-A', '55.00', '0',
+            '18', '18',
+            json.dumps([{'sku': self.component.sku, 'quantity': '2'}]),
+            'false',
+        ])
+        upload = SimpleUploadedFile(
+            'composite-items.csv',
+            csv_buffer.getvalue().encode('utf-8'),
+            content_type='text/csv',
+        )
+
+        response = self.client.post(
+            '/api/composite-items/',
+            {'file': upload, 'duplicate_mode': 'skip'},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['imported'], 1)
+        imported = CompositeItem.objects.get(item__sku='CMP-IMPORTED-A')
+        self.assertFalse(imported.returnable)
+        self.assertEqual(imported.components.get().component, self.component)
 
     def test_create_rejects_cross_organization_component_and_self_reference(self):
         other_org = Organization.objects.create(name='Other Composite Org')

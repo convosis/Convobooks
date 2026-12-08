@@ -64,6 +64,7 @@ function compositeRenderShell() {
   let customViews = [];
   try { customViews = JSON.parse(localStorage.getItem('composite_items_custom_views') || '[]'); } catch (error) {}
   root.innerHTML = `
+    <input id="composite-import-file" type="file" accept=".csv,.tsv,.txt,.json,.xlsx,.xls" hidden>
     <section class="composite-page">
       <header class="composite-head">
         <details class="composite-view-picker">
@@ -80,7 +81,9 @@ function compositeRenderShell() {
             <div class="composite-menu">
               <button type="button" data-composite-action="sort">Sort By</button>
               <button type="button" data-composite-action="import">Import</button>
-              <a href="/api/composite-items/?export=csv" download="composite-items.csv">Export</a>
+              <a href="/api/composite-items/?export=xlsx" download="composite-items.xlsx">Export XLSX</a>
+              <a href="/api/composite-items/?export=xls" download="composite-items.xls">Export XLS</a>
+              <a href="/api/composite-items/?export=csv" download="composite-items.csv">Export CSV</a>
               <button type="button" data-composite-action="preferences">Preferences</button>
               <button type="button" data-composite-action="refresh">Refresh List</button>
             </div>
@@ -154,6 +157,7 @@ function compositeRenderShell() {
     compositeUi.page = 1;
     compositeRenderRows();
   });
+  root.querySelector('#composite-import-file').addEventListener('change', compositeImportFile);
   root.querySelectorAll('[data-custom-view]').forEach(button => button.addEventListener('click', () => {
     try {
       const saved = JSON.parse(localStorage.getItem('composite_items_custom_views') || '[]');
@@ -175,6 +179,29 @@ async function compositeLoad() {
     const target = document.querySelector('#composite-table-wrap');
     if (target) target.innerHTML = `<div class="empty">${esc(error.message || 'Could not load composite items.')}</div>`;
     toast(error.message || 'Could not load composite items.', 'err');
+  }
+}
+
+async function compositeImportFile(event) {
+  const input = event.currentTarget;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('duplicate_mode', 'skip');
+  input.disabled = true;
+  toast('Importing Composite Items…');
+  try {
+    const result = await api('composite-items/', { method: 'POST', body: formData });
+    const firstError = (result.errors || []).slice(0, 2)
+      .map(error => `Row ${error.row}: ${error.error}`).join(' ');
+    toast([result.message, firstError].filter(Boolean).join(' '), result.status === 'ok' ? 'ok' : 'err');
+    if (result.imported || result.updated) await compositeLoad();
+  } catch (error) {
+    toast(error.message || 'Composite item import failed.', 'err');
+  } finally {
+    input.disabled = false;
+    input.value = '';
   }
 }
 
@@ -238,7 +265,7 @@ async function compositePageClick(event) {
   if (action === 'refresh') return compositeLoad();
   if (action === 'sort') return document.querySelector('#composite-sort')?.focus();
   if (action === 'filters') return document.querySelector('#composite-search')?.focus();
-  if (action === 'import') return toast('Composite item import is unavailable because the existing importer does not preserve component relationships.', 'err');
+  if (action === 'import') return document.querySelector('#composite-import-file')?.click();
   if (action === 'preferences') {
     compositeUi.showPricing = !compositeUi.showPricing;
     localStorage.setItem('composite_items_show_pricing', String(compositeUi.showPricing));

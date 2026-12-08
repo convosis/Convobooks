@@ -904,6 +904,11 @@ class Resource:
             qs = self.queryset(request)
             if request.GET.get('export') == 'csv':
                 return self.export(qs, request=request)
+            if (
+                request.GET.get('export') in ('xls', 'xlsx')
+                and isinstance(self, CompositeItemResource)
+            ):
+                return self.export(qs, request=request)
             if request.GET.get('export') == 'json':
                 try:
                     services.log_audit(
@@ -2383,8 +2388,22 @@ class CompositeItemResource(ItemResource):
     search_fields = ('name', 'sku', 'category', 'hsn_sac', 'warehouse_code')
     csv_cols = [
         ('Name', 'name'), ('Composition Type', 'composition_type'), ('SKU', 'sku'),
-        ('Stock on Hand', 'stock'), ('Reorder Level', 'reorder_level'),
-        ('Status', 'status'),
+        ('Category', 'category'), ('HSN/SAC', 'hsn_sac'), ('Warehouse', 'warehouse_code'),
+        ('Unit', 'unit'), ('Selling Price', 'selling_price'), ('Purchase Price', 'purchase_price'),
+        ('GST %', 'gst_rate'), ('Tax Preference', 'tax_preference'), ('Sales Account', 'sales_account'),
+        ('Purchase Account', 'purchase_account'), ('Inventory Account', 'inventory_account'),
+        ('Description', 'description'), ('Purchase Description', 'purchase_description'),
+        ('Preferred Vendor', 'preferred_vendor_name'), ('Reorder Level', 'reorder_level'),
+        ('Opening Stock', 'opening_stock'), ('Inter-state GST %', 'inter_state_gst_rate'),
+        ('Returnable', 'returnable'), ('Unit Group', 'unit_group'),
+        ('Length', 'length'), ('Width', 'width'), ('Height', 'height'),
+        ('Dimension Unit', 'dimension_unit'), ('Weight', 'weight'), ('Weight Unit', 'weight_unit'),
+        ('Manufacturer', 'manufacturer_name'), ('Brand', 'brand_name'),
+        ('UPC', 'upc'), ('EAN', 'ean'), ('MPN', 'mpn'), ('ISBN', 'isbn'),
+        ('Salesman', 'salesman'), ('Track Bin Location', 'track_bin_location'),
+        ('Bin Location', 'bin_location'), ('Inventory Tracking', 'inventory_tracking'),
+        ('Valuation Method', 'valuation_method'), ('Associated Items JSON', 'components'),
+        ('Status', 'active'),
     ]
 
     def base_qs(self):
@@ -2472,6 +2491,137 @@ class CompositeItemResource(ItemResource):
         })
         return data
 
+    def export(self, qs, request=None):
+        rows = self.rows(list(qs))
+        if not rows:
+            return JsonResponse({'error': 'No data available to export.'}, status=400)
+        for row in rows:
+            row['components'] = json.dumps([
+                {
+                    'sku': component.get('sku') or '',
+                    'name': component.get('name') or '',
+                    'quantity': str(component.get('quantity') or ''),
+                }
+                for component in row.get('components', [])
+            ], ensure_ascii=False, separators=(',', ':'))
+
+        try:
+            services.log_audit(
+                request.user if request else None, 'export', 'CompositeItem', '',
+                f"Exported {self.name} as {(request.GET.get('export') or 'csv').upper()}",
+                ip_address=get_client_ip(request) if request else '',
+                org=get_user_org(request.user) if request else None,
+                module=self.name,
+            )
+        except Exception:
+            pass
+
+        export_format = (request.GET.get('export') or 'csv').lower() if request else 'csv'
+        headers = [header for header, _ in self.csv_cols]
+        values = [[safe_cell(row.get(key, '')) for _, key in self.csv_cols] for row in rows]
+        if export_format == 'csv':
+            response = HttpResponse(content_type='text/csv; charset=utf-8')
+            response['Content-Disposition'] = 'attachment; filename="composite-items.csv"'
+            writer = csv.writer(response)
+            writer.writerow(headers)
+            writer.writerows(values)
+            return response
+        if export_format == 'xlsx':
+            try:
+                from openpyxl import Workbook
+            except ImportError:
+                raise ApiError(501, 'XLSX export is not installed in the server environment.')
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = 'Composite Items'
+            sheet.append(headers)
+            for row in values:
+                sheet.append(row)
+            output = io.BytesIO()
+            workbook.save(output)
+            response = HttpResponse(
+                output.getvalue(),
+                content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            )
+            response['Content-Disposition'] = 'attachment; filename="composite-items.xlsx"'
+            return response
+        if export_format == 'xls':
+            if len(rows) > 65535:
+                raise ApiError(400, 'XLS export supports at most 65,535 Composite Items.')
+            try:
+                import xlwt
+            except ImportError:
+                raise ApiError(501, 'XLS export is not installed in the server environment.')
+            workbook = xlwt.Workbook()
+            sheet = workbook.add_sheet('Composite Items')
+            for column, header in enumerate(headers):
+                sheet.write(0, column, header)
+            for row_index, row in enumerate(values, 1):
+                for column, value in enumerate(row):
+                    if isinstance(value, Decimal):
+                        value = float(value)
+                    sheet.write(row_index, column, '' if value is None else value)
+            output = io.BytesIO()
+            workbook.save(output)
+            response = HttpResponse(output.getvalue(), content_type='application/vnd.ms-excel')
+            response['Content-Disposition'] = 'attachment; filename="composite-items.xls"'
+            return response
+        raise ApiError(400, 'Unsupported Composite Items export format.')
+
+    def get_col_map(self):
+        mapping = super().get_col_map()
+        for alias in ('associated items json', 'components json', 'components'):
+            mapping[alias] = 'components'
+            mapping[re.sub(r'[^a-z0-9]', '', alias)] = 'components'
+        return mapping
+
+    def find_existing(self, clean_item, user=None):
+        organization = getattr(self, 'current_user_org', None) or (
+            get_user_org(user) if user else None
+        )
+        if not organization:
+            return None
+        queryset = self.model.objects.filter(organization=organization)
+        sku = str(clean_item.get('sku') or '').strip()
+        if sku:
+            return queryset.filter(sku__iexact=sku).first()
+        name = str(clean_item.get('name') or '').strip()
+        return queryset.filter(name__iexact=name).first() if name else None
+
+    def prepare_import_record(self, rec):
+        super().prepare_import_record(rec)
+        if rec.get('composition_type'):
+            composition_type = str(rec['composition_type']).strip().lower()
+            rec['composition_type'] = {
+                'assembly item': CompositeItem.ASSEMBLY,
+                'kit item': CompositeItem.KIT,
+            }.get(composition_type, composition_type)
+        raw_components = rec.get('components')
+        if isinstance(raw_components, str):
+            try:
+                raw_components = json.loads(raw_components)
+            except (TypeError, ValueError):
+                raise ValueError('Associated Items JSON must contain a valid JSON array.')
+            rec['components'] = raw_components
+        if raw_components is not None and not isinstance(raw_components, list):
+            raise ValueError('Associated Items JSON must contain a JSON array.')
+        if isinstance(raw_components, list):
+            rec['components'] = raw_components
+
+        org = getattr(self, 'current_user_org', None)
+        if org:
+            for name_field, id_field, model, label in (
+                ('manufacturer_name', 'manufacturer_id', Manufacturer, 'manufacturer'),
+                ('brand_name', 'brand_id', Brand, 'brand'),
+                ('preferred_vendor_name', 'preferred_vendor_id', Vendor, 'preferred vendor'),
+            ):
+                name = str(rec.get(name_field) or '').strip()
+                if name and not rec.get(id_field):
+                    related = model.objects.filter(organization=org, name__iexact=name).first()
+                    if not related:
+                        raise ValueError(f'The {label} "{name}" does not exist in this organization.')
+                    rec[id_field] = related.pk
+
     def _kit_available(self, profile):
         return services.get_composite_available_stock(profile)
 
@@ -2513,7 +2663,7 @@ class CompositeItemResource(ItemResource):
 
         profile_data = {
             'composition_type': composition_type,
-            'returnable': bool(data.get('returnable', True)),
+            'returnable': self._boolean_value(data, 'returnable', True),
             'unit_group': str(data.get('unit_group') or '')[:80],
             'length': decimal_field('length'),
             'width': decimal_field('width'),
@@ -2526,7 +2676,7 @@ class CompositeItemResource(ItemResource):
             'mpn': str(data.get('mpn') or '')[:100],
             'isbn': str(data.get('isbn') or '')[:30],
             'salesman': str(data.get('salesman') or '')[:120],
-            'track_bin_location': bool(data.get('track_bin_location', False)),
+            'track_bin_location': self._boolean_value(data, 'track_bin_location', False),
             'bin_location': str(data.get('bin_location') or '')[:100],
             'purchase_description': str(data.get('purchase_description') or ''),
             'inter_state_gst_rate': decimal_field(
@@ -2579,21 +2729,41 @@ class CompositeItemResource(ItemResource):
             if not isinstance(raw, dict):
                 raise ApiError(400, f'Associated item row {index + 1} is invalid.')
             raw_id = raw.get('item_id', raw.get('component_id'))
+            raw_sku = str(raw.get('sku') or '').strip()
+            raw_name = str(raw.get('name') or '').strip()
             try:
-                component_id = int(raw_id)
                 quantity = Decimal(str(raw.get('quantity')))
             except (TypeError, ValueError, InvalidOperation):
                 raise ApiError(400, f'Associated item row {index + 1} needs an item and valid quantity.')
+            if not quantity.is_finite() or quantity <= 0 or quantity.as_tuple().exponent < -3:
+                raise ApiError(400, f'Associated item row {index + 1} quantity must be positive with at most 3 decimal places.')
+            components = Item.objects.filter(organization=org, active=True)
+            if raw_sku:
+                matches = components.filter(sku__iexact=raw_sku)
+                if matches.count() > 1:
+                    raise ApiError(400, f'Associated item row {index + 1} SKU is ambiguous.')
+                component = matches.first()
+            elif raw_id not in (None, ''):
+                try:
+                    component_id = int(raw_id)
+                except (TypeError, ValueError):
+                    raise ApiError(400, f'Associated item row {index + 1} needs a valid item identifier.')
+                component = components.filter(pk=component_id).first()
+            elif raw_name:
+                matches = components.filter(name__iexact=raw_name)
+                if matches.count() > 1:
+                    raise ApiError(400, f'Associated item row {index + 1} name is ambiguous; include its SKU.')
+                component = matches.first()
+            else:
+                component = None
+            if not component:
+                raise ApiError(400, f'Associated item row {index + 1} is not available in this organization.')
+            component_id = component.pk
             if component_id in seen_ids:
                 raise ApiError(400, 'An associated item cannot be added more than once.')
             seen_ids.add(component_id)
             if item and component_id == item.pk:
                 raise ApiError(400, 'A composite item cannot contain itself.')
-            if not quantity.is_finite() or quantity <= 0 or quantity.as_tuple().exponent < -3:
-                raise ApiError(400, f'Associated item row {index + 1} quantity must be positive with at most 3 decimal places.')
-            component = Item.objects.filter(pk=component_id, organization=org, active=True).first()
-            if not component:
-                raise ApiError(400, f'Associated item row {index + 1} is not available in this organization.')
             if (
                 composition_type == CompositeItem.ASSEMBLY
                 and CompositeItem.objects.filter(
@@ -2624,6 +2794,19 @@ class CompositeItemResource(ItemResource):
                 if contains_target(component.pk, set()):
                     raise ApiError(400, 'Composite items cannot reference themselves directly or through another composite item.')
         return org, item_fields, opening_stock, profile_data, component_rows
+
+    def _boolean_value(self, data, field, default):
+        value = data.get(field, default)
+        if isinstance(value, bool):
+            return value
+        if value in (None, ''):
+            return default
+        normalized = str(value).strip().lower()
+        if normalized in ('1', 'true', 'yes', 'y', 'active'):
+            return True
+        if normalized in ('0', 'false', 'no', 'n', 'inactive'):
+            return False
+        raise ApiError(400, f'{field.replace("_", " ").title()} must be true or false.')
 
     def _validate_account_references(self, org, item_fields):
         aliases = {
