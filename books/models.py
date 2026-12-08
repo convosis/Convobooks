@@ -295,6 +295,13 @@ class Item(models.Model):
     sku = models.CharField(max_length=60, unique=True, blank=True)
     item_type = models.CharField(max_length=10, choices=[(GOODS, 'Goods'), (SERVICE, 'Service')], default=GOODS)
     category = models.CharField(max_length=100, blank=True)
+    category_ref = models.ForeignKey(
+        'ItemCategory',
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='items',
+    )
     hsn_sac = models.CharField(max_length=10, blank=True)
     unit = models.CharField(max_length=20, default='nos')
     description = models.TextField(blank=True)
@@ -1774,12 +1781,23 @@ class TimeLog(models.Model):
 class ItemCategory(models.Model):
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='item_categories')
     name = models.CharField(max_length=100)
+    name_key = models.CharField(max_length=200, blank=True, default='', editable=False)
     description = models.TextField(blank=True)
+    active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['name']
-        constraints = [models.UniqueConstraint(fields=['organization', 'name'], name='unique_org_item_category_name')]
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'name'], name='unique_org_item_category_name'),
+            models.UniqueConstraint(fields=['organization', 'name_key'], name='unique_org_item_category_name_key'),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.name_key = (self.name or '').strip().casefold()
+        if kwargs.get('update_fields') is not None:
+            kwargs['update_fields'] = set(kwargs['update_fields']) | {'name_key'}
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return self.name

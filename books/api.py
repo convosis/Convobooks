@@ -2146,7 +2146,9 @@ class ItemResource(Resource):
         obj.delete()
 
     def base_qs(self):
-        return self.model.objects.select_related('warehouse', 'preferred_vendor').all()
+        return self.model.objects.select_related(
+            'warehouse', 'preferred_vendor', 'category_ref',
+        ).all()
 
     def filter_qs(self, qs, request):
         self._request = request
@@ -2210,6 +2212,8 @@ class ItemResource(Resource):
 
         return {
             'id': o.pk, 'name': o.name, 'sku': o.sku, 'type': o.item_type, 'category': o.category, 'hsn_sac': o.hsn_sac,
+            'category_id': o.category_ref_id,
+            'category_active': o.category_ref.active if o.category_ref_id else None,
             'unit': o.unit, 'description': o.description, 'selling_price': o.selling_price,
             'purchase_price': o.purchase_price, 'gst_rate': o.gst_rate, 'track_inventory': tracked,
             'stock': format_qty(avail_stock) if tracked else None,
@@ -2235,7 +2239,7 @@ class ItemResource(Resource):
             'inventory_account': o.inventory_account
         }
 
-    def clean(self, data, instance=None, user=None):
+    def clean(self, data, instance=None, user=None, organization=None):
         c = Cleaner(data)
         out = {
             'name': c.text('name', True, 200, pattern=re.compile(r'^[^#@!$%^*+=~`<>?[\]\\{}]+$'), pattern_msg='Item Name cannot contain unsupported special characters (cannot contain #, @, !, $, %, ^, *).'),
@@ -2264,7 +2268,9 @@ class ItemResource(Resource):
         wid = c.integer('warehouse_id', required=False)
         if wid is None:
             wid = c.integer('warehouse', required=False)
-        user_org = get_user_org(user) if user else (getattr(instance, 'organization', None) if instance else None)
+        user_org = organization or (get_user_org(user) if user else None)
+        if not user_org and instance:
+            user_org = instance.organization
         wh = Warehouse.objects.filter(pk=wid, organization=user_org).first() if (wid and user_org) else None
         out['warehouse_id'] = wh.pk if wh else None
         out['warehouse_code'] = wh.code if wh else (c.text('warehouse_code', max_len=30) or '')
@@ -2274,6 +2280,38 @@ class ItemResource(Resource):
             vid = c.integer('preferred_vendor', required=False)
         v_exists = Vendor.objects.filter(pk=vid, organization=user_org).exists() if (vid and user_org) else False
         out['preferred_vendor_id'] = vid if v_exists else None
+
+        category_id = c.integer('category_id', required=False)
+        category_record = None
+        if category_id is not None:
+            category_record = ItemCategory.objects.filter(
+                pk=category_id, organization=user_org,
+            ).first() if user_org else None
+            if not category_record:
+                c.err('category_id', 'Select a category in this organization.')
+            elif not category_record.active and (
+                not instance
+                or (
+                    instance.category_ref_id != category_record.pk
+                    and instance.category.casefold() != category_record.name.casefold()
+                )
+            ):
+                c.err('category_id', 'Inactive categories can only be kept on existing items.')
+        elif out['category'] and user_org:
+            category_record = ItemCategory.objects.filter(
+                organization=user_org, name__iexact=out['category'],
+            ).first()
+            if category_record and not category_record.active and (
+                not instance
+                or (
+                    instance.category_ref_id != category_record.pk
+                    and instance.category.casefold() != category_record.name.casefold()
+                )
+            ):
+                c.err('category', 'Select an active category.')
+        out['category_ref_id'] = category_record.pk if category_record else None
+        if category_record:
+            out['category'] = category_record.name
 
         if out['hsn_sac']:
             hsn = out['hsn_sac'].strip()
@@ -2311,9 +2349,8 @@ class ItemResource(Resource):
             opening = Decimal('0.000')
         return out, opening
 
-    def create(self, data, user):
-        out, opening = self.clean(data, user=user)
-        user_org = get_user_org(user)
+    def _create_item(self, data, user, user_org):
+        out, opening = self.clean(data, user=user, organization=user_org)
         if user_org:
             out['organization'] = user_org
         obj = Item.objects.create(**out)
@@ -2322,8 +2359,18 @@ class ItemResource(Resource):
                                 warehouse=obj.warehouse, warehouse_code=obj.warehouse_code)
         return obj
 
+    def create(self, data, user):
+        return self._create_item(
+            data,
+            user,
+            getattr(self, 'current_user_org', None) or get_user_org(user),
+        )
+
+    def create_for_request(self, data, user, request):
+        return self._create_item(data, user, get_user_org(user, request))
+
     def update(self, obj, data, user):
-        out, _ = self.clean(data, obj, user=user)
+        out, _ = self.clean(data, obj, user=user, organization=obj.organization)
         if out['item_type'] == 'service' and obj.stock != 0:
             raise ApiError(400, 'Adjust stock to zero before changing this item to a service.', {'item_type': 'Stock must be zero.'})
         for k, v in out.items():
@@ -2428,8 +2475,8 @@ class CompositeItemResource(ItemResource):
     def _kit_available(self, profile):
         return services.get_composite_available_stock(profile)
 
-    def _clean_profile_and_components(self, data, user, item=None):
-        org = get_user_org(user)
+    def _clean_profile_and_components(self, data, user, item=None, organization=None):
+        org = organization or get_user_org(user)
         if not org:
             raise ApiError(403, 'An organization is required to manage composite items.')
         Organization.objects.select_for_update().get(pk=org.pk)
@@ -2603,8 +2650,12 @@ class CompositeItemResource(ItemResource):
             if not account or account.account_type != expected_type:
                 raise ApiError(400, f'Select a valid {expected_type} account for {field.replace("_", " ")}.')
 
-    def create(self, data, user):
-        org, item_fields, opening_stock, profile_data, component_rows = self._clean_profile_and_components(data, user)
+    def create(self, data, user, organization=None):
+        org, item_fields, opening_stock, profile_data, component_rows = self._clean_profile_and_components(
+            data,
+            user,
+            organization=organization or getattr(self, 'current_user_org', None),
+        )
         self._validate_account_references(org, item_fields)
         item_fields['organization'] = org
         item = Item.objects.create(**item_fields)
@@ -2620,6 +2671,9 @@ class CompositeItemResource(ItemResource):
                 warehouse=item.warehouse, warehouse_code=item.warehouse_code,
             )
         return item
+
+    def create_for_request(self, data, user, request):
+        return self.create(data, user, organization=get_user_org(user, request))
 
     def _has_transaction_history(self, item):
         from .models import (
@@ -14963,38 +15017,124 @@ class ItemCategoryResource(Resource):
     def get_template_sample(self):
         return ['Hardware', 'Computer hardware and office peripherals']
 
-    def row(self, o):
-        cnt = Item.objects.filter(category=o.name).count()
-        return {'id': o.pk, 'name': o.name, 'description': o.description, 'item_count': cnt}
+    def filter_qs(self, qs, request):
+        active = request.GET.get('active')
+        if active in ('0', '1'):
+            qs = qs.filter(active=(active == '1'))
+        return qs
 
-    def create(self, data, user):
+    def row(self, o):
+        items = Item.objects.filter(organization_id=o.organization_id)
+        cnt = items.filter(
+            Q(category_ref_id=o.pk)
+            | Q(category_ref__isnull=True, category__iexact=o.name)
+        ).count()
+        return {
+            'id': o.pk,
+            'name': o.name,
+            'description': o.description,
+            'item_count': cnt,
+            'active': o.active,
+        }
+
+    def _organization(self, user, org=None, request=None):
+        org = org or getattr(self, 'current_user_org', None) or get_user_org(user)
+        if not org:
+            raise ApiError(403, 'An organization is required to manage item categories.')
+        user_org = get_user_org(user, request) if request else (
+            getattr(self, 'current_user_org', None) or get_user_org(user)
+        )
+        if not getattr(user, 'is_superuser', False) and user_org and user_org.pk != org.pk:
+            raise ApiError(403, 'You cannot manage categories for another organization.')
+        Organization.objects.select_for_update().get(pk=org.pk)
+        return org
+
+    def _check_duplicate_name(self, org, name, exclude_id=None):
+        categories = ItemCategory.objects.filter(organization=org)
+        if exclude_id:
+            categories = categories.exclude(pk=exclude_id)
+        normalized = name.casefold()
+        if any(existing.casefold() == normalized for existing in categories.values_list('name', flat=True)):
+            raise ApiError(409, 'A category with this name already exists.')
+
+    @transaction.atomic
+    def _create_category(self, data, user, organization=None, request=None):
+        org = self._organization(user, organization, request)
         c = Cleaner(data)
         name = c.text('name', required=True, max_len=100)
         desc = c.text('description', max_len=500)
+        active = c.boolean('active', default=True)
         c.done()
-        return ItemCategory.objects.create(name=name, description=desc)
+        self._check_duplicate_name(org, name)
+        try:
+            with transaction.atomic():
+                return ItemCategory.objects.create(
+                    organization=org,
+                    name=name,
+                    description=desc,
+                    active=active,
+                )
+        except IntegrityError:
+            raise ApiError(409, 'A category with this name already exists.')
 
+    def create(self, data, user):
+        return self._create_category(data, user)
+
+    def create_for_request(self, data, user, request):
+        return self._create_category(data, user, get_user_org(user, request), request)
+
+    @transaction.atomic
     def update(self, obj, data, user):
-        if 'payment_terms' in data and isinstance(data['payment_terms'], str):
-            terms_map = {'due on receipt': 0, 'net 15': 15, 'net 30': 30, 'net 45': 45, 'net 60': 60, 'due end of the month': 0}
-            pt_clean = data['payment_terms'].strip().lower()
-            if pt_clean in terms_map:
-                data['payment_terms'] = terms_map[pt_clean]
-            elif pt_clean.isdigit():
-                data['payment_terms'] = int(pt_clean)
+        org = obj.organization
+        if not org:
+            raise ApiError(409, 'Unscoped categories cannot be edited.')
+        Organization.objects.select_for_update().get(pk=org.pk)
         c = Cleaner(data)
-        if 'name' in data:
-            old_name = obj.name
-            new_name = c.text('name', required=True, max_len=100)
-            obj.name = new_name
-            if old_name != new_name:
-                Item.objects.filter(category=old_name).update(category=new_name)
+        old_name = obj.name
+        new_name = c.text('name', required=True, max_len=100, default=obj.name)
+        description = c.text('description', max_len=500, default=obj.description)
+        active = c.boolean('active', default=obj.active)
         if 'description' in data:
-            obj.description = c.text('description', max_len=500)
+            obj.description = description
+        self._check_duplicate_name(org, new_name, exclude_id=obj.pk)
         c.done()
-        obj.save()
-        services.log_audit(user, 'update', 'ItemCategory', obj.name, f"Updated item category {obj.name}")
+        has_unique_legacy_name = ItemCategory.objects.filter(
+            organization=org,
+            name__iexact=old_name,
+        ).count() == 1
+        if old_name != new_name:
+            Item.objects.filter(
+                organization=org,
+                category_ref=obj,
+            ).update(category=new_name)
+            if has_unique_legacy_name:
+                Item.objects.filter(
+                    organization=org,
+                    category_ref__isnull=True,
+                    category__iexact=old_name,
+                ).update(category=new_name, category_ref=obj)
+        obj.name = new_name
+        obj.description = description
+        obj.active = active
+        try:
+            with transaction.atomic():
+                obj.save()
+        except IntegrityError:
+            raise ApiError(409, 'A category with this name already exists.')
+        services.log_audit(
+            user, 'update', 'ItemCategory', obj.name,
+            f"Updated item category {obj.name}", org=org, module='items',
+        )
         return obj
+
+    def destroy(self, obj):
+        if Item.objects.filter(
+            organization_id=obj.organization_id,
+        ).filter(
+            Q(category_ref=obj) | Q(category__iexact=obj.name)
+        ).exists():
+            raise ApiError(409, 'This category is assigned to items. Reassign those items before deleting it.')
+        obj.delete()
 
 PRICE_LIST_NAME_RE = re.compile(r'^[^@#$%^&*~`+=<>{}[\]\\]+$')
 

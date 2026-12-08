@@ -3865,7 +3865,12 @@ const LISTS = {
   },
   'item-categories': {
     api: 'item-categories', title: 'Item Categories', bc: 'Items', newLabel: 'New category', onNew: () => categoryModal(), ordering: 'name', empty: 'No item categories yet.',
-    cols: [{ h: 'Category Name', s: 'name', f: r => `<button class="lk" type="button" data-act="edit" data-id="${r.id}"><b>${esc(r.name)}</b></button>` }, { h: 'Description', f: r => esc(r.description || '—') }],
+    cols: [
+      { h: 'Category Name', s: 'name', f: r => `<button class="lk" type="button" data-act="edit" data-id="${r.id}"><b>${esc(r.name)}</b></button>` },
+      { h: 'Description', f: r => esc(r.description || '—') },
+      { h: 'Items', r: 1, f: r => Number(r.item_count || 0).toLocaleString() },
+      { h: 'Status', f: r => r.active ? badge('Active', 'up') : badge('Inactive') }
+    ],
     actions: () => [['edit', 'Edit'], ['delete', 'Delete', 'dn']],
     onAction: (a, r) => a === 'edit' ? categoryModal(r.id) : a === 'delete' ? deleteRecord('item-categories', r, 'Category') : null,
   },

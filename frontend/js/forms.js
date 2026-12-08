@@ -3720,6 +3720,19 @@ function formatReorderPoint(val) {
   return String(n);
 }
 
+async function loadActiveItemCategories() {
+  const categories = [];
+  let page = 1;
+  while (page <= 100) {
+    const response = await api(`item-categories/?page_size=100&active=1&page=${page}`);
+    const rows = Array.isArray(response) ? response : (response.results || []);
+    categories.push(...rows);
+    if (page >= Number(response.pages || 1)) return categories;
+    page += 1;
+  }
+  throw new Error('Too many item category pages to load safely.');
+}
+
 async function itemForm(id, onDone, onCancel) {
   if (itemForm._opening) return;
   if (!onDone) {
@@ -3733,7 +3746,7 @@ async function itemForm(id, onDone, onCancel) {
   itemForm._opening = true;
   let itemSaved = false;
   try {
-  const [r, vendors, warehouses, nextSku] = await Promise.all([
+  const [r, vendors, warehouses, nextSku, categoryResponse] = await Promise.all([
     id ? api(`items/${id}/`) : {
       type: 'goods',
       item_type: 'goods',
@@ -3760,8 +3773,20 @@ async function itemForm(id, onDone, onCancel) {
     },
     api('lookup/vendors/').catch(() => null),
     api('lookup/warehouses/').catch(() => []),
-    id ? Promise.resolve(null) : api('lookup/next-item-sku/').catch(() => null)
+    id ? Promise.resolve(null) : api('lookup/next-item-sku/').catch(() => null),
+    loadActiveItemCategories().catch(error => ({ error }))
   ]);
+  let itemCategories = categoryResponse && !categoryResponse.error ? categoryResponse : [];
+  const categoryLoadError = categoryResponse && categoryResponse.error
+    ? categoryResponse.error.message || 'Could not load item categories.'
+    : '';
+  if (r.category_id && r.category && !itemCategories.some(category => String(category.id) === String(r.category_id))) {
+    itemCategories = [...itemCategories, {
+      id: r.category_id,
+      name: r.category,
+      active: r.category_active !== false
+    }];
+  }
 
   if (!id && nextSku && nextSku.next_number && !r.sku) {
     r.sku = nextSku.next_number;
@@ -3933,6 +3958,7 @@ async function itemForm(id, onDone, onCancel) {
     <option value="__add_new__" style="color:var(--accent); font-weight:600;">+ Add New Tax Rate…</option>
   `;
 
+  let categorySearchInput = null;
   formModal({
     title: id ? 'Edit Item' : 'New Item',
     wide: true,
@@ -4040,9 +4066,16 @@ async function itemForm(id, onDone, onCancel) {
       </div>
 
       <div class="zb-form-row">
-        <label for="item_category" class="zb-form-label">Category</label>
+        <label for="item_category_search" class="zb-form-label">Category</label>
         <div class="zb-form-ctrl">
-          <input class="in" type="text" id="item_category" name="category" value="${esc(r.category || '')}" placeholder="e.g. Hardware, Software, Services" maxlength="100">
+          <div class="item-category-picker" style="position:relative;">
+            <input class="in" type="text" id="item_category_search" value="${esc(r.category || '')}" placeholder="e.g. Hardware, Software, Services" maxlength="100" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="item_category_options">
+            <input type="hidden" id="item_category_id" name="category_id" value="${esc(r.category_id || '')}">
+            <input type="hidden" id="item_category_value" name="category" value="${esc(r.category || '')}">
+            <div id="item_category_options" role="listbox" aria-label="Item categories" style="display:none;position:absolute;top:calc(100% + 4px);left:0;right:0;max-height:190px;overflow-y:auto;z-index:200;background:var(--surface-glass-solid,#fff);border:1px solid var(--bd-glass,#cbd5e1);border-radius:8px;box-shadow:var(--shadow-glass-lg,0 10px 25px rgba(0,0,0,.15));padding:4px;"></div>
+          </div>
+          <div id="item_category_status" class="hp" role="status" style="font-size:11px;color:var(--tx-muted);margin-top:3px;">${categoryLoadError ? esc(categoryLoadError) : ''}</div>
+          <div class="er" data-err="category" role="alert"></div>
         </div>
       </div>
 
@@ -4224,6 +4257,144 @@ async function itemForm(id, onDone, onCancel) {
     `,
     onReady: (form, m) => {
       itemForm._opening = false;
+      const categorySearch = $('#item_category_search', form);
+      categorySearchInput = categorySearch;
+      const categoryIdInput = $('#item_category_id', form);
+      const categoryValueInput = $('#item_category_value', form);
+      const categoryOptions = $('#item_category_options', form);
+      const categoryStatus = $('#item_category_status', form);
+      let selectedCategoryId = String(r.category_id || '');
+      let selectedCategoryName = String(r.category || '');
+      let highlightedCategoryId = '';
+
+      const hideCategoryOptions = () => {
+        categoryOptions.style.display = 'none';
+        categorySearch.setAttribute('aria-expanded', 'false');
+      };
+      const drawCategoryOptions = query => {
+        const normalizedQuery = String(query || '').trim().toLocaleLowerCase();
+        const matches = itemCategories.filter(category =>
+          category.name.toLocaleLowerCase().includes(normalizedQuery)
+        );
+        const optionsHtml = matches.map(category => {
+          const isCurrent = String(category.id) === selectedCategoryId;
+          const disabled = category.active === false && !isCurrent;
+          return `<button type="button" role="option" aria-selected="${isCurrent}" ${disabled ? 'disabled' : ''} data-category-id="${esc(category.id)}" style="display:block;width:100%;padding:8px 10px;border:0;border-radius:5px;background:transparent;color:var(--tx);text-align:left;font:inherit;cursor:${disabled ? 'not-allowed' : 'pointer'};opacity:${disabled ? '.6' : '1'};">${esc(category.name)}${category.active === false ? ' · Inactive (existing item)' : ''}</button>`;
+        }).join('');
+        const emptyState = categoryLoadError
+          ? `<div class="sub" style="padding:8px;">Categories could not be loaded. ${esc(categoryLoadError)}</div>`
+          : `<div class="sub" style="padding:8px;">${matches.length ? '' : 'No matching active categories.'}</div>`;
+        categoryOptions.innerHTML = `${optionsHtml}${emptyState}<button type="button" role="option" data-add-category style="display:block;width:100%;padding:8px 10px;border:0;border-top:1px solid var(--bd-glass);margin-top:4px;background:transparent;color:var(--accent);text-align:left;font:inherit;font-weight:600;cursor:pointer;">+ Add New Category</button>`;
+        highlightedCategoryId = '';
+        categoryOptions.style.display = 'block';
+        categorySearch.setAttribute('aria-expanded', 'true');
+      };
+      const selectCategory = category => {
+        selectedCategoryId = String(category.id);
+        selectedCategoryName = category.name;
+        categorySearch.value = category.name;
+        categoryIdInput.value = String(category.id);
+        categoryValueInput.value = category.name;
+        categoryStatus.textContent = category.active === false ? 'This category is inactive and will remain assigned to this item.' : '';
+        hideCategoryOptions();
+        m.markDirty();
+      };
+      const openNewCategory = () => {
+        categorySearch.value = selectedCategoryName;
+        hideCategoryOptions();
+        categoryModal(null, async saved => {
+          if (!saved || !saved.id || !saved.name) {
+            toast('Category was saved, but its details could not be loaded.', 'err');
+            return;
+          }
+          try {
+            itemCategories = await loadActiveItemCategories();
+          } catch (error) {
+            itemCategories = itemCategories.filter(category => String(category.id) !== String(saved.id));
+            itemCategories.push(saved);
+            toast(`Category saved, but the list could not be refreshed: ${error.message || 'network error'}`, 'err');
+          }
+          const category = itemCategories.find(row => String(row.id) === String(saved.id)) || saved;
+          if (!itemCategories.some(row => String(row.id) === String(saved.id))) itemCategories.push(category);
+          selectCategory(category);
+          categorySearch.focus();
+        }, () => {
+          categorySearch.value = selectedCategoryName;
+          hideCategoryOptions();
+        });
+      };
+
+      categorySearch.addEventListener('focus', () => drawCategoryOptions(categorySearch.value));
+      categorySearch.addEventListener('input', () => {
+        if (categorySearch.value !== selectedCategoryName) {
+          selectedCategoryId = '';
+          categoryIdInput.value = '';
+          categoryValueInput.value = '';
+          categoryStatus.textContent = '';
+        }
+        drawCategoryOptions(categorySearch.value);
+        m.markDirty();
+      });
+      categorySearch.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+          hideCategoryOptions();
+          categorySearch.value = selectedCategoryName;
+          categoryIdInput.value = selectedCategoryId;
+          categoryValueInput.value = selectedCategoryName;
+          return;
+        }
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          if (categoryOptions.style.display === 'none') drawCategoryOptions(categorySearch.value);
+          const options = Array.from(categoryOptions.querySelectorAll('[data-category-id]:not(:disabled)'));
+          if (options.length) {
+            const currentIndex = options.findIndex(option => option.dataset.categoryId === highlightedCategoryId);
+            const next = options[(currentIndex + 1) % options.length];
+            highlightedCategoryId = next.dataset.categoryId;
+            options.forEach(option => {
+              option.style.background = option === next ? 'var(--surface-glass-subtle)' : 'transparent';
+            });
+          }
+          return;
+        }
+        if (event.key === 'ArrowUp' && categoryOptions.style.display !== 'none') {
+          event.preventDefault();
+          const options = Array.from(categoryOptions.querySelectorAll('[data-category-id]:not(:disabled)'));
+          if (options.length) {
+            const currentIndex = options.findIndex(option => option.dataset.categoryId === highlightedCategoryId);
+            const next = options[(currentIndex <= 0 ? options.length : currentIndex) - 1];
+            highlightedCategoryId = next.dataset.categoryId;
+            options.forEach(option => {
+              option.style.background = option === next ? 'var(--surface-glass-subtle)' : 'transparent';
+            });
+          }
+          return;
+        }
+        if (event.key === 'Enter' && categoryOptions.style.display !== 'none') {
+          event.preventDefault();
+          const availableOptions = Array.from(categoryOptions.querySelectorAll('[data-category-id]:not(:disabled)'));
+          const selected = availableOptions.find(option => option.dataset.categoryId === highlightedCategoryId)
+            || availableOptions[0];
+          if (selected) selected.click();
+          else categoryOptions.querySelector('[data-add-category]')?.click();
+        }
+      });
+      categorySearch.addEventListener('blur', () => setTimeout(() => {
+        if (!categoryOptions.contains(document.activeElement)) hideCategoryOptions();
+      }, 120));
+      categoryOptions.addEventListener('mousedown', event => {
+        if (event.target.closest('button')) event.preventDefault();
+      });
+      categoryOptions.addEventListener('click', event => {
+        const option = event.target.closest('[data-category-id]');
+        if (option && !option.disabled) {
+          const selected = itemCategories.find(category => String(category.id) === option.dataset.categoryId);
+          if (selected) selectCategory(selected);
+          return;
+        }
+        if (event.target.closest('[data-add-category]')) openNewCategory();
+      });
+
       const fileInput = $('#itemImageFileInput', form);
       const dataInput = $('#itemImageDataInput', form);
       const emptyState = $('#dropzoneEmpty', form);
@@ -4743,6 +4914,10 @@ async function itemForm(id, onDone, onCancel) {
 
       // DEF_CB_014: Validate Category
       const catVal = (d.category || '').trim();
+      const categorySearchVal = (categorySearchInput?.value || '').trim();
+      if (categorySearchVal && categorySearchVal !== catVal) {
+        throw new ApiErr(400, { category: 'Select a category from the dropdown or add it as a new category.' }, 'Select a category before saving.');
+      }
       if (catVal && !/^[a-zA-Z0-9\s\.\,\'\-\ &\/\(\)]+$/.test(catVal)) {
         throw new ApiErr(400, { category: 'Category can only contain letters, numbers, spaces, and standard separators (&, -, /).' }, 'Category contains invalid special characters.');
       }
@@ -11417,13 +11592,14 @@ async function categoryModal(id, onDone, onCancel) {
   _categoryModalBusy = true;
   let isSaved = false;
   try {
-    const o = id ? await api(`item-categories/${id}/`).catch(() => null) : null;
+    const o = id ? await api(`item-categories/${id}/`) : null;
     formModal({
       title: id ? 'Edit Item Category' : 'New Item Category',
       dialog: Boolean(onDone),
       body: `<div class="g category-modal-active">
         ${fld({ name: 'name', label: 'Category Name', req: true, value: o ? o.name : '', col: 's12', ph: 'e.g. Hardware Components' })}
         ${fld({ name: 'description', label: 'Description', type: 'textarea', value: o ? (o.description || '') : '', col: 's12' })}
+        ${fld({ name: 'active', label: 'Active category', type: 'checkbox', value: o ? o.active !== false : true, col: 's12' })}
       </div>`,
       onClose: () => {
         _categoryModalBusy = false;
