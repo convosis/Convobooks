@@ -1652,6 +1652,8 @@ def transfer_stock(item_id, qty, from_warehouse_id, to_warehouse_id, on, adjuste
     to_wh = Warehouse.objects.filter(pk=to_warehouse_id, organization=org).first() if org else Warehouse.objects.filter(pk=to_warehouse_id).first()
     if not from_wh or not to_wh:
         raise ApiError(400, 'Select valid source and destination warehouses.')
+    if not from_wh.active or not to_wh.active:
+        raise ApiError(400, 'Stock cannot be transferred to or from an inactive warehouse.')
     if not reference:
         reference = next_number('TRF', org=org, date=on)
 

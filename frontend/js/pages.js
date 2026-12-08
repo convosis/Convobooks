@@ -2996,19 +2996,6 @@ const LISTS = {
     actions: () => [['edit', 'Edit'], ['delete', 'Delete', 'dn']],
     onAction: (a, r) => a === 'edit' ? priceListModal(r.id) : a === 'delete' ? deleteRecord('price-lists', r, 'Price List') : null,
   },
-  warehouses: {
-    api: 'warehouses', title: 'Warehouses', bc: 'Inventory', newLabel: 'New warehouse', onNew: () => warehouseModal(), ordering: 'name', empty: 'No warehouses configured.',
-    cols: [
-      { h: 'Code', s: 'code', f: r => `<b>${esc(r.code)}</b>` },
-      { h: 'Warehouse Name', s: 'name', f: r => `<b>${esc(r.name)}</b>${r.is_primary ? ' <span class="pastel-chip chip-lavender" style="font-size:10px;padding:1px 6px;">Primary</span>' : ''}` },
-      { h: 'Warehouse Type', f: r => r.is_sub_warehouse ? `<span class="pastel-chip chip-amber" style="font-size:11px;">Sub-warehouse of <b>${esc(r.parent_code || r.parent_name)}</b></span>` : `<span class="pastel-chip chip-mint" style="font-size:11px;">Main Warehouse</span>` },
-      { h: 'Database', f: () => `<span class="pastel-chip chip-sky" style="font-size:10.5px;">Shared Database</span>` },
-      { h: 'City', f: r => esc(r.city || '—') },
-      { h: 'State', f: r => esc(r.state || '—') }
-    ],
-    actions: () => [['edit', 'Edit'], ['delete', 'Delete', 'dn']],
-    onAction: (a, r) => a === 'edit' ? warehouseModal(r.id) : a === 'delete' ? deleteRecord('warehouses', r, 'Warehouse') : null,
-  },
   'payment-transactions': {
     api: 'payment-transactions', title: 'Payment Gateway Transactions', bc: 'Convosis Payments', ordering: '-created_at', empty: 'No online payment transactions yet.',
     cols: [

@@ -1839,6 +1839,10 @@ class Branch(models.Model):
     logo_data = models.TextField(blank=True, default='')
     custom_fields_data = models.JSONField(default=dict, blank=True)
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='child_locations')
+    inventory_warehouse = models.OneToOneField(
+        'Warehouse', null=True, blank=True, on_delete=models.PROTECT,
+        related_name='storage_location',
+    )
     gstin = models.CharField(max_length=15, blank=True, default='')
     address = models.TextField(blank=True, default='')
     attention = models.CharField(max_length=120, blank=True, default='')
@@ -1901,7 +1905,7 @@ BusinessLocation = Branch
 class Warehouse(models.Model):
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='warehouses')
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)
-    name = models.CharField(max_length=100)
+    name = models.CharField(max_length=120)
     code = models.CharField(max_length=30)
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE, related_name='sub_warehouses')
     business_location = models.ForeignKey(Branch, null=True, blank=True, on_delete=models.SET_NULL, related_name='warehouses')

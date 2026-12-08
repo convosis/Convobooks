@@ -145,8 +145,8 @@ class AddNewFunctionalitiesTestCase(TestCase):
         self.assertEqual(resp_c.status_code, 201)
         self.assertTrue(Customer.objects.filter(organization=self.org, name='Apex Retail Corp').exists())
 
-    def test_quick_create_warehouse_and_item_api(self):
-        """Verify Warehouse and Item creation APIs."""
+    def test_legacy_warehouse_creation_is_disabled_and_item_api_remains_available(self):
+        """Warehouse creation is settings-managed without changing item creation."""
         resp_wh = self.client.post(
             '/api/warehouses/',
             data=json.dumps({
@@ -157,8 +157,9 @@ class AddNewFunctionalitiesTestCase(TestCase):
             }),
             content_type='application/json'
         )
-        self.assertEqual(resp_wh.status_code, 201)
-        self.assertTrue(Warehouse.objects.filter(organization=self.org, code='WH-KCH-01').exists())
+        self.assertEqual(resp_wh.status_code, 403)
+        self.assertFalse(Warehouse.objects.filter(organization=self.org, code='WH-KCH-01').exists())
+        self.assertIn('Settings > Branches', resp_wh.json()['error'])
 
         resp_it = self.client.post(
             '/api/items/',
@@ -256,9 +257,10 @@ class AddNewFunctionalitiesTestCase(TestCase):
         self.assertIn("$('#btn-bill-vendor-lookup', form)?.addEventListener('click', () => {", sf_content)
         self.assertIn("partyForm('vendors', null, newVen => {", sf_content)
 
-        # Check adjustForm warehouse and account add new
-        self.assertIn("option value=\"__new_warehouse__\"", sf_content)
-        self.assertIn("adjWhSelect.value === '__new_warehouse__'", sf_content)
+        # Warehouses are managed only through Settings > Branches.
+        self.assertNotIn("option value=\"__new_warehouse__\"", sf_content)
+        self.assertNotIn("adjWhSelect.value === '__new_warehouse__'", sf_content)
+        self.assertIn("window.location.hash = '#/settings/branches';", sf_content)
         self.assertIn("adjAcctSelect.value === '__new_account__'", sf_content)
 
         # Check expenseForm account and project add new
@@ -270,10 +272,10 @@ class AddNewFunctionalitiesTestCase(TestCase):
         self.assertIn("['__new_account__', '+ Add New Account…']", sf_content)
         self.assertIn("e.target.value === '__new_account__'", sf_content)
 
-        # Check stockTransferModal handles missing warehouses and new options
-        self.assertIn("At least two active warehouses are required. Opening warehouse creation...", sf_content)
-        self.assertIn("srcWhEl.value === '__new_warehouse__'", sf_content)
-        self.assertIn("dstWhEl.value === '__new_warehouse__'", sf_content)
+        # Stock transfer forms use existing warehouses; creation belongs in Settings.
+        self.assertIn("At least two active warehouses are required. Add or activate one in Settings > Branches.", sf_content)
+        self.assertNotIn("srcWhEl.value === '__new_warehouse__'", sf_content)
+        self.assertNotIn("dstWhEl.value === '__new_warehouse__'", sf_content)
         self.assertIn("e.target.value === '__new_item__'", sf_content)
 
         # Check pages.js internal transfer modal

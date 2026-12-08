@@ -13,9 +13,12 @@ from .models import (
     DocumentNumberSeries,
     Invoice,
     Item,
+    Journal,
     Organization,
+    StockMovement,
     UserProfile,
     Vendor,
+    Warehouse,
 )
 
 
@@ -247,6 +250,12 @@ class LocationBranchIntegrationTests(TestCase):
         })
         self.assertEqual(missing_parent.status_code, 400)
 
+        existing_warehouse = Warehouse.objects.create(
+            organization=self.org,
+            name='Parented Warehouse',
+            code='WH-LEGACY',
+            business_location=self.location,
+        )
         warehouse = self.post_json('/api/settings/branches/', {
             'name': 'Parented Warehouse',
             'location_type': 'warehouse',
@@ -254,6 +263,172 @@ class LocationBranchIntegrationTests(TestCase):
         })
         self.assertEqual(warehouse.status_code, 201, warehouse.content)
         self.assertEqual(warehouse.json()['location']['parent_id'], self.location.id)
+        inventory_warehouse = Warehouse.objects.get(
+            organization=self.org,
+            storage_location__pk=warehouse.json()['location']['id'],
+        )
+        self.assertEqual(inventory_warehouse.pk, existing_warehouse.pk)
+        self.assertEqual(Warehouse.objects.filter(organization=self.org).count(), 1)
+        self.assertEqual(inventory_warehouse.business_location_id, self.location.id)
+        self.assertEqual(inventory_warehouse.name, 'Parented Warehouse')
+        self.assertEqual(inventory_warehouse.code, warehouse.json()['location']['inventory_warehouse_code'])
+        self.assertEqual(warehouse.json()['location']['gstin'], '')
+        self.assertIsNone(warehouse.json()['location']['default_transaction_series_id'])
+        self.assertFalse(inventory_warehouse.is_primary)
+        self.assertFalse(Journal.objects.filter(organization=self.org).exists())
+        self.assertFalse(StockMovement.objects.filter(organization=self.org).exists())
+        duplicate = self.post_json('/api/settings/branches/', {
+            'name': 'parented warehouse',
+            'location_type': 'warehouse',
+            'parent_id': self.location.id,
+        })
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(Warehouse.objects.filter(organization=self.org).count(), 1)
+        self.assertIn(
+            inventory_warehouse.pk,
+            {row['id'] for row in self.client.get('/api/lookup/warehouses/').json()},
+        )
+        self.assertNotIn(
+            warehouse.json()['location']['id'],
+            {row['id'] for row in self.client.get('/api/lookup/branches/').json()},
+        )
+
+        updated = self.client.put(
+            f"/api/settings/branches/{warehouse.json()['location']['id']}/",
+            data=json.dumps({
+                'name': 'Renamed Storage',
+                'location_type': 'warehouse',
+                'parent_id': self.location.id,
+                'city': 'Kochi',
+                'state': 'Kerala',
+                'transaction_series_ids': [],
+                'default_transaction_series_id': None,
+                'warehouse_ids': [],
+                'active': True,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        inventory_warehouse.refresh_from_db()
+        self.assertEqual(inventory_warehouse.name, 'Renamed Storage')
+        self.assertEqual(inventory_warehouse.city, 'Kochi')
+
+    def test_warehouse_deactivation_preserves_stock_and_disables_empty_location(self):
+        created = self.post_json('/api/settings/branches/', {
+            'name': 'Stocked Storage',
+            'location_type': 'warehouse',
+            'parent_id': self.location.id,
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        branch_id = created.json()['location']['id']
+        warehouse = Warehouse.objects.get(storage_location__pk=branch_id)
+        self.item.track_inventory = True
+        self.item.warehouse = warehouse
+        self.item.warehouse_code = warehouse.code
+        self.item.save(update_fields=['track_inventory', 'warehouse', 'warehouse_code'])
+        StockMovement.objects.create(
+            organization=self.org,
+            item=self.item,
+            date=date.today(),
+            warehouse=warehouse,
+            warehouse_code=warehouse.code,
+            kind='purchase',
+            change='3.000',
+            balance_after='3.000',
+        )
+        deactivate = self.client.put(
+            f'/api/settings/branches/{branch_id}/',
+            data=json.dumps({
+                'name': 'Stocked Storage',
+                'location_type': 'warehouse',
+                'parent_id': self.location.id,
+                'transaction_series_ids': [],
+                'warehouse_ids': [],
+                'active': False,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(deactivate.status_code, 409, deactivate.content)
+        warehouse.refresh_from_db()
+        self.assertTrue(warehouse.active)
+
+        empty = self.post_json('/api/settings/branches/', {
+            'name': 'Empty Storage',
+            'location_type': 'warehouse',
+            'parent_id': self.location.id,
+        })
+        self.assertEqual(empty.status_code, 201, empty.content)
+        empty_id = empty.json()['location']['id']
+        deactivate_empty = self.client.put(
+            f'/api/settings/branches/{empty_id}/',
+            data=json.dumps({
+                'name': 'Empty Storage',
+                'location_type': 'warehouse',
+                'parent_id': self.location.id,
+                'transaction_series_ids': [],
+                'warehouse_ids': [],
+                'active': False,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(deactivate_empty.status_code, 200, deactivate_empty.content)
+        empty_warehouse = Warehouse.objects.get(storage_location__pk=empty_id)
+        self.assertFalse(empty_warehouse.active)
+        self.assertNotIn(
+            empty_warehouse.pk,
+            {row['id'] for row in self.client.get('/api/lookup/warehouses/').json()},
+        )
+
+        active = self.post_json('/api/settings/branches/', {
+            'name': 'Active Storage',
+            'location_type': 'warehouse',
+            'parent_id': self.location.id,
+        })
+        self.assertEqual(active.status_code, 201, active.content)
+        active_warehouse = Warehouse.objects.get(
+            storage_location__pk=active.json()['location']['id'],
+        )
+        self.item.track_inventory = True
+        self.item.stock = '5.000'
+        self.item.save(update_fields=['track_inventory', 'stock'])
+        transfer = self.post_json('/api/stock-movements/move/', {
+            'item': self.item.pk,
+            'from_warehouse': empty_warehouse.pk,
+            'to_warehouse': active_warehouse.pk,
+            'quantity': '1',
+            'date': date.today().isoformat(),
+        })
+        self.assertEqual(transfer.status_code, 404, transfer.content)
+        self.assertFalse(StockMovement.objects.filter(kind='transfer').exists())
+
+    def test_legacy_warehouse_resource_is_read_only_and_lookup_does_not_create(self):
+        before = Warehouse.objects.filter(organization=self.org).count()
+        lookup = self.client.get('/api/lookup/warehouses/')
+        self.assertEqual(lookup.status_code, 200)
+        self.assertEqual(lookup.json(), [])
+        self.assertEqual(Warehouse.objects.filter(organization=self.org).count(), before)
+
+        create = self.post_json('/api/warehouses/', {'name': 'Legacy Warehouse', 'code': 'LEGACY'})
+        self.assertEqual(create.status_code, 403, create.content)
+
+        location = self.post_json('/api/settings/branches/', {
+            'name': 'Managed Storage',
+            'location_type': 'warehouse',
+            'parent_id': self.location.id,
+        })
+        self.assertEqual(location.status_code, 201, location.content)
+        warehouse = Warehouse.objects.get(storage_location__pk=location.json()['location']['id'])
+        self.assertEqual(self.client.get(f'/api/warehouses/{warehouse.pk}/').status_code, 200)
+        update = self.client.put(
+            f'/api/warehouses/{warehouse.pk}/',
+            data=json.dumps({'name': 'Changed Outside Settings'}),
+            content_type='application/json',
+        )
+        self.assertEqual(update.status_code, 403, update.content)
+        delete = self.client.delete(f'/api/warehouses/{warehouse.pk}/')
+        self.assertEqual(delete.status_code, 403, delete.content)
+        warehouse.refresh_from_db()
+        self.assertEqual(warehouse.name, 'Managed Storage')
 
     def test_business_location_requires_primary_contact_and_numbering_series(self):
         series = DocumentNumberSeries.objects.create(

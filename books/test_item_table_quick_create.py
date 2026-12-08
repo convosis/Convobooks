@@ -27,8 +27,11 @@ from django.conf import settings
 class ItemTableQuickCreateTestCase(TestCase):
     def setUp(self):
         self.forms_js_path = os.path.join(settings.BASE_DIR, 'books', 'static', 'books', 'js', 'forms.js')
+        self.app_js_path = os.path.join(settings.BASE_DIR, 'books', 'static', 'books', 'js', 'app.js')
         with open(self.forms_js_path, 'r', encoding='utf-8') as f:
             self.content = f.read()
+        with open(self.app_js_path, 'r', encoding='utf-8') as f:
+            self.app_content = f.read()
         item_form_start = self.content.index('async function itemForm(id, onDone, onCancel)')
         item_form_end = self.content.index('\n/* =========================================================================', item_form_start)
         self.item_form_content = self.content[item_form_start:item_form_end]
@@ -72,14 +75,22 @@ class ItemTableQuickCreateTestCase(TestCase):
                 self.assertIn(marker, self.content, f"{mod} missing item quick create handling")
 
     def test_other_modals_have_on_cancel_support(self):
-        """Verify salesperson, employee, warehouse, category, pricelist, account modals have onCancel support."""
+        """Verify quick-create modals retain cancellation support; warehouses are settings-managed."""
         self.assertIn("salespersonModal(onCreated, onCancel);", self.content)
-        self.assertIn("warehouseModal(null, onCreated, onCancel);", self.content)
+        self.assertNotIn("warehouseModal(null, onCreated, onCancel);", self.content)
+        self.assertIn("Manage warehouse-only locations in Settings > Branches.", self.content)
         self.assertIn("employeeModal(onCreated, onCancel);", self.content)
         self.assertIn("categoryModal(null, onCreated, onCancel);", self.content)
         self.assertIn("priceListModal(null, onCreated, onCancel);", self.content)
         self.assertIn("accountForm(null, onCreated, onCancel);", self.content)
         self.assertIn("bankAccountForm(null, onCreated, onCancel);", self.content)
+
+    def test_inventory_warehouse_navigation_is_removed_and_legacy_route_redirects(self):
+        self.assertIn("['Inventory', 'inventory', ['Inventory Summary', 'Stock Adjustments', 'Stock Transfers']]", self.app_content)
+        self.assertIn("'inventory/warehouses': () => { location.hash = '#/settings/branches'; }", self.app_content)
+        self.assertIn("'inventory/warehouses/new': () => { location.hash = '#/settings/branches'; }", self.app_content)
+        self.assertNotIn("'inventory/warehouses': () => warehouseModal()", self.app_content)
+        self.assertNotIn("option value=\"__new_warehouse__\"", self.content)
 
     def test_item_form_optional_controls_do_not_break_initialization(self):
         """Optional conditional fields must not stop other item form handlers from binding."""

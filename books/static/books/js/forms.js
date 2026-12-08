@@ -541,8 +541,6 @@ function fld(o) {
       addOptionIfNotPresent('__new_item__', '+ Add New Item…');
     } else if (n === 'salesperson' || n === 'salesperson_id' || l.includes('salesperson') || l.includes('sales person')) {
       addOptionIfNotPresent('__new_salesperson__', '+ Add New Salesperson…');
-    } else if (n.includes('warehouse') || l.includes('warehouse')) {
-      addOptionIfNotPresent('__new_warehouse__', '+ Add New Warehouse…');
     } else if (n.includes('employee') || l.includes('employee')) {
       addOptionIfNotPresent('__new_employee__', '+ Add New Employee…');
     } else if (n.includes('category') || l.includes('category')) {
@@ -1354,8 +1352,6 @@ async function handleQuickCreateSelect(selectEl, customCallback, customCancelCal
     entity = 'item';
   } else if (val === '__new_salesperson__' || (val === '__add_new__' && selName.includes('salesperson')) || optText.includes('add new salesperson')) {
     entity = 'salesperson';
-  } else if (val === '__new_warehouse__' || (val === '__add_new__' && selName.includes('warehouse')) || optText.includes('add new warehouse')) {
-    entity = 'warehouse';
   } else if (val === '__new_employee__' || (val === '__add_new__' && selName.includes('employee')) || optText.includes('add new employee')) {
     entity = 'employee';
   } else if (val === '__new_category__' || (val === '__add_new__' && selName.includes('category')) || optText.includes('add new category')) {
@@ -1573,8 +1569,6 @@ async function handleQuickCreateSelect(selectEl, customCallback, customCancelCal
       itemForm(null, onCreated, onCancel);
     } else if (entity === 'salesperson') {
       salespersonModal(onCreated, onCancel);
-    } else if (entity === 'warehouse') {
-      warehouseModal(null, onCreated, onCancel);
     } else if (entity === 'employee') {
       employeeModal(onCreated, onCancel);
     } else if (entity === 'category') {
@@ -4881,7 +4875,6 @@ async function itemForm(id, onDone, onCancel) {
               <select class="in" id="item_warehouse" name="warehouse_id" style="max-width:280px;">
                 <option value="">Select Warehouse…</option>
                 ${(warehouses || []).map(w => `<option value="${w.id}" ${(String(w.id) === String(r.warehouse_id) || w.code === r.warehouse_code) ? 'selected' : ''}>${esc(w.code)} - ${esc(w.name)}${w.is_sub_warehouse ? ' (Sub)' : ''}</option>`).join('')}
-                <option value="__new_warehouse__">+ Add New Warehouse…</option>
               </select>
             </div>
           </div>
@@ -9710,7 +9703,6 @@ async function adjustForm(preItem, targetEl, onDone) {
               <select class="in" id="adj-warehouse" name="warehouse" style="flex:1;height:34px;border-radius:6px;border:1px solid #cbd5e1;padding:0 10px;font-size:12px;background:#fff;">
                 <option value="">Default Warehouse (All Locations)</option>
                 ${warehouses.map((w, idx) => `<option value="${w.id}" ${idx === 0 ? 'selected' : ''}>${esc(w.code)} - ${esc(w.name)}${w.is_sub_warehouse ? ' (Sub)' : ''}</option>`).join('')}
-                <option value="__new_warehouse__" style="color:var(--accent,#2563eb);font-weight:600;">+ Add New Warehouse…</option>
               </select>
             </div>
             <div style="display:flex;align-items:center;gap:16px;">
@@ -9814,24 +9806,6 @@ async function adjustForm(preItem, targetEl, onDone) {
       );
       if (matchingWarehouse) adjWhSelect.value = String(matchingWarehouse.id);
     }
-    adjWhSelect.addEventListener('change', () => {
-      if (adjWhSelect.value === '__new_warehouse__') {
-        warehouseModal(null, newWh => {
-          if (newWh && newWh.id && newWh.active !== false) {
-            warehouses.push(newWh);
-            const opt = document.createElement('option');
-            opt.value = newWh.id;
-            opt.textContent = `${newWh.code || ''} - ${newWh.name || ''}`;
-            const addOpt = adjWhSelect.querySelector('option[value="__new_warehouse__"]');
-            if (addOpt) adjWhSelect.insertBefore(opt, addOpt);
-            else adjWhSelect.appendChild(opt);
-            adjWhSelect.value = newWh.id;
-          } else {
-            adjWhSelect.value = warehouses[0]?.id || '';
-          }
-        });
-      }
-    });
   }
 
   const adjAcctSelect = $('#adj-account', target);
@@ -13770,70 +13744,9 @@ async function priceListModal(id, onDone, onCancel) {
   });
 }
 
-async function warehouseModal(id, onDone, onCancel) {
-  const [existingWh, rec] = await Promise.all([
-    api('lookup/warehouses/').catch(() => []),
-    id ? api(`warehouses/${id}/`).catch(() => null) : Promise.resolve(null)
-  ]);
-  const otherPrimary = existingWh.find(w => w.is_primary && String(w.id) !== String(id || ''));
-  let isSaved = false;
-
-  formModal({
-    title: (id ? 'Edit ' : 'New ') + 'Inventory Warehouse',
-    dialog: Boolean(onDone),
-    body: `<div class="g">
-      ${fld({ name: 'name', label: 'Warehouse Name', req: true, col: 's6', value: rec?.name || '', ph: 'e.g. Kottayam Central Warehouse' })}
-      ${fld({ name: 'code', label: 'Warehouse Code', req: true, col: 's6', value: rec?.code || '', ph: 'WH-KTY-01', attrs: 'maxlength="30" pattern="[A-Za-z0-9_-]+" title="Warehouse Code can contain only letters, numbers, hyphens and underscores."' })}
-      ${fld({ name: 'parent_id', label: 'Parent Warehouse (Sub-warehouse of)', type: 'select', value: rec?.parent_id || '', opts: [['', 'None (Main Warehouse)'], ...existingWh.filter(w => String(w.id) !== String(id || '')).map(w => [w.id, `${w.code} - ${w.name}${w.is_sub_warehouse ? ' (Sub)' : ''}`])], col: 's6' })}
-      ${fld({ name: 'city', label: 'City', col: 's6', value: rec?.city || '', ph: 'Kottayam' })}
-      ${fld({ name: 'state', label: 'State', type: 'select', opts: STATES, value: rec?.state || APP.org.state || 'Kerala', col: 's6' })}
-      ${fld({ name: 'address', label: 'Address', type: 'textarea', col: 's12', value: rec?.address || '', ph: 'Anugraha Complex, Kottayam West...' })}
-      ${fld({ name: 'is_primary', label: 'Set as Primary Warehouse', type: 'checkbox', value: !!rec?.is_primary, col: 's6' })}
-      ${fld({ name: 'shared_database', label: 'Shared Database Architecture (Unified inventory catalog)', type: 'checkbox', value: rec ? !!rec.shared_database : true, col: 's6' })}
-    </div>`,
-    onClose: () => {
-      if (!isSaved && typeof onCancel === 'function') {
-        try { onCancel(); } catch (e) {}
-      }
-    },
-    onReady: (form, modal) => {
-      const isPrimaryCk = $('input[name="is_primary"]', form);
-      if (isPrimaryCk && otherPrimary) {
-        isPrimaryCk.addEventListener('change', async () => {
-          if (isPrimaryCk.checked) {
-            const ok = await confirmBox({
-              title: 'Warning: Replace Primary Warehouse?',
-              message: `Warehouse "${otherPrimary.name} (${otherPrimary.code})" is currently designated as the Primary Warehouse. Setting this warehouse as Primary will replace it. Do you want to proceed?`,
-              okText: 'Yes, Change Primary',
-              cancelText: 'Cancel'
-            });
-            if (!ok) {
-              isPrimaryCk.checked = false;
-            }
-          }
-        });
-      }
-    },
-    onSubmit: async d => {
-      const warehouseCodeMessage = 'Warehouse Code can contain only letters, numbers, hyphens and underscores.';
-      if (!/^[A-Za-z0-9_-]+$/.test(String(d.code || ''))) {
-        throw new ApiErr(400, { code: warehouseCodeMessage }, warehouseCodeMessage);
-      }
-      if (d.is_primary && otherPrimary) {
-        const ok = await confirmBox({
-          title: 'Warning: Replace Primary Warehouse?',
-          message: `Warehouse "${otherPrimary.name} (${otherPrimary.code})" is currently designated as the Primary Warehouse. Setting this warehouse as Primary will replace it. Do you want to proceed?`,
-          okText: 'Yes, Change Primary',
-          cancelText: 'Cancel'
-        });
-        if (!ok) return;
-      }
-      const res = await api(id ? `warehouses/${id}/` : 'warehouses/', { method: id ? 'PUT' : 'POST', body: d });
-      toast(`Warehouse ${id ? 'updated' : 'created'}`);
-      if (onDone) onDone(res || d);
-      else refresh();
-    }
-  });
+function warehouseModal() {
+  toast('Manage warehouse-only locations in Settings > Branches.', 'info');
+  window.location.hash = '#/settings/branches';
 }
 
 async function stockMoveModal() {
@@ -23400,24 +23313,9 @@ async function stockTransferModal(id = null, onDone = null) {
 
   const whList = warehouses.filter(w => w.active !== false);
   if (whList.length < 2) {
-    toast('At least two active warehouses are required. Opening warehouse creation...', 'info');
-    const recheckWarehouses = () => {
-      api('lookup/warehouses/').then(updated => {
-        const activeWarehouses = updated.filter(w => w.active !== false);
-        if (activeWarehouses.length < 2) {
-          toast('A second active warehouse is still required. Activate or create one before starting a transfer.', 'err');
-          return;
-        }
-        stockTransferModal(id, onDone).catch(error => toast(error.message || 'Could not reopen the stock transfer form.', 'err'));
-      }).catch(error => toast(error.message || 'Could not verify active warehouses.', 'err'));
-    };
-    return warehouseModal(null, newWh => {
-      if (!newWh || !newWh.id || newWh.active === false) {
-        toast('The new warehouse is not active. Activate it before starting a stock transfer.', 'err');
-        return;
-      }
-      recheckWarehouses();
-    }, () => toast('Stock transfer setup cancelled.', 'info'));
+    toast('At least two active warehouses are required. Add or activate one in Settings > Branches.', 'info');
+    window.location.hash = '#/settings/branches';
+    return;
   }
 
   const goodsItems = items.filter(i => i.type === 'goods' || i.track_inventory);
@@ -23501,14 +23399,12 @@ async function stockTransferModal(id = null, onDone = null) {
               <label style="font-weight:600; font-size:12.5px; display:block; margin-bottom:4px; color:var(--tx);">Source Warehouse (From) <span style="color:#ef4444;">*</span></label>
               <select class="in" id="st-src-wh" required style="width:100%;">
                 ${whList.map(w => `<option value="${w.id}" ${String(w.id) === String(o.source_warehouse_id) ? 'selected' : ''}>${esc(w.code)} - ${esc(w.name)}</option>`).join('')}
-                <option value="__new_warehouse__">+ Add New Warehouse…</option>
               </select>
             </div>
             <div>
               <label style="font-weight:600; font-size:12.5px; display:block; margin-bottom:4px; color:var(--tx);">Destination Warehouse (To) <span style="color:#ef4444;">*</span></label>
               <select class="in" id="st-dst-wh" required style="width:100%;">
                 ${whList.map(w => `<option value="${w.id}" ${String(w.id) === String(o.destination_warehouse_id) ? 'selected' : ''}>${esc(w.code)} - ${esc(w.name)}</option>`).join('')}
-                <option value="__new_warehouse__">+ Add New Warehouse…</option>
               </select>
             </div>
             <div>
@@ -23647,27 +23543,6 @@ async function stockTransferModal(id = null, onDone = null) {
   refreshAllRowStocks();
 
   srcWhEl.addEventListener('change', () => {
-    if (srcWhEl.value === '__new_warehouse__') {
-      warehouseModal(null, newWh => {
-        if (newWh && newWh.id) {
-          whList.push(newWh);
-          [srcWhEl, dstWhEl].forEach(sel => {
-            const opt = document.createElement('option');
-            opt.value = newWh.id;
-            opt.textContent = `${newWh.code || ''} - ${newWh.name || ''}`;
-            const addOpt = sel.querySelector('option[value="__new_warehouse__"]');
-            if (addOpt) sel.insertBefore(opt, addOpt);
-            else sel.appendChild(opt);
-          });
-          srcWhEl.value = newWh.id;
-          syncSourceBusinessLocation();
-        } else {
-          if (newWh && newWh.active === false) toast('Select an active warehouse for stock transfers.', 'err');
-          srcWhEl.value = whList[0]?.id || '';
-        }
-      });
-      return;
-    }
     // Clear cache on warehouse switch
     for (const k in stockCache) delete stockCache[k];
     syncSourceBusinessLocation();
@@ -23681,26 +23556,6 @@ async function stockTransferModal(id = null, onDone = null) {
   });
 
   dstWhEl.addEventListener('change', () => {
-    if (dstWhEl.value === '__new_warehouse__') {
-      warehouseModal(null, newWh => {
-        if (newWh && newWh.id && newWh.active !== false) {
-          whList.push(newWh);
-          [srcWhEl, dstWhEl].forEach(sel => {
-            const opt = document.createElement('option');
-            opt.value = newWh.id;
-            opt.textContent = `${newWh.code || ''} - ${newWh.name || ''}`;
-            const addOpt = sel.querySelector('option[value="__new_warehouse__"]');
-            if (addOpt) sel.insertBefore(opt, addOpt);
-            else sel.appendChild(opt);
-          });
-          dstWhEl.value = newWh.id;
-        } else {
-          if (newWh && newWh.active === false) toast('Select an active warehouse for stock transfers.', 'err');
-          dstWhEl.value = whList[1]?.id || whList[0]?.id || '';
-        }
-      });
-      return;
-    }
     if (srcWhEl.value === dstWhEl.value) {
       errBox.textContent = 'Source and destination warehouses must be different.';
       errBox.style.display = 'block';

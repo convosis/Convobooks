@@ -29,7 +29,7 @@ const IC = { home: 'M3 11l9-8 9 8v10h-6v-6H9v6H3z', items: 'M3 7l9-4 9 4v10l-9 4
 const NAV = [
   ['Home', 'home', ['Dashboard', 'Getting Started', 'Recent Updates']],
   ['Items', 'items', ['Items', 'Item Categories', 'Price Lists']],
-  ['Inventory', 'inventory', ['Inventory Summary', 'Stock Adjustments', 'Stock Transfers', 'Warehouses']],
+  ['Inventory', 'inventory', ['Inventory Summary', 'Stock Adjustments', 'Stock Transfers']],
   ['Sales', 'sales', ['Customers', 'Quotes', 'Sales Orders', 'Invoices', 'Recurring Invoices', 'Retainer Invoices', 'Delivery Challans', 'Payments Received', 'Credit Notes', 'E-Way Bills']],
   ['Purchases', 'purchases', ['Vendors', 'Expenses', 'Purchase Orders', 'Bills', 'Payments Made', 'Vendor Credits']],
   ['Time Tracking', 'time', ['Projects', 'Tasks', 'Milestones', 'Timesheets']],
@@ -93,7 +93,8 @@ const ROUTES = {
   'inventory/stock-transfers': r => listPage(r, LISTS['stock-transfers']),
   'inventory/stock-transfers/new': () => stockTransferModal(),
   'inventory/stock-movement': r => { location.hash = '#/reports/stock-movement'; },
-  'inventory/warehouses': r => listPage(r, LISTS.warehouses),
+  'inventory/warehouses': () => { location.hash = '#/settings/branches'; },
+  'inventory/warehouses/new': () => { location.hash = '#/settings/branches'; },
 
   'sales': r => listPage(r, LISTS.customers),
   'sales/customers': r => listPage(r, LISTS.customers),
@@ -309,7 +310,6 @@ const NAV_NEW_ACTIONS = {
   'inventory/stock-transfers': () => navigateOrRun('inventory/stock-transfers/new', () => stockTransferModal()),
   'reports/stock-movement': () => stockMoveModal(),
   'reports/stock-transfer-report': () => stockMoveModal(),
-  'inventory/warehouses': () => warehouseModal(),
   'sales/customers': () => navigateOrRun('sales/customers/new', () => partyForm('customers')),
   'sales/quotes': () => navigateOrRun('sales/quotes/new', () => docMasterDetail($('#pg'), 'quotes', 'new')),
   'sales/sales-orders': () => navigateOrRun('sales/sales-orders/new', () => docMasterDetail($('#pg'), 'sales-orders', 'new')),

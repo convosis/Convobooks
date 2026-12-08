@@ -2307,7 +2307,9 @@ class ItemResource(Resource):
         user_org = organization or (get_user_org(user) if user else None)
         if not user_org and instance:
             user_org = instance.organization
-        wh = Warehouse.objects.filter(pk=wid, organization=user_org).first() if (wid and user_org) else None
+        wh = Warehouse.objects.filter(pk=wid, organization=user_org, active=True).first() if (wid and user_org) else None
+        if wid and not wh:
+            c.err('warehouse_id', 'Choose an active warehouse in this organization.')
         out['warehouse_id'] = wh.pk if wh else None
         out['warehouse_code'] = wh.code if wh else (c.text('warehouse_code', max_len=30) or '')
 
@@ -7731,11 +7733,13 @@ class StockAdjustmentResource(StockMovementResource):
                 wid_int = int(wid)
                 wh_qs = Warehouse.objects.filter(pk=wid_int)
                 if user_org:
-                    wh = wh_qs.filter(organization=user_org).first()
+                    wh = wh_qs.filter(organization=user_org, active=True).first()
                 else:
                     wh = None
             except (ValueError, TypeError):
                 wh = None
+            if not wh:
+                raise ApiError(400, 'Choose an active warehouse in this organization.')
         wh_code = wh.code if wh else (str(data.get('warehouse_code') or '').strip()[:30])
 
         # Header fields
@@ -7956,9 +7960,9 @@ def stock_move_action_view(request):
         raise ApiError(403, 'Organization required.')
     if not Item.objects.filter(pk=iid, organization=user_org).exists():
         raise ApiError(404, 'Item not found in your organization.')
-    if not Warehouse.objects.filter(pk=from_wh_id, organization=user_org).exists():
+    if not Warehouse.objects.filter(pk=from_wh_id, organization=user_org, active=True).exists():
         raise ApiError(404, 'Source warehouse not found in your organization.')
-    if not Warehouse.objects.filter(pk=to_wh_id, organization=user_org).exists():
+    if not Warehouse.objects.filter(pk=to_wh_id, organization=user_org, active=True).exists():
         raise ApiError(404, 'Destination warehouse not found in your organization.')
 
     adjusted_at = None
@@ -15483,9 +15487,10 @@ class WarehouseResource(Resource):
         return self.create(data, user)
 
     def base_qs(self):
-        return Warehouse.objects.select_related('parent')
+        return Warehouse.objects.select_related('parent', 'business_location', 'storage_location')
 
     def row(self, o):
+        storage_location = getattr(o, 'storage_location', None)
         return {
             'id': o.pk, 'name': o.name, 'code': o.code,
             'parent_id': o.parent_id,
@@ -15495,8 +15500,28 @@ class WarehouseResource(Resource):
             'type_label': f"Sub-warehouse of {o.parent.name} ({o.parent.code})" if o.parent else "Main Warehouse",
             'address': o.address, 'city': o.city, 'state': o.state,
             'is_primary': o.is_primary, 'shared_database': o.shared_database,
+            'business_location_id': o.business_location_id,
+            'business_location_name': o.business_location.name if o.business_location else '',
+            'storage_location_id': storage_location.pk if storage_location else None,
+            'storage_location_name': storage_location.name if storage_location else '',
             'active': o.active
         }
+
+    @staticmethod
+    def _managed_in_settings_message():
+        return 'Manage warehouses in Settings > Branches > Add Branch > Warehouse Only Location.'
+
+    def handle_collection(self, request):
+        if request.method in ('POST', 'DELETE'):
+            check_permission(request, resource_name=self.name)
+            raise ApiError(403, self._managed_in_settings_message())
+        return super().handle_collection(request)
+
+    def handle_item(self, request, pk):
+        if request.method != 'GET':
+            check_permission(request, resource_name=self.name)
+            raise ApiError(403, self._managed_in_settings_message())
+        return super().handle_item(request, pk)
 
     def clean(self, data, instance=None, user=None):
         c = Cleaner(data)
@@ -15536,15 +15561,13 @@ class WarehouseResource(Resource):
         }
 
     def create(self, data, user):
-        out = self.clean(data)
-        return Warehouse.objects.create(**out)
+        raise ApiError(403, self._managed_in_settings_message())
 
     def update(self, obj, data, user):
-        out = self.clean(data, obj)
-        for k, v in out.items():
-            setattr(obj, k, v)
-        obj.save()
-        return obj
+        raise ApiError(403, self._managed_in_settings_message())
+
+    def destroy(self, obj):
+        raise ApiError(403, self._managed_in_settings_message())
 
 class PaymentTransactionResource(Resource):
     name = 'payment-transactions'
@@ -17112,23 +17135,23 @@ def lookup(request, name):
                 'warehouses': stocks
             }
     elif name == 'warehouses':
-        wh_qs = org_filter(Warehouse.objects.filter(active=True)).select_related('parent').order_by('name')
-        if user_org and not wh_qs.exists():
-            Warehouse.objects.create(
-                organization=user_org,
-                name='HO Kottayam',
-                code='WH-MAIN',
-                is_primary=True,
-                shared_database=True,
-                active=True
+        wh_qs = org_filter(Warehouse.objects.filter(active=True)).select_related(
+            'parent', 'business_location', 'storage_location',
+        ).filter(
+            Q(business_location__isnull=True)
+            | Q(
+                business_location__active=True,
+                business_location__location_type=BusinessLocation.LOCATION_TYPE_BUSINESS,
             )
-            wh_qs = org_filter(Warehouse.objects.filter(active=True)).select_related('parent').order_by('name')
+        ).order_by('name')
         data = [{'id': o.pk, 'name': o.name, 'code': o.code, 'is_primary': o.is_primary,
                  'is_sub_warehouse': bool(o.parent_id), 'parent_id': o.parent_id,
                  'parent_code': o.parent.code if o.parent else '',
                  'parent_name': o.parent.name if o.parent else '',
                  'business_location_id': o.business_location_id,
                  'business_location_name': o.business_location.name if o.business_location else '',
+                 'storage_location_id': o.storage_location.pk if getattr(o, 'storage_location', None) else None,
+                 'storage_location_name': o.storage_location.name if getattr(o, 'storage_location', None) else '',
                  'shared_database': o.shared_database}
                 for o in wh_qs]
     elif name in ('currencies', 'currency'):
@@ -23757,6 +23780,141 @@ def settings_organization_view(request):
     services.log_audit(request.user, 'update', 'Organization', org.pk, f"Updated organization settings for {org.name}")
     return j(org_json(org))
 
+def _ensure_location_inventory_warehouse(location, parent, org):
+    warehouse = Warehouse.objects.select_for_update().filter(
+        organization=org,
+        storage_location=location,
+    ).first()
+    if warehouse is None:
+        matching = Q(name__iexact=location.name)
+        if location.prefix:
+            matching |= Q(code__iexact=location.prefix)
+        candidates = Warehouse.objects.select_for_update().filter(
+            organization=org,
+            storage_location__isnull=True,
+        )
+        candidates = candidates.filter(matching)
+        warehouse = candidates.filter(business_location=parent).order_by('pk').first()
+        if warehouse is None:
+            warehouse = candidates.filter(business_location__isnull=True).order_by('pk').first()
+
+    if warehouse is None:
+        base_code = f'WH-LOC-{location.pk}'
+        code = base_code
+        suffix = 1
+        while Warehouse.objects.filter(organization=org, code=code).exists():
+            suffix += 1
+            code = f'{base_code[:25]}-{suffix}'
+        warehouse = Warehouse(
+            organization=org,
+            name=location.name,
+            code=code,
+            business_location=parent,
+            address=location.address,
+            city=location.city,
+            state=location.state,
+            active=location.active,
+        )
+    else:
+        mapped_location = getattr(warehouse, 'storage_location', None)
+        if mapped_location and mapped_location.pk != location.pk:
+            raise ApiError(409, 'This inventory warehouse is already mapped to another storage location.')
+        warehouse.name = location.name
+        warehouse.business_location = parent
+        warehouse.address = location.address
+        warehouse.city = location.city
+        warehouse.state = location.state
+        warehouse.active = location.active
+
+    warehouse.save()
+    if location.inventory_warehouse_id != warehouse.pk:
+        location.inventory_warehouse = warehouse
+        location.save(update_fields=['inventory_warehouse'])
+    return warehouse
+
+
+def _validate_storage_warehouse_deactivation(warehouse, org):
+    tracked_items = Item.objects.filter(
+        organization=org,
+        item_type=Item.GOODS,
+        track_inventory=True,
+    )
+    balances = services.get_stock_movement_summary(
+        tracked_items,
+        org=org,
+        warehouse=warehouse.code,
+    )
+    if any(entry['available_stock'] != 0 for entry in balances.values()):
+        raise ApiError(409, 'This warehouse has a non-zero stock balance. Move or adjust stock before deactivating it.')
+
+    if Item.objects.filter(
+        organization=org,
+        active=True,
+        track_inventory=True,
+    ).filter(Q(warehouse=warehouse) | Q(warehouse_code=warehouse.code)).exists():
+        raise ApiError(409, 'An active inventory item still uses this warehouse as its default. Reassign the item before deactivating it.')
+
+    if CompositeItem.objects.filter(
+        item__organization=org,
+        item__active=True,
+        item__track_inventory=True,
+    ).filter(
+        Q(item__warehouse=warehouse) | Q(item__warehouse_code=warehouse.code)
+    ).exists():
+        raise ApiError(409, 'An active composite item still uses this warehouse. Reassign the item before deactivating it.')
+
+    if StockMovement.objects.filter(
+        organization=org,
+        status='draft',
+    ).filter(
+        Q(warehouse=warehouse)
+        | Q(to_warehouse=warehouse)
+        | Q(warehouse_code=warehouse.code)
+        | Q(to_warehouse_code=warehouse.code)
+    ).exists():
+        raise ApiError(409, 'A draft stock adjustment still uses this warehouse.')
+
+    if StockTransfer.objects.filter(
+        organization=org,
+        status='draft',
+    ).filter(
+        Q(source_warehouse=warehouse) | Q(destination_warehouse=warehouse)
+    ).exists():
+        raise ApiError(409, 'A draft stock transfer still uses this warehouse.')
+
+    pending_document_lines = (
+        (InvoiceLine, 'invoice', ('draft',)),
+        (QuoteLine, 'quote', ('draft',)),
+        (SalesOrderLine, 'order', ('draft', 'open')),
+        (PurchaseOrderLine, 'order', ('draft', 'open')),
+        (BillLine, 'bill', ('draft',)),
+        (CreditNoteLine, 'credit_note', ('draft',)),
+        (VendorCreditLine, 'vendor_credit', ('draft',)),
+    )
+    for line_model, document_field, statuses in pending_document_lines:
+        document_filters = {
+            f'{document_field}__organization': org,
+            f'{document_field}__status__in': statuses,
+        }
+        if line_model.objects.filter(
+            **document_filters,
+        ).filter(
+            Q(warehouse=warehouse) | Q(warehouse_code=warehouse.code)
+        ).exists():
+            raise ApiError(409, 'A pending sales or purchase transaction still uses this warehouse.')
+
+    if DeliveryChallan.objects.filter(
+        organization=org,
+        status__in=('draft', 'open', 'partially_delivered', 'partially_invoiced'),
+    ).filter(
+        Q(source_warehouse=warehouse)
+        | Q(destination_warehouse=warehouse)
+        | Q(lines__warehouse=warehouse)
+        | Q(lines__warehouse_code=warehouse.code)
+    ).exists():
+        raise ApiError(409, 'An open delivery challan still uses this warehouse.')
+
+
 def _business_location_payload(location):
     warehouses = [warehouse for warehouse in location.warehouses.all() if warehouse.active]
     return {
@@ -23792,6 +23950,8 @@ def _business_location_payload(location):
         'is_default': location.is_default,
         'is_head_office': bool(location.is_default or (not location.parent_id and (location.is_default or str(location.name or '').strip().lower() == 'head office'))),
         'active': location.active,
+        'inventory_warehouse_id': location.inventory_warehouse_id,
+        'inventory_warehouse_code': location.inventory_warehouse.code if location.inventory_warehouse_id else '',
         'warehouse_ids': [warehouse.pk for warehouse in location.warehouses.all()],
         'warehouses': [{
             'id': warehouse.pk,
@@ -23830,7 +23990,7 @@ def settings_locations_view(request, location_id=None):
         raise ApiError(403, 'An organization is required to manage business locations.')
 
     queryset = BusinessLocation.objects.filter(organization=org).select_related(
-        'parent', 'primary_contact', 'default_transaction_series'
+        'parent', 'primary_contact', 'default_transaction_series', 'inventory_warehouse'
     ).prefetch_related('assigned_users', 'transaction_series', 'warehouses')
     if request.method == 'GET':
         if not queryset.filter(is_default=True).exists():
@@ -23854,6 +24014,8 @@ def settings_locations_view(request, location_id=None):
         location = queryset.filter(pk=location_id).first() if location_id else None
         if not location:
             raise ApiError(404, 'Business location not found.')
+        if location.inventory_warehouse_id:
+            raise ApiError(409, 'This warehouse-only location is mapped to inventory records. Deactivate it instead of deleting it.')
         dependent_counts = []
         for relation in location._meta.get_fields(include_hidden=True):
             if getattr(relation, 'auto_created', False) and not getattr(relation, 'concrete', False):
@@ -23947,6 +24109,8 @@ def settings_locations_view(request, location_id=None):
     location_type = str(data.get('location_type') or 'business').strip()
     if location_type not in ('business', 'warehouse'):
         raise ApiError(400, 'Choose a valid location type.')
+    if location_type == BusinessLocation.LOCATION_TYPE_WAREHOUSE and gstin:
+        raise ApiError(400, 'Warehouse-only locations cannot have an independent GSTIN.')
     if (
         len(address) > 4000 or len(attention) > 120 or len(street1) > 200
         or len(street2) > 200 or len(city) > 100 or len(state) > 60
@@ -24000,6 +24164,8 @@ def settings_locations_view(request, location_id=None):
             raise ApiError(400, 'Choose a valid business location as the parent.')
     if location_type == BusinessLocation.LOCATION_TYPE_WAREHOUSE and parent is None:
         raise ApiError(400, 'A warehouse-only location must belong to an active business location.')
+    if location_type == BusinessLocation.LOCATION_TYPE_WAREHOUSE and active and not parent.active:
+        raise ApiError(400, 'An active warehouse-only location must belong to an active business location.')
 
     primary_contact = None
     primary_contact_id = data.get('primary_contact_id')
@@ -24064,6 +24230,7 @@ def settings_locations_view(request, location_id=None):
         raise ApiError(400, 'A warehouse-only location cannot be the default business location.')
 
     with transaction.atomic():
+        Organization.objects.select_for_update().get(pk=org.pk)
         location = BusinessLocation.objects.select_for_update().filter(pk=location_id, organization=org).first() if location_id else None
         if location_id and not location:
             raise ApiError(404, 'Business location not found.')
@@ -24083,12 +24250,40 @@ def settings_locations_view(request, location_id=None):
                     continue
             if location.transaction_series.exists():
                 dependencies.append('transaction series')
+            if location.inventory_warehouse_id:
+                dependencies.append('inventory warehouse')
             if dependencies:
                 used_by = ', '.join(dict.fromkeys(dependencies))
                 raise ApiError(
                     409,
                     f'The location type cannot be changed because this location is used by: {used_by}.',
                 )
+        if location and location_type == BusinessLocation.LOCATION_TYPE_BUSINESS and not active:
+            if queryset.filter(
+                parent=location,
+                location_type=BusinessLocation.LOCATION_TYPE_WAREHOUSE,
+                active=True,
+            ).exists():
+                raise ApiError(409, "Deactivate this location's warehouse-only child locations before deactivating the business location.")
+            if Warehouse.objects.select_for_update().filter(
+                organization=org,
+                business_location=location,
+                active=True,
+            ).exists():
+                raise ApiError(409, "Deactivate or reassign this location's active inventory warehouses before deactivating the business location.")
+        if (
+            location
+            and location_type == BusinessLocation.LOCATION_TYPE_WAREHOUSE
+            and location.active
+            and not active
+            and location.inventory_warehouse_id
+        ):
+            warehouse = Warehouse.objects.select_for_update().filter(
+                pk=location.inventory_warehouse_id,
+                organization=org,
+            ).first()
+            if warehouse and warehouse.active:
+                _validate_storage_warehouse_deactivation(warehouse, org)
         if (is_default or (location and location.is_default and (is_default or not queryset.exclude(pk=location.pk).filter(is_default=True).exists()))) and parent:
             raise ApiError(400, 'The default Head Office location cannot be a child location.')
         series = list(DocumentNumberSeries.objects.select_for_update().filter(
@@ -24134,6 +24329,25 @@ def settings_locations_view(request, location_id=None):
                 duplicate_gstin = duplicate_gstin.exclude(pk=location.pk)
             if duplicate_gstin.exists():
                 raise ApiError(409, 'This GSTIN is already associated with another business location.')
+        if location and location_type == BusinessLocation.LOCATION_TYPE_BUSINESS:
+            required_warehouse_ids = list(Warehouse.objects.select_for_update().filter(
+                organization=org,
+                business_location=location,
+                storage_location__parent=location,
+                storage_location__location_type=BusinessLocation.LOCATION_TYPE_WAREHOUSE,
+            ).values_list('pk', flat=True))
+            if required_warehouse_ids:
+                required_warehouses = list(Warehouse.objects.filter(
+                    organization=org,
+                    pk__in=required_warehouse_ids,
+                ))
+                if len(required_warehouses) != len(required_warehouse_ids):
+                    raise ApiError(409, 'A linked warehouse no longer belongs to this organization.')
+                for required_warehouse in required_warehouses:
+                    if required_warehouse.pk not in warehouse_ids:
+                        warehouse_ids.append(required_warehouse.pk)
+                        warehouses.append(required_warehouse)
+
         for warehouse in warehouses:
             if warehouse.business_location_id and (not location or warehouse.business_location_id != location.pk):
                 raise ApiError(409, f'Warehouse {warehouse.name} is already associated with another business location.')
@@ -24213,6 +24427,8 @@ def settings_locations_view(request, location_id=None):
 
         Warehouse.objects.filter(organization=org, business_location=location).exclude(pk__in=warehouse_ids).update(business_location=None)
         Warehouse.objects.filter(organization=org, pk__in=warehouse_ids).update(business_location=location)
+        if location.location_type == BusinessLocation.LOCATION_TYPE_WAREHOUSE:
+            _ensure_location_inventory_warehouse(location, parent, org)
         current = _business_location_payload(location)
         services.log_audit(
             request.user, 'update' if location_id else 'create', 'BusinessLocation', location.pk,
