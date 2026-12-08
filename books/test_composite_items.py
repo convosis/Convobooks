@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from . import services
 from .models import (
+    AuditLog,
     AssemblyRecord,
     Brand,
     CompositeItem,
@@ -103,6 +104,34 @@ class CompositeItemApiTests(TestCase):
         self.assertEqual(composite.upc, '012345678905')
         self.assertEqual(composite.components.get().quantity, Decimal('2'))
         self.assertEqual(Decimal(response['components'][0]['selling_price']), Decimal('30.00'))
+
+    def test_composite_create_and_update_are_available_in_audit_history(self):
+        created = self.create_composite()
+        updated_response = self.client.put(
+            f"/api/composite-items/{created['id']}/",
+            data=json.dumps(self.composite_payload(name='Updated Assembly')),
+            content_type='application/json',
+        )
+        self.assertEqual(updated_response.status_code, 200, updated_response.content)
+
+        logs = AuditLog.objects.filter(
+            organization=self.organization,
+            entity_type='CompositeItem',
+            entity_id=str(created['id']),
+        )
+        self.assertEqual(
+            list(logs.order_by('action').values_list('action', flat=True)),
+            ['create', 'update'],
+        )
+        history_response = self.client.get(
+            f"/api/audit-logs/?entity_type=CompositeItem&q={created['id']}&page_size=100",
+        )
+        self.assertEqual(history_response.status_code, 200, history_response.content)
+        history = history_response.json().get('results', [])
+        self.assertEqual(
+            {event['action'] for event in history if event['entity_id'] == str(created['id'])},
+            {'create', 'update'},
+        )
 
     def test_create_rejects_cross_organization_component_and_self_reference(self):
         other_org = Organization.objects.create(name='Other Composite Org')

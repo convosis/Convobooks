@@ -2670,6 +2670,11 @@ class CompositeItemResource(ItemResource):
                 timezone.localdate(), user, 'Opening stock',
                 warehouse=item.warehouse, warehouse_code=item.warehouse_code,
             )
+        services.log_audit(
+            user, 'create', 'CompositeItem', item.pk,
+            f'Created composite item {item.name}',
+            org=org, module='items', submodule='composite_items',
+        )
         return item
 
     def create_for_request(self, data, user, request):
@@ -2722,6 +2727,11 @@ class CompositeItemResource(ItemResource):
             CompositeItemComponent(composite=profile, component=component, quantity=quantity, position=index)
             for index, (component, quantity) in enumerate(component_rows)
         ])
+        services.log_audit(
+            user, 'update', 'CompositeItem', obj.pk,
+            f'Updated composite item {obj.name}',
+            org=org, module='items', submodule='composite_items',
+        )
 
     def destroy(self, obj):
         profile = obj.composite_profile
