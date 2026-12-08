@@ -13,6 +13,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.core.mail import send_mail
 from django.utils import timezone
 
+from .email_utils import resolve_email_sender
 from .models import OTPVerification, Organization, UserProfile
 
 logger = logging.getLogger(__name__)
@@ -237,13 +238,12 @@ def send_brevo_email(to_email: str, subject: str, html_content: str, text_conten
     # 1. Determine sender address
     default_from = getattr(settings, 'DEFAULT_FROM_EMAIL', '').strip()
     brevo_sender = getattr(settings, 'BREVO_SENDER_EMAIL', '').strip()
-    sender_name = getattr(settings, 'BREVO_SENDER_NAME', 'CONVOSIS Books').strip()
-
-    from_email = brevo_sender or default_from
-    if not from_email or 'localhost' in from_email:
-        from_email = f"{sender_name} <admin@convosis.com>"
-    elif '<' not in from_email and '@' in from_email:
-        from_email = f"{sender_name} <{from_email}>"
+    try:
+        sender_email, sender_name, from_email = resolve_email_sender(
+            brevo_sender or default_from
+        )
+    except ValueError as error:
+        raise RuntimeError('A valid email sender address is not configured.') from error
 
     # 2. If Brevo REST API key is explicitly configured, attempt REST dispatch first
     api_key = getattr(settings, 'BREVO_API_KEY', '').strip()
@@ -258,11 +258,8 @@ def send_brevo_email(to_email: str, subject: str, html_content: str, text_conten
     api_error = None
     if api_key:
         try:
-            pure_sender = from_email
-            if '<' in pure_sender and '>' in pure_sender:
-                pure_sender = pure_sender.split('<')[1].split('>')[0].strip()
             payload = {
-                "sender": {"name": sender_name, "email": pure_sender},
+                "sender": {"name": sender_name, "email": sender_email},
                 "to": [{"email": to_email}],
                 "subject": subject,
                 "htmlContent": html_content,

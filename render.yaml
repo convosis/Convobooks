@@ -28,6 +28,8 @@ services:
         sync: false
       - key: EMAIL_HOST_PASSWORD
         sync: false
+      - key: EMAIL_FROM_NAME
+        value: CONVOBOOKSINFO
       - key: BREVO_SENDER_EMAIL
         value: admin@convosis.com
       - key: DJANGO_ALLOWED_HOSTS

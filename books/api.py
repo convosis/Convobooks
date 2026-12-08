@@ -18615,6 +18615,7 @@ def customer_statement_email_view(request):
     message = EmailMessage(
         subject=f"Customer statement - {statement['customer']['name']} - {start} to {end}",
         body='\\n'.join(lines),
+        from_email=settings.DEFAULT_FROM_EMAIL,
         to=[recipient],
     )
     statement_template = _customer_statement_pdf_template(user_org)

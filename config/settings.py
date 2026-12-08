@@ -1,8 +1,10 @@
 import mimetypes
 import os
+from email.utils import formataddr, parseaddr
 from pathlib import Path
 
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.validators import validate_email
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -209,15 +211,35 @@ else:
 
 EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', '15'))
 
-# Verified sender address for transactional Brevo SMTP
-configured_from = os.environ.get('DEFAULT_FROM_EMAIL', '').strip()
-if not configured_from or 'localhost' in configured_from:
-    configured_from = os.environ.get('BREVO_SENDER_EMAIL', '').strip()
-if not configured_from:
-    configured_from = 'CONVOSIS Books <admin@convosis.com>'
+EMAIL_FROM_NAME = os.environ.get('EMAIL_FROM_NAME', 'CONVOBOOKSINFO').strip() or 'CONVOBOOKSINFO'
+if '\r' in EMAIL_FROM_NAME or '\n' in EMAIL_FROM_NAME:
+    raise ImproperlyConfigured('EMAIL_FROM_NAME must not contain newlines.')
 
-DEFAULT_FROM_EMAIL = configured_from
-SERVER_EMAIL = os.environ.get('SERVER_EMAIL', '').strip() or DEFAULT_FROM_EMAIL
+
+def _valid_sender_address(value):
+    _, address = parseaddr(value or '')
+    if not address or 'localhost' in address.lower():
+        return ''
+    try:
+        validate_email(address)
+    except ValidationError:
+        return ''
+    return address
+
+
+# Keep the configured authenticated sender address while enforcing one display name.
+configured_from = os.environ.get('DEFAULT_FROM_EMAIL', '').strip()
+sender_address = (
+    _valid_sender_address(configured_from)
+    or _valid_sender_address(os.environ.get('BREVO_SENDER_EMAIL', '').strip())
+    or 'admin@convosis.com'
+)
+
+DEFAULT_FROM_EMAIL = formataddr((EMAIL_FROM_NAME, sender_address))
+SERVER_EMAIL = formataddr((
+    EMAIL_FROM_NAME,
+    _valid_sender_address(os.environ.get('SERVER_EMAIL', '').strip()) or sender_address,
+))
 
 PASSWORD_RESET_EMAIL_CONFIGURED = bool(
     EMAIL_HOST and EMAIL_HOST_USER and EMAIL_HOST_PASSWORD
@@ -230,8 +252,11 @@ PASSWORD_RESET_TIMEOUT = int(os.environ.get('PASSWORD_RESET_TIMEOUT', '3600'))
 
 # OTP, Brevo Email & MSG91 SMS Configuration
 BREVO_API_KEY = os.environ.get('BREVO_API_KEY', '').strip()
-BREVO_SENDER_EMAIL = os.environ.get('BREVO_SENDER_EMAIL', os.environ.get('DEFAULT_FROM_EMAIL', 'admin@convosis.com')).strip()
-BREVO_SENDER_NAME = os.environ.get('BREVO_SENDER_NAME', 'CONVOSIS Books').strip()
+BREVO_SENDER_EMAIL = (
+    _valid_sender_address(os.environ.get('BREVO_SENDER_EMAIL', '').strip())
+    or sender_address
+)
+BREVO_SENDER_NAME = EMAIL_FROM_NAME
 
 MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '').strip()
 MSG91_TEMPLATE_ID = os.environ.get('MSG91_TEMPLATE_ID', '').strip()

@@ -27,6 +27,7 @@ from django.utils import timezone
 
 from .calc import q2, compute, is_intra_state, tcs_section_is_applicable
 from .cleaning import ApiError
+from .email_utils import resolve_email_sender
 from .features.module_gating import (
     get_organization_module_preferences,
     get_organization_enabled_modules,
@@ -2407,21 +2408,15 @@ def send_transactional_email(
 ):
     """Submit an email through the configured provider and report acceptance, not receipt."""
     attachments = attachments or []
+    try:
+        sender_email, sender_name, formatted_from_email = resolve_email_sender(from_email)
+    except ValueError as error:
+        raise CommunicationDispatchError(
+            'A valid email sender address is not configured.'
+        ) from error
+
     api_key = getattr(settings, 'BREVO_API_KEY', '').strip()
     if api_key:
-        from email.utils import parseaddr
-
-        sender_email, sender_name = parseaddr(from_email or '')
-        if not sender_email:
-            sender_email = getattr(settings, 'BREVO_SENDER_EMAIL', '').strip()
-        sender_name = (
-            sender_name
-            or getattr(settings, 'BREVO_SENDER_NAME', '').strip()
-            or 'CONVOSIS Books'
-        )
-        if not sender_email:
-            raise CommunicationDispatchError('Email sender is not configured.')
-
         payload = {
             'sender': {'email': sender_email, 'name': sender_name},
             'to': [{'email': recipient} for recipient in to],
@@ -2493,7 +2488,7 @@ def send_transactional_email(
     email = EmailMultiAlternatives(
         subject=subject,
         body=text_body or subject,
-        from_email=from_email or settings.DEFAULT_FROM_EMAIL,
+        from_email=formatted_from_email,
         to=to,
         cc=cc or [],
         bcc=bcc or [],

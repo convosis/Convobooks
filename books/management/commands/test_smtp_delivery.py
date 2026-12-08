@@ -44,16 +44,14 @@ class Command(BaseCommand):
             if not recipient or 'localhost' in recipient:
                 recipient = user if ('@' in user and 'smtp-brevo.com' not in user) else 'test@convosis.com'
 
-        masked_pass = f"{password[:4]}...{password[-4:]}" if len(password) > 8 else ("****" if password else "[NOT SET]")
-
         self.stdout.write(self.style.MIGRATE_HEADING("=== BREVO SMTP PRODUCTION CONFIGURATION AUDIT ==="))
         self.stdout.write(f"EMAIL_BACKEND:       {backend}")
         self.stdout.write(f"EMAIL_HOST:          {host or '[NOT SET]'}")
         self.stdout.write(f"EMAIL_PORT:          {port}")
         self.stdout.write(f"EMAIL_USE_TLS:       {use_tls} (type: {type(use_tls).__name__})")
         self.stdout.write(f"EMAIL_USE_SSL:       {use_ssl} (type: {type(use_ssl).__name__})")
-        self.stdout.write(f"EMAIL_HOST_USER:     {user or '[NOT SET]'}")
-        self.stdout.write(f"EMAIL_HOST_PASSWORD: {masked_pass}")
+        self.stdout.write(f"EMAIL_HOST_USER:     {'[SET]' if user else '[NOT SET]'}")
+        self.stdout.write(f"EMAIL_HOST_PASSWORD: {'[SET]' if password else '[NOT SET]'}")
         self.stdout.write(f"DEFAULT_FROM_EMAIL:  {default_from}")
         self.stdout.write(f"TEST RECIPIENT:      {recipient}")
         self.stdout.write("-" * 50)
@@ -96,7 +94,9 @@ class Command(BaseCommand):
         try:
             smtp = smtplib.SMTP(host=host, port=port, timeout=timeout)
             if verbose:
-                smtp.set_debuglevel(1)
+                self.stdout.write(
+                    "Verbose SMTP protocol logging is disabled to protect authentication data."
+                )
             smtp.ehlo()
 
             if use_tls:
