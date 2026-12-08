@@ -325,6 +325,24 @@ class Phase3ReportsTestCase(TestCase):
         for row in balance_sheet['assets'] + balance_sheet['liabilities'] + balance_sheet['equity']:
             self.assertEqual(row['balance'], row['amount'])
 
+    def test_financial_statement_exports_and_reconciliation(self):
+        today = timezone.localdate()
+        for endpoint in ('trial-balance', 'profit-loss', 'balance-sheet'):
+            response = self.client.get(f'/api/reports/{endpoint}/?export=xlsx&as_of={today}')
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('spreadsheetml', response['Content-Type'])
+
+            csv_response = self.client.get(f'/api/reports/{endpoint}/?export=csv&as_of={today}')
+            self.assertEqual(csv_response.status_code, 200)
+            self.assertIn('text/csv', csv_response['Content-Type'])
+
+        trial = services.trial_balance_report(today, org=self.org)
+        pnl = services.profit_and_loss_report(today, today, org=self.org)
+        balance = services.balance_sheet_report(today, org=self.org)
+        self.assertTrue(trial['is_balanced'])
+        self.assertTrue(balance['is_balanced'])
+        self.assertEqual(pnl['profit_after_tax'], pnl['net_profit'])
+
     def test_report_catalog_visibility_persists_without_disabling_report_api(self):
         catalog = self.client.get('/api/reports/catalog/')
         self.assertEqual(catalog.status_code, 200)

@@ -10560,9 +10560,9 @@ async function trialBalancePage(root) {
 
       $('#tb-table', root).innerHTML = `
         <table>
-          <thead><tr><th>Code</th><th>Account Name</th><th>Type</th><th class="r">Debit (₹)</th><th class="r">Credit (₹)</th></tr></thead>
+          <thead><tr><th>Code</th><th>Account Name</th><th>Account Group</th><th class="r">Debit (₹)</th><th class="r">Credit (₹)</th></tr></thead>
           <tbody>
-            ${res.accounts.map(a => `<tr><td><b>${esc(a.code)}</b></td><td>${esc(a.name)}</td><td><span class="pastel-chip chip-sky">${esc(a.type)}</span></td><td class="r">${num(a.debit) > 0 ? inr(a.debit) : '—'}</td><td class="r">${num(a.credit) > 0 ? inr(a.credit) : '—'}</td></tr>`).join('')}
+            ${res.accounts.map(a => `<tr><td><b>${esc(a.code)}</b></td><td>${esc(a.name)}</td><td><span class="pastel-chip chip-sky">${esc(a.account_group || a.type)}</span></td><td class="r">${num(a.debit) > 0 ? inr(a.debit) : '—'}</td><td class="r">${num(a.credit) > 0 ? inr(a.credit) : '—'}</td></tr>`).join('')}
           </tbody>
           <tfoot>
             <tr style="font-weight:700;border-top:2px solid var(--bd);">
@@ -10600,11 +10600,17 @@ async function profitAndLossPage(root) {
     <div class="card" style="margin-top:14px;padding:12px 16px;">
       <label for="pl-business-location" style="font-weight:600;">Branch:</label>
       <select class="in" id="pl-business-location" style="max-width:260px;margin-left:8px;"><option value="">All branches</option></select>
+      <label for="pl-format" style="font-weight:600;margin-left:12px;">Format:</label>
+      <select class="in" id="pl-format" style="max-width:170px;margin-left:8px;">
+        <option value="vertical">Vertical</option>
+        <option value="horizontal">Horizontal</option>
+      </select>
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="pl-container">${spinner}</div>
   `;
   const plExp = $('#pl-export-csv', root);
   if (plExp) plExp.addEventListener('click', () => exportTableToCsv($('#pl-container', root), `profit_and_loss_${iso(new Date())}.csv`));
+  $('#pl-format', root)?.addEventListener('change', () => PAGE.reload());
 
   try {
     await populateReportBusinessLocationFilter(
@@ -10613,33 +10619,60 @@ async function profitAndLossPage(root) {
     const locationQuery = reportBusinessLocationQuery('profit-loss');
     const res = await api(`reports/profit-loss/${locationQuery ? `?${locationQuery}` : ''}`);
     if (!root.isConnected) return;
+    const format = $('#pl-format', root)?.value || 'vertical';
+    const revenueRows = (res.revenue_from_operations || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
+    const otherIncomeRows = (res.other_income || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
+    const cogsRows = (res.cogs || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
+    const categorized = res.categorized_expenses || {};
+    const employeeRows = categorized.employee_benefits || [];
+    const financeRows = categorized.finance_costs || [];
+    const depreciationRows = categorized.depreciation || [];
+    const otherRows = categorized.other_expenses || [];
+    const vertical = `
+      <table style="width:100%;">
+        <thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          <tr><td><b>I. Revenue from Operations</b></td><td></td></tr>${revenueRows}
+          <tr><td><b>Total Revenue from Operations</b></td><td class="r">${inr(res.total_revenue_from_operations || 0)}</td></tr>
+          <tr><td><b>II. Other Income</b></td><td></td></tr>${otherIncomeRows}
+          <tr><td><b>Total Other Income</b></td><td class="r">${inr(res.total_other_income || 0)}</td></tr>
+          <tr><td><b>III. Total Income (I + II)</b></td><td class="r">${inr(res.total_income || 0)}</td></tr>
+          <tr><td><b>IV. Expenses</b></td><td></td></tr>
+          <tr><td>Cost of Goods Sold</td><td></td></tr>${cogsRows}
+          ${[employeeRows, financeRows, depreciationRows, otherRows].map(rows => rows.map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')).join('')}
+          <tr><td><b>Total Expenses</b></td><td class="r">${inr(res.total_expenses || 0)}</td></tr>
+          <tr><td><b>V. Profit Before Tax</b></td><td class="r">${inr(res.profit_before_tax || 0)}</td></tr>
+          <tr><td>VI. Tax Expense – Current Tax</td><td class="r">${inr(res.total_current_tax_expense || 0)}</td></tr>
+          <tr><td><b>VII. Profit After Tax</b></td><td class="r">${inr(res.net_profit || 0)}</td></tr>
+          <tr><td><b>Key Ratios</b></td><td></td></tr>
+          <tr><td>Gross Profit</td><td class="r">${inr(res.gross_profit || 0)}</td></tr>
+          <tr><td>Gross Profit Margin</td><td class="r">${Number(res.gross_profit_margin || 0).toFixed(2)}%</td></tr>
+          <tr><td>Net Profit Margin</td><td class="r">${Number(res.net_profit_margin || 0).toFixed(2)}%</td></tr>
+          <tr><td><b>Schedule – Other Expenses</b></td><td></td></tr>
+          ${otherRows.map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr><td><b>Total Other Expenses</b></td><td class="r">${inr(otherRows.reduce((sum, a) => sum + Number(a.amount || 0), 0))}</td></tr>
+        </tbody>
+      </table>`;
+    const left = [
+      ...cogsRows,
+    ];
+    const horizontal = `
+      <table style="width:100%;">
+        <thead><tr><th>Dr. Particulars</th><th class="r">Amount (₹)</th><th>Cr. Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          ${(res.cogs || []).map(a => `<tr><td>To ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td><td></td><td></td></tr>`).join('')}
+          ${(res.revenue_from_operations || []).map((a, i) => `<tr><td></td><td></td><td>By ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          ${[employeeRows, financeRows, depreciationRows, otherRows].map(rows => rows.map(a => `<tr><td>To ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td><td></td><td></td></tr>`).join('')).join('')}
+          ${(res.other_income || []).map(a => `<tr><td></td><td></td><td>By ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+        </tbody>
+        <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><th>Total Expenses</th><th class="r">${inr(res.total_expenses || 0)}</th><th>Total Income</th><th class="r">${inr(res.total_income || 0)}</th></tr></tfoot>
+      </table>`;
     $('#pl-container', root).innerHTML = `
       <div style="display:flex;justify-content:space-between;margin-bottom:20px;border-bottom:1px solid var(--bd);padding-bottom:12px;">
         <div><b>${esc(APP.org.name)}</b><div class="sub">Financial Year Performance</div></div>
         <div class="r"><b>Net Profit: <span style="color:var(--up);font-size:18px;">${inr(res.net_profit || 0)}</span></b></div>
       </div>
-      <table style="width:100%;">
-        <thead><tr><th>Account Category</th><th class="r">Amount (₹)</th></tr></thead>
-        <tbody>
-          <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Operating Revenue / Sales Income</b></td></tr>
-          ${(res.income_accounts || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('') || '<tr><td style="padding-left:24px;">Sales Revenue</td><td class="r">₹0.00</td></tr>'}
-          <tr style="font-weight:600;"><td style="padding-left:12px;">Total Income</td><td class="r" style="color:var(--accent);">${inr(res.total_income || 0)}</td></tr>
-
-          <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Cost of Goods Sold (COGS)</b></td></tr>
-          <tr><td style="padding-left:24px;">Direct Material & Purchases Cost</td><td class="r">${inr(res.cogs || 0)}</td></tr>
-          <tr style="font-weight:600;"><td style="padding-left:12px;">Gross Profit</td><td class="r" style="color:var(--up);">${inr(res.gross_profit || 0)}</td></tr>
-
-          <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Operating & Administrative Expenses</b></td></tr>
-          ${(res.expense_accounts || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('') || '<tr><td style="padding-left:24px;">Operating Expenses</td><td class="r">₹0.00</td></tr>'}
-          <tr style="font-weight:600;"><td style="padding-left:12px;">Total Operating Expenses</td><td class="r" style="color:var(--dn);">${inr(res.total_expenses || 0)}</td></tr>
-        </tbody>
-        <tfoot>
-          <tr style="font-size:16px;font-weight:700;border-top:2px solid var(--bd);">
-            <td>Net Profit / (Loss) for the Period</td>
-            <td class="r" style="color:var(--up);">${inr(res.net_profit || 0)}</td>
-          </tr>
-        </tfoot>
-      </table>
+      ${format === 'horizontal' ? horizontal : vertical}
     `;
   } catch (e) { $('#pl-container', root).innerHTML = errBox(e.message, true); }
 }
@@ -10658,11 +10691,17 @@ async function balanceSheetPage(root) {
     <div class="card" style="margin-top:14px;padding:12px 16px;">
       <label for="bs-business-location" style="font-weight:600;">Branch:</label>
       <select class="in" id="bs-business-location" style="max-width:260px;margin-left:8px;"><option value="">All branches</option></select>
+      <label for="bs-format" style="font-weight:600;margin-left:12px;">Format:</label>
+      <select class="in" id="bs-format" style="max-width:170px;margin-left:8px;">
+        <option value="vertical">Vertical</option>
+        <option value="horizontal">Horizontal</option>
+      </select>
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="bs-container">${spinner}</div>
   `;
   const bsExp = $('#bs-export-csv', root);
   if (bsExp) bsExp.addEventListener('click', () => exportTableToCsv($('#bs-container', root), `balance_sheet_${iso(new Date())}.csv`));
+  $('#bs-format', root)?.addEventListener('change', () => PAGE.reload());
 
   try {
     await populateReportBusinessLocationFilter(
@@ -10671,22 +10710,50 @@ async function balanceSheetPage(root) {
     const locationQuery = reportBusinessLocationQuery('balance-sheet');
     const res = await api(`reports/balance-sheet/${locationQuery ? `?${locationQuery}` : ''}`);
     if (!root.isConnected) return;
+    const format = $('#bs-format', root)?.value || 'vertical';
+    const equityRows = (res.equity || []).filter(a => a.name !== 'Current Period Net Earnings');
+    const earnings = (res.equity || []).filter(a => a.name === 'Current Period Net Earnings');
+    const liabilities = res.liabilities || [];
+    const assets = res.assets || [];
+    const vertical = `
+      <table style="width:100%;">
+        <thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          <tr><td><b>I. EQUITY AND LIABILITIES</b></td><td></td></tr>
+          <tr><td><b>Shareholders' Funds</b></td><td></td></tr>
+          ${equityRows.map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.balance ?? a.amount)}</td></tr>`).join('')}
+          <tr><td style="padding-left:24px;">Add: Profit for the Year</td><td class="r">${inr(earnings.reduce((sum, a) => sum + Number(a.amount || 0), 0))}</td></tr>
+          <tr><td><b>Non-Current Liabilities</b></td><td></td></tr>
+          ${liabilities.filter(a => a.statement_section === 'non_current_liabilities').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr><td><b>Current Liabilities</b></td><td></td></tr>
+          ${liabilities.filter(a => a.statement_section === 'current_liabilities').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL EQUITY AND LIABILITIES</td><td class="r">${inr(res.total_liabilities_and_equity || 0)}</td></tr>
+          <tr><td><b>II. ASSETS</b></td><td></td></tr>
+          <tr><td><b>Non-Current Assets</b></td><td></td></tr>
+          ${assets.filter(a => a.statement_section === 'non_current_assets').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr><td><b>Current Assets</b></td><td></td></tr>
+          ${assets.filter(a => a.statement_section === 'current_assets').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL ASSETS</td><td class="r">${inr(res.total_assets || 0)}</td></tr>
+        </tbody>
+      </table>`;
+    const left = [
+      ...equityRows.map(a => ({ label: a.name, amount: a.amount })),
+      ...earnings.map(a => ({ label: 'Add: Net Profit for the year', amount: a.amount })),
+      ...liabilities.map(a => ({ label: a.name, amount: a.amount })),
+    ];
+    const right = assets.map(a => ({ label: a.name, amount: a.amount }));
+    const rowCount = Math.max(left.length, right.length);
+    const horizontal = `
+      <table style="width:100%;">
+        <thead><tr><th>Liabilities</th><th class="r">Amount (₹)</th><th>Assets</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          ${Array.from({ length: rowCount }, (_, i) => `<tr><td>${esc(left[i]?.label || '')}</td><td class="r">${left[i]?.amount != null ? inr(left[i].amount) : ''}</td><td>${esc(right[i]?.label || '')}</td><td class="r">${right[i]?.amount != null ? inr(right[i].amount) : ''}</td></tr>`).join('')}
+        </tbody>
+        <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><th>Total Equity and Liabilities</th><th class="r">${inr(res.total_liabilities_and_equity || 0)}</th><th>Total Assets</th><th class="r">${inr(res.total_assets || 0)}</th></tr></tfoot>
+      </table>`;
     $('#bs-container', root).innerHTML = `
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;">
-        <div>
-          <h3 style="font-size:15px;margin-bottom:10px;border-bottom:2px solid var(--accent);padding-bottom:6px;">Assets</h3>
-          <table><thead><tr><th>Asset Account</th><th class="r">Amount</th></tr></thead><tbody>
-            ${(res.assets || []).map(a => `<tr><td>${esc(a.name)}</td><td class="r">${inr(a.balance)}</td></tr>`).join('') || '<tr><td>Cash & Bank Balances</td><td class="r">₹0.00</td></tr>'}
-          </tbody><tfoot><tr style="font-weight:700;"><td>Total Assets</td><td class="r" style="color:var(--accent);">${inr(res.total_assets || 0)}</td></tr></tfoot></table>
-        </div>
-        <div>
-          <h3 style="font-size:15px;margin-bottom:10px;border-bottom:2px solid var(--accent);padding-bottom:6px;">Liabilities & Equity</h3>
-          <table><thead><tr><th>Account</th><th class="r">Amount</th></tr></thead><tbody>
-            ${(res.liabilities || []).map(a => `<tr><td>${esc(a.name)}</td><td class="r">${inr(a.balance)}</td></tr>`).join('') || '<tr><td>Accounts Payable</td><td class="r">₹0.00</td></tr>'}
-            ${(res.equity || []).map(a => `<tr><td>${esc(a.name)}</td><td class="r">${inr(a.balance)}</td></tr>`).join('') || '<tr><td>Retained Earnings</td><td class="r">₹0.00</td></tr>'}
-          </tbody><tfoot><tr style="font-weight:700;"><td>Total Liabilities & Equity</td><td class="r" style="color:var(--accent);">${inr(res.total_liabilities_equity || 0)}</td></tr></tfoot></table>
-        </div>
-      </div>
+      ${format === 'horizontal' ? horizontal : vertical}
+      <div class="${Math.abs(Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0)) < 0.005 ? 'note' : 'error-msg-card'}" style="margin-top:12px;">Check: Total Assets − Total Equity and Liabilities = ${inr(Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0))}</div>
     `;
   } catch (e) { $('#bs-container', root).innerHTML = errBox(e.message, true); }
 }
@@ -10752,13 +10819,13 @@ function reportsCenterPage(root) {
     </div>
     <div style="display:grid;grid-template-columns:minmax(180px,230px) minmax(0,1fr);gap:14px;align-items:start;">
       <aside class="card" aria-label="Report navigation" style="padding:12px 14px;">
-        <nav style="border-bottom:1px solid var(--bd-glass-subtle);padding-bottom:10px;margin-bottom:10px;">
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-house" style="width:18px;"></i> Home</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-star" style="width:18px;"></i> Favorites</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-user-group" style="width:18px;"></i> Shared Reports</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-user" style="width:18px;"></i> My Reports</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-clock" style="width:18px;"></i> Scheduled Reports</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-chart-line" style="width:18px;"></i> Advanced Analytics</button>
+        <nav id="reportsPrimaryNav" style="border-bottom:1px solid var(--bd-glass-subtle);padding-bottom:10px;margin-bottom:10px;">
+          <button type="button" class="btn" data-report-nav="home" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-house" style="width:18px;"></i> Home</button>
+          <button type="button" class="btn" data-report-nav="favorites" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-star" style="width:18px;"></i> Favorites</button>
+          <button type="button" class="btn" data-report-nav="shared" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-user-group" style="width:18px;"></i> Shared Reports</button>
+          <button type="button" class="btn" data-report-nav="mine" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-user" style="width:18px;"></i> My Reports</button>
+          <button type="button" class="btn" data-report-nav="scheduled" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-clock" style="width:18px;"></i> Scheduled Reports</button>
+          <button type="button" class="btn" data-report-nav="analytics" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-chart-line" style="width:18px;"></i> Advanced Analytics</button>
         </nav>
         <div id="reportsCategorySidebar"></div>
       </aside>
@@ -10803,9 +10870,39 @@ function reportsCenterPage(root) {
     activeCategory = button.dataset.reportCategory;
     drawCatalog();
   });
-  $('#createReportDisabled', root).addEventListener('click', () =>
-    toast('Custom report creation is not available in this workspace', 'err')
-  );
+  $('#reportsPrimaryNav', root)?.addEventListener('click', event => {
+    const button = event.target.closest('[data-report-nav]');
+    if (!button) return;
+    if (button.dataset.reportNav === 'home') {
+      activeCategory = '';
+      search.value = '';
+      drawCatalog();
+    } else {
+      rows.innerHTML = `<tr><td colspan="4" class="empty">${esc(button.textContent.trim())} has no custom entries yet.</td></tr>`;
+    }
+  });
+  $('#createReportDisabled', root).addEventListener('click', () => {
+    api('reports/catalog/').then(response => {
+      const options = (response.reports || []).map(report =>
+        `<option value="${esc(report.route)}">${esc(report.name)} — ${esc(report.category)}</option>`
+      ).join('');
+      const modal = Modal.open({
+        title: 'Create New Report',
+        dialog: true,
+        body: `<div style="display:flex;flex-direction:column;gap:10px;">
+          <label for="create-from-report">Create from existing report</label>
+          <select class="in" id="create-from-report">${options}</select>
+        </div>`,
+        footer: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn p" id="create-from-report-proceed">Proceed</button>`
+      });
+      $('#create-from-report-proceed', modal.el)?.addEventListener('click', () => {
+        const route = $('#create-from-report', modal.el)?.value;
+        if (!route) return;
+        modal.close();
+        location.hash = route.replace(/^#/, '');
+      });
+    });
+  });
   api('reports/catalog/').then(response => {
     if (!root.isConnected) return;
     catalog = response.reports || [];

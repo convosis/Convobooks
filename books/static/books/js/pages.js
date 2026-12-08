@@ -14358,9 +14358,14 @@ async function profitAndLossPage(root) {
         };
         const tradingTotalsLeft = totalCogs + (grossProfit > 0 ? tradingDifference : 0);
         const tradingTotalsRight = totalOperatingIncome + (grossProfit < 0 ? tradingDifference : 0);
-        statement = `<table style="width:100%;"><thead><tr><th>Dr. Particulars</th><th class="r">Amount (₹)</th><th>Cr. Particulars</th><th class="r">Amount (₹)</th></tr></thead>
-          <tbody>${makeHorizontalRows(firstLeft, firstRight)}<tr style="font-weight:700;"><td>Total</td><td class="r">${inr(tradingTotalsLeft)}</td><td>Total</td><td class="r">${inr(tradingTotalsRight)}</td></tr>${makeHorizontalRows(secondLeft, secondRight)}</tbody>
-          <tfoot><tr><th>Total Expenses</th><th class="r">${inr(totalExpenses + (netProfit > 0 ? netProfit : 0))}</th><th>Total Income</th><th class="r">${inr(totalIncome + (netProfit < 0 ? -netProfit : 0))}</th></tr></tfoot></table>`;
+        statement = `<table style="width:100%;border-collapse:collapse;">
+          <thead><tr><th style="text-align:left;">Dr. Particulars</th><th class="r">Amount (₹)</th><th style="text-align:left;">Cr. Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+          <tbody>${makeHorizontalRows(firstLeft, firstRight)}
+            <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>Total</td><td class="r">${inr(tradingTotalsLeft)}</td><td>Total</td><td class="r">${inr(tradingTotalsRight)}</td></tr>
+            ${makeHorizontalRows(secondLeft, secondRight)}
+          </tbody>
+          <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><td>Total</td><td class="r">${inr(totalExpenses + Math.max(netProfit, 0))}</td><th>Total</th><td class="r">${inr(totalIncome + Math.max(-netProfit, 0))}</td></tr></tfoot>
+        </table>`;
       } else {
         statement = `<table style="width:100%;"><thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead><tbody>
           <tr><td><b>I. Revenue from Operations</b></td><td></td></tr>${renderRows(res.revenue_from_operations || [], true)}
@@ -14449,31 +14454,57 @@ async function balanceSheetPage(root) {
         .map(row => `<tr><td>${esc(row.name)}</td><td class="r">${inr(row.amount)}</td></tr>`).join('');
       let statement;
       if (format === 'horizontal') {
-        const liabilities = [...(res.equity || []), ...(res.liabilities || [])];
-        const assets = res.assets || [];
-        const maxRows = Math.max(liabilities.length, assets.length);
-        const rows = [];
-        for (let index = 0; index < maxRows; index += 1) {
-          const liability = liabilities[index];
-          const asset = assets[index];
-          rows.push(`<tr><td>${esc(liability?.name || '')}</td><td class="r">${liability ? inr(liability.amount) : ''}</td><td>${esc(asset?.name || '')}</td><td class="r">${asset ? inr(asset.amount) : ''}</td></tr>`);
-        }
-        statement = `<table style="width:100%;"><thead><tr><th>Liabilities</th><th class="r">Amount (₹)</th><th>Assets</th><th class="r">Amount (₹)</th></tr></thead><tbody>${rows.join('')}</tbody><tfoot><tr><th>Total Equity and Liabilities</th><th class="r">${inr(res.total_liabilities_and_equity || 0)}</th><th>Total Assets</th><th class="r">${inr(res.total_assets || 0)}</th></tr></tfoot></table>`;
+        const equityRows = res.equity || [];
+        const liabilityRows = res.liabilities || [];
+        const assetRows = res.assets || [];
+        const openingReserve = equityRows.find(row => row.name.toLowerCase().includes('reserve') || row.name.toLowerCase().includes('surplus'));
+        const currentEarnings = equityRows.find(row => row.name === 'Current Period Net Earnings');
+        const shareholders = equityRows.filter(row => row.name !== 'Current Period Net Earnings');
+        const leftRows = [];
+        leftRows.push({ label: 'Shareholders\' Funds', amount: null, heading: true });
+        leftRows.push(...shareholders.map(row => ({ label: row.name, amount: row.amount })));
+        if (currentEarnings) leftRows.push({ label: 'Add: Net Profit for the year', amount: currentEarnings.amount });
+        const secured = liabilityRows.filter(row => row.statement_section === 'non_current_liabilities');
+        const current = liabilityRows.filter(row => row.statement_section === 'current_liabilities');
+        leftRows.push({ label: 'Secured Loans', amount: null, heading: true });
+        leftRows.push(...secured.map(row => ({ label: row.name, amount: row.amount })));
+        leftRows.push({ label: 'Current Liabilities & Provisions', amount: null, heading: true });
+        leftRows.push(...current.map(row => ({ label: row.name, amount: row.amount })));
+        const rightRows = [
+          { label: 'Fixed Assets', amount: null, heading: true },
+          ...assetRows.filter(row => row.statement_section === 'non_current_assets').map(row => ({ label: row.name, amount: row.amount })),
+          { label: 'Accumulated Depreciation', amount: null, heading: true },
+          { label: 'Current Assets, Loans & Advances', amount: null, heading: true },
+          ...assetRows.filter(row => row.statement_section === 'current_assets').map(row => ({ label: row.name, amount: row.amount })),
+        ];
+        const rowCount = Math.max(leftRows.length, rightRows.length);
+        const rows = Array.from({ length: rowCount }, (_, index) => {
+          const left = leftRows[index];
+          const right = rightRows[index];
+          return `<tr><td style="${left?.heading ? 'font-weight:700;' : 'padding-left:24px;' }">${esc(left?.label || '')}</td><td class="r">${left?.amount != null ? inr(left.amount) : ''}</td><td>${esc(right?.label || '')}</td><td class="r">${right?.amount != null ? inr(right.amount) : ''}</td></tr>`;
+        }).join('');
+        statement = `<table style="width:100%;border-collapse:collapse;">
+          <thead><tr><th style="text-align:left;">Liabilities</th><th class="r">Amount (₹)</th><th style="text-align:left;">Assets</th><th class="r">Amount (₹)</th></tr></thead>
+          <tbody>${rows}</tbody>
+          <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><th>Total Equity and Liabilities</th><th class="r">${inr(res.total_liabilities_and_equity || 0)}</th><th>Total Assets</th><th class="r">${inr(res.total_assets || 0)}</th></tr></tfoot>
+        </table>`;
       } else {
-        statement = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px;">
-          <div><h3> I. Equity and Liabilities</h3><table style="width:100%;"><thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead><tbody>
-            <tr><td><b>Shareholders' Funds</b></td><td></td></tr>${sectionRows((res.equity || []).filter(row => row.name !== 'Current Period Net Earnings'), 'shareholders_funds')}
-            <tr><td>Profit or Loss for the reporting period</td><td class="r">${inr((res.equity || []).filter(row => row.name === 'Current Period Net Earnings').reduce((sum, row) => sum + Number(row.amount || 0), 0))}</td></tr>
+        statement = `<table style="width:100%;border-collapse:collapse;">
+          <thead><tr><th style="text-align:left;">Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+          <tbody>
+            <tr><td><b>I. EQUITY AND LIABILITIES</b></td><td></td></tr>
+            <tr><td><b>Shareholders' Funds</b></td><td></td></tr>
+            ${sectionRows((res.equity || []).filter(row => row.name !== 'Current Period Net Earnings'), 'shareholders_funds')}
+            <tr><td style="padding-left:24px;">Add: Profit for the Year</td><td class="r">${inr((res.equity || []).filter(row => row.name === 'Current Period Net Earnings').reduce((sum, row) => sum + Number(row.amount || 0), 0))}</td></tr>
             <tr><td><b>Non-Current Liabilities</b></td><td></td></tr>${sectionRows(res.liabilities || [], 'non_current_liabilities')}
             <tr><td><b>Current Liabilities</b></td><td></td></tr>${sectionRows(res.liabilities || [], 'current_liabilities')}
-            <tr><th>Total Equity and Liabilities</th><th class="r">${inr(res.total_liabilities_and_equity || 0)}</th></tr>
-          </tbody></table></div>
-          <div><h3>II. Assets</h3><table style="width:100%;"><thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead><tbody>
+            <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL EQUITY AND LIABILITIES</td><td class="r">${inr(res.total_liabilities_and_equity || 0)}</td></tr>
+            <tr><td><b>II. ASSETS</b></td><td></td></tr>
             <tr><td><b>Non-Current Assets</b></td><td></td></tr>${sectionRows(res.assets || [], 'non_current_assets')}
             <tr><td><b>Current Assets</b></td><td></td></tr>${sectionRows(res.assets || [], 'current_assets')}
-            <tr><th>Total Assets</th><th class="r">${inr(res.total_assets || 0)}</th></tr>
-          </tbody></table></div>
-        </div>`;
+            <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL ASSETS</td><td class="r">${inr(res.total_assets || 0)}</td></tr>
+          </tbody>
+        </table>`;
       }
       const difference = Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0);
       $('#bs-container', root).innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:16px;border-bottom:1px solid var(--bd);padding-bottom:12px;"><div><b>${esc(APP.org?.name || '')}</b><div class="sub">As at ${esc(dateInput.value)}</div></div><b>${format === 'horizontal' ? 'Balance Sheet (Horizontal)' : 'Balance Sheet'}</b></div>${statement}<div class="${Math.abs(difference) < 0.005 ? 'note' : 'error-msg-card'}" style="margin-top:12px;">Check: Total Assets − Total Equity and Liabilities = ${inr(difference)} ${Math.abs(difference) < 0.005 ? '✓ Balanced' : '⚠ Difference detected'}</div>`;
@@ -14582,12 +14613,12 @@ function reportsCenterPage(root) {
     <div style="display:grid;grid-template-columns:minmax(180px,230px) minmax(0,1fr);gap:14px;align-items:start;">
       <aside class="card" aria-label="Report navigation" style="padding:12px 14px;">
         <nav id="reportsPrimaryNav" style="border-bottom:1px solid var(--bd-glass-subtle);padding-bottom:10px;margin-bottom:10px;">
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-house" style="width:18px;"></i> Home</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-star" style="width:18px;"></i> Favorites</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-user-group" style="width:18px;"></i> Shared Reports</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-user" style="width:18px;"></i> My Reports</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-clock" style="width:18px;"></i> Scheduled Reports</button>
-          <button type="button" class="btn" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-chart-line" style="width:18px;"></i> Advanced Analytics</button>
+          <button type="button" class="btn" data-report-nav="home" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-house" style="width:18px;"></i> Home</button>
+          <button type="button" class="btn" data-report-nav="favorites" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-star" style="width:18px;"></i> Favorites</button>
+          <button type="button" class="btn" data-report-nav="shared" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-user-group" style="width:18px;"></i> Shared Reports</button>
+          <button type="button" class="btn" data-report-nav="mine" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-user" style="width:18px;"></i> My Reports</button>
+          <button type="button" class="btn" data-report-nav="scheduled" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-regular fa-clock" style="width:18px;"></i> Scheduled Reports</button>
+          <button type="button" class="btn" data-report-nav="analytics" style="width:100%;text-align:left;margin:3px 0;"><i class="fa-solid fa-chart-line" style="width:18px;"></i> Advanced Analytics</button>
         </nav>
         <div id="reportsCategorySidebar"></div>
       </aside>
@@ -14632,9 +14663,37 @@ function reportsCenterPage(root) {
     activeCategory = button.dataset.reportCategory;
     drawCatalog();
   });
-  $('#createReportDisabled', root).addEventListener('click', () =>
-    toast('Custom report builder is not available yet. Existing reports remain available.', 'err')
-  );
+  $('#reportsPrimaryNav', root)?.addEventListener('click', event => {
+    const button = event.target.closest('[data-report-nav]');
+    if (!button) return;
+    if (button.dataset.reportNav === 'home') {
+      activeCategory = '';
+      search.value = '';
+      drawCatalog();
+    } else {
+      rows.innerHTML = `<tr><td colspan="4" class="empty">${esc(button.textContent.trim())} has no custom entries yet.</td></tr>`;
+    }
+  });
+  $('#createReportDisabled', root).addEventListener('click', () => {
+    const options = catalog.map(report =>
+      `<option value="${esc(report.route)}">${esc(report.name)} — ${esc(report.category)}</option>`
+    ).join('');
+    const modal = Modal.open({
+      title: 'Create New Report',
+      dialog: true,
+      body: `<div style="display:flex;flex-direction:column;gap:10px;">
+        <label for="create-from-report">Create from existing report</label>
+        <select class="in" id="create-from-report">${options}</select>
+      </div>`,
+      footer: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn p" id="create-from-report-proceed">Proceed</button>`
+    });
+    $('#create-from-report-proceed', modal.el)?.addEventListener('click', () => {
+      const route = $('#create-from-report', modal.el)?.value;
+      if (!route) return;
+      modal.close();
+      location.hash = route.replace(/^#/, '');
+    });
+  });
   api('reports/catalog/').then(response => {
     if (!root.isConnected) return;
     catalog = response.reports || [];

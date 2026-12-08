@@ -538,6 +538,13 @@ def _apply_report_listing(request, data):
 def _flatten_report_row(row):
     return {str(key): value for key, value in row.items()}
 
+def _excel_report_value(value):
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, cls=DjangoJSONEncoder, ensure_ascii=False)
+    if isinstance(value, (Decimal, datetime.date, datetime.datetime)):
+        return str(value)
+    return value
+
 def _report_export_response(request, name, data):
     export_format = (request.GET.get('export') or '').lower()
     if export_format not in ('csv', 'xlsx', 'excel', 'pdf'):
@@ -569,7 +576,7 @@ def _report_export_response(request, name, data):
         sheet.title = name[:31]
         sheet.append(columns)
         for row in rows:
-            sheet.append([row.get(column) for column in columns])
+            sheet.append([_excel_report_value(row.get(column)) for column in columns])
         output = io.BytesIO()
         workbook.save(output)
         response = HttpResponse(
@@ -19676,21 +19683,35 @@ def reports_view(request, name):
         as_of = request.GET.get('as_of')
         as_of_date = Cleaner({'as_of': as_of}).date('as_of') if as_of else end
         business_location = report_business_location()
-        return j(services.trial_balance_report(as_of_date, org=user_org, business_location=business_location))
+        data = services.trial_balance_report(as_of_date, org=user_org, business_location=business_location)
+        data['results'] = data['accounts']
+        export = _report_export_response(request, name, data)
+        return export if export is not None else j(data)
     elif name == 'general-ledger':
         acc_id = request.GET.get('account')
         business_location = report_business_location()
         return j(services.general_ledger_report(int(acc_id) if acc_id and acc_id.isdigit() else None, start, end, org=user_org, business_location=business_location))
     elif name in ('profit-loss', 'pnl', 'profit-and-loss'):
-        return j(services.profit_and_loss_report(
+        data = services.profit_and_loss_report(
             start, end, org=user_org, business_location=report_business_location()
-        ))
+        )
+        data['results'] = (
+            data['revenue_from_operations']
+            + data['other_income']
+            + data['cogs']
+            + data['operating_expenses']
+        )
+        export = _report_export_response(request, name, data)
+        return export if export is not None else j(data)
     elif name == 'balance-sheet':
         as_of = request.GET.get('as_of')
         as_of_date = Cleaner({'as_of': as_of}).date('as_of') if as_of else end
-        return j(services.balance_sheet_report(
+        data = services.balance_sheet_report(
             as_of_date, org=user_org, business_location=report_business_location()
-        ))
+        )
+        data['results'] = data['assets'] + data['liabilities'] + data['equity']
+        export = _report_export_response(request, name, data)
+        return export if export is not None else j(data)
     elif name == 'cash-flow':
         return j(services.cash_flow_report(
             start, end, org=user_org, business_location=report_business_location()

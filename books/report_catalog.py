@@ -38,7 +38,14 @@ def _report(key, name, category, endpoint, route, default_enabled=True):
 
 REPORT_CATALOG = (
     _report('profit-loss', 'Profit and Loss', 'Business Overview', 'profit-loss', '#/reports/business-overview'),
+    _report('profit-loss-schedule-iii', 'Profit and Loss (Schedule III)', 'Business Overview', 'profit-loss-schedule-iii', '#/reports/business-overview', False),
+    _report('horizontal-profit-loss', 'Horizontal Profit and Loss', 'Business Overview', 'profit-loss', '#/reports/business-overview', False),
     _report('balance-sheet', 'Balance Sheet', 'Business Overview', 'balance-sheet', '#/reports/balance-sheet'),
+    _report('horizontal-balance-sheet', 'Horizontal Balance Sheet', 'Business Overview', 'balance-sheet', '#/reports/balance-sheet', False),
+    _report('balance-sheet-schedule-iii', 'Balance Sheet (Schedule III)', 'Business Overview', 'balance-sheet', '#/reports/balance-sheet', False),
+    _report('movement-of-equity', 'Movement of Equity', 'Business Overview', 'movement-of-equity', '#/reports', False),
+    _report('business-performance-ratios', 'Business Performance Ratios', 'Business Overview', 'business-performance-ratios', '#/reports', False),
+    _report('cash-flow-forecasting', 'Cash Flow Forecasting', 'Business Overview', 'cash-flow-forecasting', '#/reports', False),
     _report('cash-flow', 'Cash Flow Statement', 'Business Overview', 'cash-flow', '#/reports/cash-flow-reports'),
     _report('business-overview', 'Business Overview', 'Business Overview', 'business-overview', '#/reports/business-overview', False),
     _report('sales-by-customer', 'Sales by Customer', 'Sales', 'sales-by-customer', '#/reports/sales-reports'),
