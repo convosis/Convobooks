@@ -1,6 +1,8 @@
 import json
+import io
 from datetime import timedelta
 from decimal import Decimal
+import openpyxl
 
 from django.contrib.auth.models import User
 from django.core import mail
@@ -342,6 +344,41 @@ class Phase3ReportsTestCase(TestCase):
         self.assertTrue(trial['is_balanced'])
         self.assertTrue(balance['is_balanced'])
         self.assertEqual(pnl['profit_after_tax'], pnl['net_profit'])
+
+    def test_exact_financial_statement_excel_exports(self):
+        today = timezone.localdate()
+        complete = self.client.get(
+            f'/api/reports/financial-statements/export/?complete=1&as_of={today}'
+        )
+        self.assertEqual(complete.status_code, 200, complete.content)
+        workbook = openpyxl.load_workbook(io.BytesIO(complete.content), data_only=False)
+        self.assertEqual(workbook.sheetnames, [
+            'Trial Balance',
+            'Profit & Loss',
+            'Balance Sheet',
+            'P&L (Horizontal)',
+            'Balance Sheet (Horizontal)',
+        ])
+        self.assertEqual(workbook['Trial Balance']['A1'].value, self.org.name)
+
+        for report, sheet_name in (
+            ('trial-balance', 'Trial Balance'),
+            ('profit-loss', 'Profit & Loss'),
+            ('balance-sheet', 'Balance Sheet'),
+            ('pnl-horizontal', 'P&L (Horizontal)'),
+            ('balance-sheet-horizontal', 'Balance Sheet (Horizontal)'),
+        ):
+            response = self.client.get(
+                f'/api/reports/financial-statements/export/?complete=0&report={report}&as_of={today}'
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            individual = openpyxl.load_workbook(io.BytesIO(response.content), data_only=False)
+            self.assertEqual(individual.sheetnames, [sheet_name])
+            for sheet in individual.worksheets:
+                for row in sheet.iter_rows():
+                    for cell in row:
+                        if isinstance(cell.value, str) and cell.value.startswith('='):
+                            self.assertNotIn('!', cell.value)
 
     def test_report_catalog_visibility_persists_without_disabling_report_api(self):
         catalog = self.client.get('/api/reports/catalog/')

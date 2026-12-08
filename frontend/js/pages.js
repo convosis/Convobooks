@@ -10514,6 +10514,41 @@ async function populateReportBusinessLocationFilter(select, key, onChange) {
   });
 }
 
+function renderFinancialExcelExportMenu(report, getParams) {
+  return `<div class="export-dropdown-wrap" style="position:relative;display:inline-block;">
+    <button class="btn" type="button" data-fin-excel-toggle><i class="fa-solid fa-file-excel"></i> Export ▾</button>
+    <div class="pop right" data-fin-excel-menu style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:230px;z-index:90;padding:6px;">
+      <button type="button" class="btn" data-fin-excel-current style="width:100%;text-align:left;border:none;background:transparent;padding:8px 10px;"><i class="fa-solid fa-table"></i> Export as Excel – Current Report</button>
+      <button type="button" class="btn" data-fin-excel-complete style="width:100%;text-align:left;border:none;background:transparent;padding:8px 10px;"><i class="fa-solid fa-layer-group"></i> Export as Excel – Complete Financial Statements</button>
+    </div>
+  </div>`;
+}
+
+function bindFinancialExcelExportMenu(root, report, getParams) {
+  const toggle = root.querySelector('[data-fin-excel-toggle]');
+  const menu = root.querySelector('[data-fin-excel-menu]');
+  toggle?.addEventListener('click', event => {
+    event.stopPropagation();
+    if (menu) menu.style.display = menu.style.display === 'block' ? 'none' : 'block';
+  });
+  document.addEventListener('click', event => {
+    if (menu && !menu.contains(event.target) && event.target !== toggle) menu.style.display = 'none';
+  });
+  root.querySelector('[data-fin-excel-current]')?.addEventListener('click', () => {
+    if (menu) menu.style.display = 'none';
+    const params = getParams();
+    params.set('report', report);
+    params.set('complete', '0');
+    window.location.assign(`/api/reports/financial-statements/export/?${params.toString()}`);
+  });
+  root.querySelector('[data-fin-excel-complete]')?.addEventListener('click', () => {
+    if (menu) menu.style.display = 'none';
+    const params = getParams();
+    params.set('complete', '1');
+    window.location.assign(`/api/reports/financial-statements/export/?${params.toString()}`);
+  });
+}
+
 async function trialBalancePage(root) {
   PAGE.reload = () => trialBalancePage(root);
   root.innerHTML = `
@@ -10525,6 +10560,7 @@ async function trialBalancePage(root) {
       </div>
       <div class="act">
         <button class="btn" id="tb-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
+        ${renderFinancialExcelExportMenu('trial-balance', () => new URLSearchParams({ as_of: dInp.value, branch_id: APP.reportBusinessLocationFilters?.['trial-balance'] || '' }))}
         <button class="btn" id="tb-print-btn" type="button">Print / PDF</button>
       </div>
     </div>
@@ -10541,6 +10577,7 @@ async function trialBalancePage(root) {
   `;
   $('#tb-print-btn', root).addEventListener('click', () => window.print());
   const dInp = $('#tb-date', root);
+  bindFinancialExcelExportMenu(root, 'trial-balance', () => new URLSearchParams({ as_of: dInp.value, branch_id: APP.reportBusinessLocationFilters?.['trial-balance'] || '' }));
   dInp.addEventListener('change', () => loadTB());
   const tbExp = $('#tb-export-csv', root);
   if (tbExp) tbExp.addEventListener('click', () => exportTableToCsv($('#tb-table', root), `trial_balance_${dInp.value}.csv`));
@@ -10594,6 +10631,7 @@ async function profitAndLossPage(root) {
       </div>
       <div class="act">
         <button class="btn" id="pl-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
+        ${renderFinancialExcelExportMenu('profit-loss', () => new URLSearchParams({ start: $('#pl-start', root)?.value || '', end: $('#pl-end', root)?.value || '', branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: $('#pl-format', root)?.value || 'vertical' }))}
         <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
       </div>
     </div>
@@ -10610,6 +10648,7 @@ async function profitAndLossPage(root) {
   `;
   const plExp = $('#pl-export-csv', root);
   if (plExp) plExp.addEventListener('click', () => exportTableToCsv($('#pl-container', root), `profit_and_loss_${iso(new Date())}.csv`));
+  bindFinancialExcelExportMenu(root, 'profit-loss', () => new URLSearchParams({ start: $('#pl-start', root)?.value || '', end: $('#pl-end', root)?.value || '', branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: $('#pl-format', root)?.value || 'vertical' }));
   $('#pl-format', root)?.addEventListener('change', () => PAGE.reload());
 
   try {
@@ -10685,6 +10724,7 @@ async function balanceSheetPage(root) {
       <h1>Balance Sheet</h1>
       <div class="act">
         <button class="btn" id="bs-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
+        ${renderFinancialExcelExportMenu('balance-sheet', () => new URLSearchParams({ as_of: $('#bs-date', root)?.value || APP.today, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: $('#bs-format', root)?.value || 'vertical' }))}
         <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
       </div>
     </div>
@@ -10701,6 +10741,7 @@ async function balanceSheetPage(root) {
   `;
   const bsExp = $('#bs-export-csv', root);
   if (bsExp) bsExp.addEventListener('click', () => exportTableToCsv($('#bs-container', root), `balance_sheet_${iso(new Date())}.csv`));
+  bindFinancialExcelExportMenu(root, 'balance-sheet', () => new URLSearchParams({ as_of: $('#bs-date', root)?.value || APP.today, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: $('#bs-format', root)?.value || 'vertical' }));
   $('#bs-format', root)?.addEventListener('change', () => PAGE.reload());
 
   try {

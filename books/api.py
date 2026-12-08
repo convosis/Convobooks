@@ -40,6 +40,7 @@ slug = slugify
 REQUIRED = 'This field is required.'
 
 from . import services
+from .financial_statements_excel import build_financial_statements_excel
 from .report_catalog import (
     REPORT_CATEGORIES,
     get_report_catalog,
@@ -19660,6 +19661,64 @@ def customer_statement_email_view(request):
     return j({'status': 'sent', 'recipient': recipient,
               'opening_balance': statement['opening_balance'],
               'closing_balance': statement['closing_balance']})
+
+@api_view
+def financial_statements_excel_export(request):
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'Organization required.')
+
+    location = None
+    location_id = request.GET.get('branch_id') or request.GET.get('business_location_id')
+    if location_id:
+        location = Branch.objects.filter(organization=org, pk=location_id).first()
+        if not location:
+            raise ApiError(400, 'Choose a valid business location in your organization.')
+        if not _user_can_access_business_location(request.user, location):
+            raise ApiError(403, 'You are not assigned to this business location.')
+
+    as_of = Cleaner({'as_of': request.GET.get('as_of')}).date('as_of') if request.GET.get('as_of') else timezone.localdate()
+    start = Cleaner({'start': request.GET.get('start')}).date('start') if request.GET.get('start') else as_of.replace(month=1, day=1)
+    end = Cleaner({'end': request.GET.get('end')}).date('end') if request.GET.get('end') else as_of
+    report = (request.GET.get('report') or 'trial-balance').strip()
+    selected_format = (request.GET.get('format') or 'vertical').strip().lower()
+    if report == 'profit-loss' and selected_format == 'horizontal':
+        report = 'pnl-horizontal'
+    if report == 'balance-sheet' and selected_format == 'horizontal':
+        report = 'balance-sheet-horizontal'
+    worksheet = request.GET.get('worksheet')
+    complete = request.GET.get('complete') in ('1', 'true', 'yes')
+
+    aliases = {
+        'trial-balance': 'Trial Balance.xlsx',
+        'profit-loss': 'Profit & Loss – Vertical.xlsx',
+        'balance-sheet': 'Balance Sheet – Vertical.xlsx',
+        'pnl-horizontal': 'P&L – Horizontal.xlsx',
+        'horizontal-profit-loss': 'P&L – Horizontal.xlsx',
+        'balance-sheet-horizontal': 'Balance Sheet – Horizontal.xlsx',
+        'horizontal-balance-sheet': 'Balance Sheet – Horizontal.xlsx',
+    }
+    filename = 'Complete Financial Statements.xlsx' if complete else aliases.get(report, f'{report}.xlsx')
+    content = build_financial_statements_excel(
+        org,
+        as_of=as_of,
+        start=start,
+        end=end,
+        business_location=location,
+        report=report,
+        worksheet=worksheet,
+        complete=complete,
+    )
+    response = HttpResponse(
+        content,
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
 
 @api_view
 def reports_view(request, name):
