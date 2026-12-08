@@ -359,6 +359,8 @@ const Modal = (() => {
         body: $('.mb', el),
         beforeClose: null,
         prev: document.activeElement,
+        openUrl: location.href,
+        openHash: location.hash,
         onScreen: true,
         closed: false
       };
@@ -369,13 +371,8 @@ const Modal = (() => {
         const i = stack.indexOf(m);
         if (i >= 0) stack.splice(i, 1);
         el.remove();
-        if (m.onScreen && location.hash.includes('/new')) {
-          const baseHash = location.hash.replace(/\/new.*$/, '');
-          if (location.hash !== baseHash) {
-            location.hash = baseHash;
-            if (onClose) onClose();
-            return;
-          }
+        if (m.onScreen && m.openHash.includes('/new') && location.hash === m.openHash) {
+          location.hash = m.openHash.replace(/\/new(?:\/.*)?$/, '');
         }
         prevChildren.forEach(child => {
           child.style.display = child._origDisplay || '';
@@ -424,6 +421,8 @@ const Modal = (() => {
     el.innerHTML = `<div class="md ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="mh"><h2>${esc(title)}</h2><div style="display:flex;align-items:center;gap:10px;margin-left:auto;">${headerActions || ''}<button type="button" class="x" data-close aria-label="Close">✕</button></div></div><div class="mb">${body}</div>${footer ? `<div class="mf">${footer}</div>` : ''}</div>`;
     $('#modal-root').appendChild(el);
     const m = { el, body: $('.mb', el), beforeClose: null, prev: document.activeElement, onScreen: false, closed: false };
+    m.openUrl = location.href;
+    m.openHash = location.hash;
     m.close = () => {
       if (m.closed) return;
       m.closed = true;
@@ -470,30 +469,45 @@ const Modal = (() => {
     }
   });
 
-  window.addEventListener('popstate', () => {
-    while (stack.length) {
-      const top = stack[stack.length - 1];
-      top.close();
+  function guardRouteChange(event) {
+    for (const modal of [...stack].reverse()) {
+      if (typeof modal.onHistoryNavigation === 'function' && modal.onHistoryNavigation(event)) {
+        return true;
+      }
     }
-  });
-  window.addEventListener('hashchange', () => {
-    while (stack.length) {
-      const top = stack[stack.length - 1];
-      top.close();
-    }
-  });
+    return false;
+  }
 
-  return { open, get top() { return stack[stack.length - 1]; }, count: () => stack.length, stack };
+  function handleHistoryNavigation(event) {
+    if (guardRouteChange(event)) {
+      if (event && typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+      return;
+    }
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      top.close();
+    }
+  }
+  window.addEventListener('popstate', handleHistoryNavigation);
+  window.addEventListener('hashchange', handleHistoryNavigation);
+
+  return {
+    open,
+    get top() { return stack[stack.length - 1]; },
+    count: () => stack.length,
+    stack,
+    guardRouteChange
+  };
 })();
 
-function confirmBox({ title, message, okText = 'Confirm', danger = false }) {
+function confirmBox({ title, message, okText = 'Confirm', cancelText = 'Cancel', danger = false }) {
   return new Promise(resolve => {
     let done = false;
     const fin = v => { if (!done) { done = true; resolve(v); } };
     const m = Modal.open({
-      title, body: `<p>${esc(message)}</p>`, onClose: () => fin(false),
+      title, body: `<p>${esc(message)}</p>`, onClose: () => fin(false), dialog: true,
 
-      footer: `<button class="btn" type="button" data-close>Cancel</button><button class="btn ${danger ? 'd' : 'p'}" type="button" data-ok>${esc(okText)}</button>`,
+      footer: `<button class="btn" type="button" data-close>${esc(cancelText)}</button><button class="btn ${danger ? 'd' : 'p'}" type="button" data-ok>${esc(okText)}</button>`,
     });
     $('[data-ok]', m.el).addEventListener('click', () => { fin(true); m.close(); });
     $('[data-ok]', m.el).focus();
@@ -1874,6 +1888,7 @@ function formModal({ title, body, submit = 'Save', actions, wide = true, onSubmi
   form.addEventListener('input', () => { dirty = true; });
   form.addEventListener('change', () => { dirty = true; });
   m.markDirty = () => { dirty = true; };
+  m.isDirty = () => dirty;
   m.beforeClose = async () => !dirty || await confirmBox({ title: 'Discard changes?', message: 'You have unsaved changes that will be lost.', okText: 'Discard', danger: true });
   form.addEventListener('submit', async e => {
     e.preventDefault();
@@ -3065,34 +3080,15 @@ async function partyForm(kind, id, onDone, onCancel) {
   };
   const defaultPos = r.place_of_supply || stateOptionFor(r.state);
   const defaultSos = r.source_of_supply || stateOptionFor(r.state);
-
-  if (!id && !r.code) {
-    try {
-      const nextCode = await api(`lookup/next-${isCust ? 'customer' : 'vendor'}-code/`);
-      if (nextCode && nextCode.next_number) {
-        r.code = nextCode.next_number;
-      }
-    } catch (_) {}
-  }
+  const nextCodePromise = !id && !r.code
+    ? api(`lookup/next-${isCust ? 'customer' : 'vendor'}-code/`).catch(() => null)
+    : null;
 
   const formHtml = `
     <div class="party-form-wrap zb-form-wrap">
 
       <div class="party-top-actions-bar" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;padding:8px 12px;background:var(--surface-glass-subtle);border:1px solid var(--bd);border-radius:10px;flex-wrap:wrap;">
-        <div class="gst-prefill-compact" style="flex:1;min-width:280px;margin:0;">
-          <div class="gst-prefill-left" style="display:flex;align-items:center;gap:8px;">
-            <svg class="gst-prefill-icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
-            <span class="gst-prefill-text" style="font-size:12px;">Prefill ${entityLabel} details from GSTIN</span>
-            <a href="javascript:void(0)" class="gst-prefill-link" id="btn_toggle_gst_prefill" style="font-size:12px;font-weight:600;">Fetch &gt;</a>
-          </div>
-          <div class="gst-prefill-ctrls" id="gst_prefill_ctrls" style="display:none;gap:6px;align-items:center;margin-top:6px;">
-            <input class="in gst-prefill-mini-in" id="gst_prefill_code" placeholder="15-digit GSTIN" maxlength="15" value="${esc(r.gstin || '')}" style="height:30px;font-size:12px;">
-            <button type="button" class="btn p gst-prefill-mini-btn" id="btn_trigger_gst_prefill" style="height:30px;font-size:11.5px;padding:0 10px;">Fetch</button>
-            <button type="button" class="btn ic gst-prefill-mini-close" id="btn_close_gst_prefill" title="Close">×</button>
-          </div>
-        </div>
-
-        <div style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
           <button type="button" class="btn" id="btn_party_preload_demo" style="font-size:12px;display:inline-flex;align-items:center;gap:5px;height:32px;" title="Preload sample ${entityLabel} details">
             <i class="fa-solid fa-bolt" style="color:var(--accent);" aria-hidden="true"></i> <span>Quick Fill</span>
           </button>
@@ -3276,8 +3272,16 @@ async function partyForm(kind, id, onDone, onCancel) {
             <label class="zb-form-label" id="gstin_label" for="gstin">GSTIN<span class="rq" id="gstin_required_marker" style="display:none;">*</span></label>
 
             <div class="zb-form-ctrl">
-              <input class="in" id="gstin" name="gstin" maxlength="15" placeholder="e.g. 32AANCC9298C1ZE" style="text-transform:uppercase;font-family:monospace;" value="${esc(r.gstin || '')}">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <input class="in" id="gstin" name="gstin" maxlength="15" placeholder="e.g. 32AANCC9298C1ZE" style="text-transform:uppercase;font-family:monospace;flex:1;min-width:0;" value="${esc(r.gstin || '')}">
+                <button type="button" class="btn" id="btn_toggle_gst_prefill" aria-expanded="false" aria-controls="gst_prefill_ctrls">Prefill details</button>
+              </div>
               <div class="er" data-err="gstin"></div>
+              <div class="gst-prefill-ctrls" id="gst_prefill_ctrls" style="display:none;gap:6px;align-items:center;margin-top:8px;">
+                <input class="in gst-prefill-mini-in" id="gst_prefill_code" placeholder="15-digit GSTIN" maxlength="15" value="${esc(r.gstin || '')}" style="height:32px;font-size:12px;flex:1;min-width:0;">
+                <button type="button" class="btn p gst-prefill-mini-btn" id="btn_trigger_gst_prefill" style="height:32px;font-size:12px;padding:0 10px;">Fetch</button>
+                <button type="button" class="btn ic gst-prefill-mini-close" id="btn_close_gst_prefill" title="Close GSTIN prefill">×</button>
+              </div>
 
             </div>
 
@@ -3532,6 +3536,8 @@ async function partyForm(kind, id, onDone, onCancel) {
 
   let modalInstance = null;
   let saveCompleted = false;
+  let savedParty = null;
+  const openingHash = location.hash;
   formModal({
     title: (id ? 'Edit ' : 'New ') + entityLabel,
     wide: true,
@@ -3541,12 +3547,13 @@ async function partyForm(kind, id, onDone, onCancel) {
       partyForm._opening = false;
       if (!saveCompleted && onCancel) onCancel();
       if (onDone) {
+        if (saveCompleted && savedParty) onDone(savedParty);
         return;
       }
       const targetHash = isCust ? '#/sales/customers' : '#/purchases/vendors';
-      if (location.hash.includes('/new') || location.hash !== targetHash) {
+      if (location.hash === openingHash && openingHash.includes('/new')) {
         location.hash = targetHash;
-      } else {
+      } else if (location.hash === targetHash) {
         const pg = $('#pg');
         if (pg && !pg.children.length && typeof route === 'function') route();
       }
@@ -3554,6 +3561,61 @@ async function partyForm(kind, id, onDone, onCancel) {
     onReady: (form, modal) => {
       partyForm._opening = false;
       modalInstance = modal;
+      let discardPromptOpen = false;
+      const confirmDiscard = async () => {
+        if (discardPromptOpen) return false;
+        discardPromptOpen = true;
+        try {
+          return await confirmBox({
+            title: 'Discard changes?',
+            message: 'You have unsaved changes that will be lost.',
+            okText: 'Discard Changes',
+            cancelText: 'Continue Editing',
+            danger: true
+          });
+        } finally {
+          discardPromptOpen = false;
+        }
+      };
+      modal.beforeClose = async () => !modal.isDirty() || await confirmDiscard();
+      let historyNavigationPending = false;
+      modal.onHistoryNavigation = () => {
+        if (modal.allowHistoryNavigation) {
+          modal.allowHistoryNavigation = false;
+          return false;
+        }
+        if (!modal.isDirty()) return false;
+        if (historyNavigationPending) return true;
+        const attemptedHash = location.hash;
+        history.replaceState(history.state, '', modal.openUrl);
+        historyNavigationPending = true;
+        confirmDiscard().then(discard => {
+          historyNavigationPending = false;
+          if (!discard) return;
+          modal.allowHistoryNavigation = true;
+          if (location.hash === attemptedHash) {
+            const hashBeforeClose = location.hash;
+            modal.close();
+            if (location.hash === hashBeforeClose && typeof route === 'function') route();
+          } else {
+            location.hash = attemptedHash;
+          }
+        }).catch(error => {
+          historyNavigationPending = false;
+          toast(error.message || 'Could not confirm navigation.', 'err');
+        });
+        return true;
+      };
+      if (nextCodePromise) {
+        nextCodePromise.then(nextCode => {
+          const codeInput = $('#party_code', modal.el);
+          if (nextCode && nextCode.next_number && modal.el.isConnected && codeInput && !codeInput.value.trim()) {
+            codeInput.value = nextCode.next_number;
+          } else if ((!nextCode || !nextCode.next_number) && !modal.closed) {
+            toast(`Could not load a suggested ${entityLabel.toLowerCase()} code; it will be generated when saved.`, 'err');
+          }
+        });
+      }
       const partyBrowseDocs = $('#btn_party_browse_docs', modal.el);
       const partyFileInput = $('#party_file_input', modal.el);
       if (partyBrowseDocs && partyFileInput) {
@@ -3639,6 +3701,7 @@ async function partyForm(kind, id, onDone, onCancel) {
             if (pos) pos.value = '[32] Kerala';
             const pillB = $('#pill_type_business', modal.el);
             if (pillB) pillB.click();
+            modal.markDirty();
             toast('Preloaded sample customer details into form!', 'ok');
           });
         }
@@ -3771,6 +3834,7 @@ async function partyForm(kind, id, onDone, onCancel) {
               if (ptVal && $('#payment_terms', modal.el)) $('#payment_terms', modal.el).value = ptVal;
               quickFileInput.value = '';
 
+              modal.markDirty();
               toast(`Loaded data for ${nameVal || entityLabel} (1 of ${rows.length} rows) into form!`, 'ok');
             } catch (e) {
               toast('Failed to load file: ' + e.message, 'err');
@@ -3826,6 +3890,7 @@ async function partyForm(kind, id, onDone, onCancel) {
             $('#billing_pincode', modal.el).value = '683104';
             const sos = $('#source_of_supply', modal.el);
             if (sos) sos.value = '[32] Kerala';
+            modal.markDirty();
             toast('Preloaded sample vendor details into form!', 'ok');
           });
         }
@@ -3837,71 +3902,86 @@ async function partyForm(kind, id, onDone, onCancel) {
         });
       }
 
-      const doPrefill = async () => {
-        const gstinVal = ($('#gst_prefill_code', modal.el).value || $('#gstin', modal.el).value || '').trim().toUpperCase();
-        if (!gstinVal || gstinVal.length < 15) {
-          toast('Please enter a valid 15-character GSTIN to prefill.', 'err');
-          return;
-        }
-        const btn = $('#btn_trigger_gst_prefill', modal.el);
-        btn.disabled = true;
-        btn.textContent = 'Fetching…';
-        try {
-          const res = await api('compliance/gstin-lookup/' + encodeURIComponent(gstinVal) + '/');
-          $('#company', modal.el).value = res.company_name || res.legal_name || '';
-          $('#name', modal.el).value = res.display_name || res.trade_name || res.legal_name || '';
-          $('#gstin', modal.el).value = res.gstin;
-          $('#gst_prefill_code', modal.el).value = res.gstin;
-          $('#pan', modal.el).value = res.pan;
-
-          const posSel = $('#' + (isCust ? 'place_of_supply' : 'source_of_supply'), modal.el);
-          if (posSel && res.place_of_supply) {
-            for (const opt of posSel.options) {
-              if (opt.value.includes(res.state_code) || opt.value.includes(res.state)) {
-                opt.selected = true; break;
-              }
-              if (!isCust) {
-                const vendorPos = $('#place_of_supply', modal.el);
-                if (vendorPos && res.place_of_supply) {
-                  const match = Array.from(vendorPos.options).find(opt =>
-                    opt.value.includes(res.state_code) || opt.value.includes(res.state)
-                  );
-                  if (match) vendorPos.value = match.value;
-                }
-              }
-            }
-          }
-
-          const gstTrSel = $('#gst_treatment', modal.el);
-          if (gstTrSel) gstTrSel.value = res.gst_treatment || 'business_regular';
-
-          if (isCust && res.customer_type) {
-            if (res.customer_type === 'individual') {
-              const pInd = $('#pill_type_individual', modal.el);
-              if (pInd) pInd.click();
-            } else {
-              const pBiz = $('#pill_type_business', modal.el);
-              if (pBiz) pBiz.click();
-            }
-          }
-
-          $('#billing_address', modal.el).value = res.billing_address || '';
-          $('#billing_city', modal.el).value = res.billing_city || '';
-          $('#billing_state', modal.el).value = res.billing_state || res.state || '';
-          $('#billing_pincode', modal.el).value = res.billing_pincode || '';
-
-          toast(`Successfully prefilled ${res.legal_name} from GST Portal!`, 'ok');
-        } catch (err) {
-          toast(err.message || 'Unable to fetch GST details.', 'err');
-        } finally {
-          btn.disabled = false;
-          btn.textContent = 'Prefill';
-        }
-      };
-
       const prefillToggle = $('#btn_toggle_gst_prefill', modal.el);
       const prefillCtrls = $('#gst_prefill_ctrls', modal.el);
       const prefillClose = $('#btn_close_gst_prefill', modal.el);
+      const prefillCode = $('#gst_prefill_code', modal.el);
+      const prefillButton = $('#btn_trigger_gst_prefill', modal.el);
+      const treatmentForPrefill = $('#gst_treatment', modal.el);
+      const countryForPrefill = $('#billing_country', modal.el);
+      let prefillInFlight = false;
+      const updatePrefillAvailability = () => {
+        const domestic = (countryForPrefill?.value || 'India').trim().toLowerCase() === 'india';
+        const registered = ['business_regular', 'business_composition'].includes(treatmentForPrefill?.value);
+        const businessCustomer = !isCust || $('input[name="customer_type"]:checked', modal.el)?.value === 'business';
+        const available = domestic && registered && businessCustomer;
+        prefillToggle.style.display = available ? '' : 'none';
+        if (!available) {
+          prefillCtrls.style.display = 'none';
+          prefillToggle.setAttribute('aria-expanded', 'false');
+        }
+      };
+      const doPrefill = async () => {
+        if (prefillInFlight) return;
+        const gstinVal = (prefillCode.value || $('#gstin', modal.el).value || '').trim().toUpperCase();
+        if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstinVal)) {
+          toast('Enter a valid 15-character GSTIN to prefill.', 'err');
+          prefillCode.focus();
+          return;
+        }
+        prefillInFlight = true;
+        prefillButton.disabled = true;
+        prefillButton.textContent = 'Fetching…';
+        try {
+          const res = await api('compliance/gstin-lookup/' + encodeURIComponent(gstinVal) + '/');
+          const stateValue = res.state_code || res.state || res.place_of_supply || '';
+          const stateOption = select => stateValue && select && Array.from(select.options).find(option =>
+            [option.value, option.text].some(value => String(value || '').toLowerCase().includes(String(stateValue).toLowerCase()))
+          );
+          const changes = [
+            ['#company', res.company_name || res.legal_name, 'Company name'],
+            ['#name', res.display_name || res.trade_name || res.legal_name, 'Display name'],
+            ['#gstin', res.gstin || gstinVal, 'GSTIN'],
+            ['#pan', res.pan, 'PAN'],
+            ['#billing_address', res.billing_address, 'Billing address'],
+            ['#billing_city', res.billing_city, 'Billing city'],
+            ['#billing_state', res.billing_state || res.state, 'Billing state'],
+            ['#billing_pincode', res.billing_pincode, 'Billing PIN code']
+          ].map(([selector, value, label]) => ({
+            element: $(selector, modal.el),
+            value: String(value || '').trim(),
+            label
+          })).filter(change => change.element && change.value);
+          const placeOfSupply = $('#' + (isCust ? 'place_of_supply' : 'source_of_supply'), modal.el);
+          const placeOption = stateOption(placeOfSupply);
+          if (placeOption) changes.push({ element: placeOfSupply, value: placeOption.value, label: isCust ? 'Place of supply' : 'Source of supply' });
+          if (!isCust) {
+            const vendorPlace = $('#place_of_supply', modal.el);
+            const vendorPlaceOption = stateOption(vendorPlace);
+            if (vendorPlaceOption) changes.push({ element: vendorPlace, value: vendorPlaceOption.value, label: 'Vendor place of supply' });
+          }
+          const conflicts = changes.filter(change =>
+            change.element.value.trim() && change.element.value.trim() !== change.value
+          );
+          if (conflicts.length && !(await confirmBox({
+            title: 'Replace entered details?',
+            message: `This will replace existing ${conflicts.map(change => change.label.toLowerCase()).join(', ')}. Continue?`,
+            okText: 'Replace Details',
+            cancelText: 'Keep Editing'
+          }))) return;
+          if (!modal.el.isConnected) return;
+          changes.forEach(change => { change.element.value = change.value; });
+          modal.markDirty();
+          prefillCode.value = $('#gstin', modal.el).value;
+          toast(`Successfully prefilled ${res.legal_name || res.company_name || 'business'} from GST Portal.`, 'ok');
+        } catch (err) {
+          toast(err.message || 'Unable to fetch GST details.', 'err');
+        } finally {
+          prefillInFlight = false;
+          prefillButton.disabled = false;
+          prefillButton.textContent = 'Fetch';
+        }
+      };
       if (prefillToggle) {
         prefillToggle.addEventListener('click', e => {
           e.preventDefault();
@@ -3909,9 +3989,8 @@ async function partyForm(kind, id, onDone, onCancel) {
             prefillCtrls.style.display = 'flex';
             const curGstin = ($('#gstin', modal.el)?.value || '').trim();
             if (curGstin) $('#gst_prefill_code', modal.el).value = curGstin;
+            prefillToggle.setAttribute('aria-expanded', 'true');
             $('#gst_prefill_code', modal.el).focus();
-          } else {
-            doPrefill();
           }
         });
       }
@@ -3919,23 +3998,31 @@ async function partyForm(kind, id, onDone, onCancel) {
         prefillClose.addEventListener('click', e => {
           e.preventDefault();
           prefillCtrls.style.display = 'none';
+          prefillToggle.setAttribute('aria-expanded', 'false');
         });
       }
-      $('#gst_prefill_code', modal.el).addEventListener('keydown', e => {
+      prefillCode.addEventListener('keydown', e => {
         if (e.key === 'Enter') {
           e.preventDefault();
           doPrefill();
         }
       });
 
-      $('#btn_trigger_gst_prefill', modal.el).addEventListener('click', doPrefill);
+      prefillButton.addEventListener('click', doPrefill);
 
       $('#gstin', modal.el).addEventListener('input', e => {
-        $('#gst_prefill_code', modal.el).value = e.target.value;
+        prefillCode.value = e.target.value;
       });
-      $('#gst_prefill_code', modal.el).addEventListener('input', e => {
+      prefillCode.addEventListener('input', e => {
         $('#gstin', modal.el).value = e.target.value;
       });
+      treatmentForPrefill.addEventListener('change', updatePrefillAvailability);
+      countryForPrefill.addEventListener('change', updatePrefillAvailability);
+      countryForPrefill.addEventListener('input', updatePrefillAvailability);
+      $$('input[name="customer_type"]', modal.el).forEach(input =>
+        input.addEventListener('change', updatePrefillAvailability)
+      );
+      updatePrefillAvailability();
 
       const btnDn = $('#btn_toggle_display_name_dropdown', modal.el);
       const dnMenu = $('#display_name_dropdown', modal.el);
@@ -4005,6 +4092,7 @@ async function partyForm(kind, id, onDone, onCancel) {
           $('#shipping_state', modal.el).value = $('#billing_state', modal.el).value;
           $('#shipping_pincode', modal.el).value = $('#billing_pincode', modal.el).value;
           $('#shipping_phone', modal.el).value = $('#billing_phone', modal.el).value;
+          modal.markDirty();
           toast('Billing address copied to shipping address.', 'ok');
         });
       }
@@ -4027,8 +4115,8 @@ async function partyForm(kind, id, onDone, onCancel) {
             <input class="in fn-input" placeholder="First Name" value="${esc(c.first_name || '')}">
             <input class="in ln-input" placeholder="Last Name" value="${esc(c.last_name || '')}">
             <input class="in em-input" placeholder="Email" value="${esc(c.email || '')}">
-            <input class="in ph-input" placeholder="Work Phone" value="${esc(c.phone || '')}">
-            <input class="in mb-input" placeholder="Mobile" value="${esc(c.mobile || '')}">
+            <div class="contact-phone-cell"><input class="in ph-input" placeholder="Work Phone" value="${esc(c.phone || '')}"><div class="er" data-err="contact_phone_${i}" role="alert"></div></div>
+            <div class="contact-phone-cell"><input class="in mb-input" placeholder="Mobile" value="${esc(c.mobile || '')}"><div class="er" data-err="contact_mobile_${i}" role="alert"></div></div>
             <button type="button" class="btn d btn-del-contact" style="padding:4px 6px;">✕</button>
           </div>
         `).join('');
@@ -4041,8 +4129,17 @@ async function partyForm(kind, id, onDone, onCancel) {
           card.querySelector('.em-input').addEventListener('input', e => { contactPersonsList[idx].email = e.target.value; });
           card.querySelector('.ph-input').addEventListener('input', e => { contactPersonsList[idx].phone = e.target.value; });
           card.querySelector('.mb-input').addEventListener('input', e => { contactPersonsList[idx].mobile = e.target.value; });
+          ['contact_phone_', 'contact_mobile_'].forEach(prefix => {
+            const error = $(`[data-err="${prefix}${idx}"]`, card);
+            const input = prefix === 'contact_phone_' ? card.querySelector('.ph-input') : card.querySelector('.mb-input');
+            input.addEventListener('input', () => {
+              error.textContent = '';
+              input.classList.remove('in-error');
+            });
+          });
           card.querySelector('.btn-del-contact').addEventListener('click', () => {
             contactPersonsList.splice(idx, 1);
+            modal.markDirty();
             renderContacts();
           });
         });
@@ -4050,6 +4147,7 @@ async function partyForm(kind, id, onDone, onCancel) {
 
       $('#btn_add_contact_row', modal.el).addEventListener('click', () => {
         contactPersonsList.push({ salutation: 'Mr.', first_name: '', last_name: '', email: '', phone: '', mobile: '', designation: '' });
+        modal.markDirty();
         renderContacts();
       });
       renderContacts();
@@ -4074,6 +4172,7 @@ async function partyForm(kind, id, onDone, onCancel) {
           row.querySelector('.cf-val').addEventListener('input', e => { customFieldsList[idx].value = e.target.value; });
           row.querySelector('.btn-del-cf').addEventListener('click', () => {
             customFieldsList.splice(idx, 1);
+            modal.markDirty();
             renderCustomFields();
           });
         });
@@ -4081,6 +4180,7 @@ async function partyForm(kind, id, onDone, onCancel) {
 
       $('#btn_add_custom_field', modal.el).addEventListener('click', () => {
         customFieldsList.push({ label: '', value: '' });
+        modal.markDirty();
         renderCustomFields();
       });
       renderCustomFields();
@@ -4103,6 +4203,7 @@ async function partyForm(kind, id, onDone, onCancel) {
         $$('.btn-del-doc', docListEl).forEach(btn => {
           btn.addEventListener('click', () => {
             documentsList.splice(Number(btn.dataset.docIdx), 1);
+            modal.markDirty();
             renderDocs();
           });
         });
@@ -4123,12 +4224,41 @@ async function partyForm(kind, id, onDone, onCancel) {
           const sz = file.size < 1024 * 1024 ? Math.round(file.size / 1024) + ' KB' : (file.size / (1024 * 1024)).toFixed(1) + ' MB';
           documentsList.push({ name: file.name, size: sz, type: file.type });
         }
+        if (files.length) modal.markDirty();
         renderDocs();
         fileInput.value = '';
       });
       renderDocs();
     },
     onSubmit: async d => {
+      const phoneValidationErrors = {};
+      const phoneError = value => {
+        const phoneValue = String(value || '').trim();
+        if (!phoneValue) return '';
+        if (!/^[0-9+()\-\s]+$/.test(phoneValue)
+          || (phoneValue.match(/\+/g) || []).length > 1
+          || (phoneValue.includes('+') && !/^\s*\+/.test(phoneValue))
+          || (phoneValue.match(/\(/g) || []).length !== (phoneValue.match(/\)/g) || []).length) {
+          return 'Enter a valid phone number.';
+        }
+        const digitCount = phoneValue.replace(/\D/g, '').length;
+        return digitCount < 7 || digitCount > 15 ? 'Enter a valid phone number.' : '';
+      };
+      ['phone', 'mobile', 'billing_phone', ...(isCust ? ['shipping_phone'] : [])].forEach(field => {
+        const error = phoneError(d[field]);
+        if (error) phoneValidationErrors[field] = error;
+      });
+      contactPersonsList.forEach((contact, index) => {
+        if (!(contact.first_name || contact.last_name || contact.email)) return;
+        const workPhoneError = phoneError(contact.phone);
+        const mobileError = phoneError(contact.mobile);
+        if (workPhoneError) phoneValidationErrors[`contact_phone_${index}`] = workPhoneError;
+        if (mobileError) phoneValidationErrors[`contact_mobile_${index}`] = mobileError;
+      });
+      if (Object.keys(phoneValidationErrors).length) {
+        throw new ApiErr(400, phoneValidationErrors, 'Correct the highlighted phone numbers.');
+      }
+
       // DEF_CB_007 & DEF_CB_026: Validate Display Name
       const dispName = (d.name || '').trim();
       if (!dispName) {
@@ -4225,10 +4355,9 @@ async function partyForm(kind, id, onDone, onCancel) {
       if (!id) d.active = true;
       const saved = await api(id ? `${kind}/${id}/` : `${kind}/`, { method: id ? 'PUT' : 'POST', body: d });
       saveCompleted = true;
+      savedParty = saved || d;
       toast(`${entityLabel} ${id ? 'updated' : 'created'} successfully!`, 'ok');
-      if (onDone) {
-        onDone(saved || d);
-      } else {
+      if (!onDone) {
         const dest = isCust ? 'sales/customers' : 'purchases/vendors';
         if (location.hash.includes('/new')) {
           location.hash = '#/' + dest;

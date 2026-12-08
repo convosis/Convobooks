@@ -49,7 +49,16 @@ from .customer_import import (
     prepare_vendor_import_record,
 )
 from .calc import GST_SLABS, compute, is_intra_state, q2, tcs_section_is_applicable
-from .cleaning import EXPENSE_REFERENCE_RE, GSTIN_RE, PAN_RE, ApiError, Cleaner
+from .cleaning import (
+    EXPENSE_REFERENCE_RE,
+    GSTIN_RE,
+    PAN_RE,
+    PHONE_ERROR,
+    ApiError,
+    Cleaner,
+    is_valid_phone_number,
+    phone_region_for_country,
+)
 from .features.module_gating import (
     get_organization_enabled_modules,
     get_organization_module_preferences,
@@ -1399,6 +1408,7 @@ class PartyResource(Resource):
 
     def clean(self, data, current=None):
         c = Cleaner(data)
+        phone_region = phone_region_for_country(data.get('billing_country', 'India'))
         vendor_treatments = [
             'business_regular', 'business_composition', 'unregistered',
             'overseas', 'sez',
@@ -1422,14 +1432,14 @@ class PartyResource(Resource):
             'company': c.text('company', max_len=200),
             'contact_person': c.text('contact_person', max_len=120, pattern=re.compile(r"^[a-zA-Z\s\.\'\-]*$"), pattern_msg='Primary contact name can only contain letters, spaces, hyphens, and dots.'),
             'email': c.text('email', max_len=254, email=True),
-            'phone': c.text('phone', max_len=30, phone=True),
-            'mobile': c.text('mobile', max_len=30, phone=True),
+            'phone': c.text('phone', max_len=30, phone=True, phone_region=phone_region),
+            'mobile': c.text('mobile', max_len=30, phone=True, phone_region=phone_region),
             'billing_address': c.text('billing_address', max_len=1000),
             'billing_attention': c.text('billing_attention', max_len=150),
             'billing_city': c.text('billing_city', max_len=100),
             'billing_pincode': c.text('billing_pincode', max_len=20),
             'billing_country': c.text('billing_country', max_len=100, default='India'),
-            'billing_phone': c.text('billing_phone', max_len=30, phone=True),
+            'billing_phone': c.text('billing_phone', max_len=30, phone=True, phone_region=phone_region),
             'state': c.text('state', max_len=60),
             'gstin': c.text('gstin', max_len=15, upper=True, pattern=GSTIN_RE, pattern_msg='Enter a valid 15-character GSTIN.'),
             'pan': c.text('pan', max_len=10, upper=True, pattern=PAN_RE, pattern_msg='Enter a valid 10-character PAN.'),
@@ -1448,6 +1458,19 @@ class PartyResource(Resource):
         }
         if isinstance(data.get('contact_persons_data'), list):
             out['contact_persons_data'] = data['contact_persons_data']
+            for index, contact in enumerate(data['contact_persons_data']):
+                if not isinstance(contact, dict):
+                    c.err('contact_persons_data', f'Contact person {index + 1} is invalid.')
+                    continue
+                for field in ('phone', 'mobile'):
+                    value = contact.get(field)
+                    if value not in (None, '') and not (
+                        isinstance(value, str) and not value.strip()
+                    ) and not is_valid_phone_number(value, phone_region):
+                        c.err(
+                            f'contact_{field}_{index}',
+                            PHONE_ERROR,
+                        )
         if isinstance(data.get('custom_fields_data'), dict):
             out['custom_fields_data'] = data['custom_fields_data']
         if isinstance(data.get('documents_data'), list):
@@ -1840,7 +1863,12 @@ class CustomerResource(PartyResource):
             'shipping_state': c.text('shipping_state', max_len=80),
             'shipping_pincode': c.text('shipping_pincode', max_len=20),
             'shipping_country': c.text('shipping_country', max_len=100, default='India'),
-            'shipping_phone': c.text('shipping_phone', max_len=30, phone=True),
+            'shipping_phone': c.text(
+                'shipping_phone',
+                max_len=30,
+                phone=True,
+                phone_region=phone_region_for_country(data.get('shipping_country', 'India')),
+            ),
             'portal_enabled': c.boolean('portal_enabled', default=False),
             'portal_language': c.text('portal_language', max_len=40, default='English'),
         }

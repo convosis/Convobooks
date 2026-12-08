@@ -2261,7 +2261,7 @@ function listPage(root, cfg) {
     }
 
     if (bulkBar) {
-      if (cfg.noDelete) {
+      if (cfg.api === 'customers' || cfg.noDelete) {
         bulkBar.style.display = 'none';
       } else {
         bulkBar.style.display = curCount > 0 ? 'inline-flex' : 'none';
@@ -2269,6 +2269,12 @@ function listPage(root, cfg) {
     }
     if (bulkCnt) {
       bulkCnt.textContent = curCount;
+    }
+    if (cfg.api === 'customers') {
+      const customerBulkBar = $('#customer-bulk-bar', root);
+      const customerBulkCount = $('#customer-bulk-count', root);
+      if (customerBulkBar) customerBulkBar.style.display = curCount ? 'flex' : 'none';
+      if (customerBulkCount) customerBulkCount.textContent = curCount;
     }
 
     if (allBox) {
@@ -2414,6 +2420,15 @@ function listPage(root, cfg) {
               <select class="btn" id="customer-master-status" aria-label="Customer status">
                 ${opts([['', 'All'], ['1', 'Active'], ['0', 'Inactive']], st.f.active || '')}
               </select>
+            </div>
+            <div id="customer-bulk-bar" class="customer-bulk-actions" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--bd-glass);">
+              <span class="sub"><strong id="customer-bulk-count">0</strong> selected</span>
+              <button type="button" class="btn" data-customer-bulk="activate">Mark Active</button>
+              <button type="button" class="btn" data-customer-bulk="deactivate">Mark Inactive</button>
+              <button type="button" class="btn" data-customer-bulk-export="csv">Export Selected CSV</button>
+              <button type="button" class="btn" data-customer-bulk-export="json">Export Selected JSON</button>
+              <button type="button" class="btn dn" data-customer-bulk-delete style="background:#fee2e2;color:#dc2626;border-color:#fca5a5;">Delete Selected</button>
+              <button type="button" class="btn" data-customer-clear-selection>Clear Selection</button>
             </div>
             <div class="tw customer-full-table-body">
               <table>
@@ -2708,16 +2723,16 @@ function listPage(root, cfg) {
       updateSelectionUI();
       return;
     }
-    if (e.target.closest('#btn-clear-selection')) {
-      clearSelection();
-      return;
-    }
     if (e.target.dataset.f) { st.f[e.target.dataset.f] = e.target.value; st.page = 1; load(); }
     if (e.target.hasAttribute('data-size')) { st.size = Number(e.target.value); st.page = 1; load(); }
   });
   const sortBy = th => { const k = th.dataset.s; st.ordering = st.ordering === k ? '-' + k : k; st.page = 1; load(); };
   root.addEventListener('keydown', e => { const th = e.target.closest && e.target.closest('th[data-s]'); if (th && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); sortBy(th); } });
   root.addEventListener('click', async e => {
+    if (e.target.closest('#btn-clear-selection, [data-customer-clear-selection]')) {
+      clearSelection();
+      return;
+    }
     if (e.target.closest('[data-customer-table-view]') && cfg.api === 'customers') {
       e.preventDefault();
       customerTableView = true;
@@ -2761,6 +2776,65 @@ function listPage(root, cfg) {
       }
       return;
     }
+    const customerBulkExport = e.target.closest('[data-customer-bulk-export]');
+    if (customerBulkExport && cfg.api === 'customers') {
+      const selectedRows = Array.from(selectedIds, id => cache[id]).filter(Boolean);
+      if (!selectedRows.length) {
+        toast('Select at least one customer on this page to export.', 'err');
+        return;
+      }
+      const format = customerBulkExport.dataset.customerBulkExport;
+      const headers = ['id', 'name', 'company', 'email', 'phone', 'customer_type', 'gst_treatment', 'outstanding', 'active'];
+      const content = format === 'json'
+        ? JSON.stringify(selectedRows, null, 2)
+        : [headers.join(','), ...selectedRows.map(row => headers.map(key =>
+          `"${String(row[key] == null ? '' : row[key]).replace(/"/g, '""')}"`
+        ).join(','))].join('\r\n');
+      const mime = format === 'json' ? 'application/json' : 'text/csv;charset=utf-8';
+      const extension = format === 'json' ? 'json' : 'csv';
+      const url = URL.createObjectURL(new Blob([content], { type: mime }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `selected_customers_${iso(new Date())}.${extension}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      return;
+    }
+    const customerBulkAction = e.target.closest('[data-customer-bulk]');
+    if (customerBulkAction && cfg.api === 'customers') {
+      const action = customerBulkAction.dataset.customerBulk;
+      const rows = Array.from(selectedIds, id => cache[id]).filter(Boolean);
+      const targets = rows.filter(row => Boolean(row.active) !== (action === 'activate'));
+      if (!targets.length) {
+        toast(`All selected customers are already ${action === 'activate' ? 'active' : 'inactive'}.`, 'err');
+        return;
+      }
+      customerBulkAction.disabled = true;
+      const failed = [];
+      let updated = 0;
+      try {
+        for (const row of targets) {
+          try {
+            await api(`customers/${row.id}/${action}/`, { method: 'POST', body: {} });
+            updated++;
+          } catch (error) {
+            failed.push({ id: row.id, error });
+          }
+        }
+        if (failed.length) {
+          const firstError = failed[0].error && failed[0].error.message;
+          toast(`${updated} customer(s) updated; ${failed.length} failed: ${failed.slice(0, 3).map(item => item.id).join(', ')}${failed.length > 3 ? ', …' : ''}. ${firstError || ''}`, 'err');
+        } else {
+          toast(`${updated} customer(s) marked ${action === 'activate' ? 'active' : 'inactive'}.`, 'ok');
+        }
+      } finally {
+        selectedIds.clear();
+        await load();
+      }
+      return;
+    }
     if (e.target.closest('[data-customer-table-pv]')) {
       e.preventDefault();
       st.page = Math.max(1, st.page - 1);
@@ -2799,7 +2873,7 @@ function listPage(root, cfg) {
       renderSplitDetail(splitRow.dataset.splitDetail);
       return;
     }
-    const bulkDel = e.target.closest('#btn-bulk-delete');
+    const bulkDel = e.target.closest('#btn-bulk-delete, [data-customer-bulk-delete]');
     if (bulkDel) {
       if (cfg.noDelete) return;
       const count = selectedIds.size;
@@ -2811,7 +2885,6 @@ function listPage(root, cfg) {
         okText: 'Delete',
         danger: true
       }))) {
-        clearSelection();
         return;
       }
 
@@ -2827,9 +2900,25 @@ function listPage(root, cfg) {
           }
         } catch (bulkErr) {
           if (bulkErr.status === 405 || bulkErr.status === 404) {
+            const failed = [];
+            let deleted = 0;
             for (const id of ids) {
-              await api(`${cfg.api}/${id}/`, { method: 'DELETE' });
+              try {
+                await api(`${cfg.api}/${id}/`, { method: 'DELETE' });
+                deleted++;
+              } catch (error) {
+                failed.push({ id, error });
+              }
             }
+            if (failed.length) {
+              const firstError = failed[0].error && failed[0].error.message;
+              toast(`${deleted} ${label} deleted; ${failed.length} could not be deleted: ${failed.slice(0, 3).map(item => item.id).join(', ')}${failed.length > 3 ? ', …' : ''}. ${firstError || ''}`, 'err');
+            } else {
+              toast(`Deleted ${deleted} ${label}.`, 'ok');
+            }
+            selectedIds.clear();
+            await load();
+            return;
           } else {
             throw bulkErr;
           }
@@ -8532,6 +8621,7 @@ window._partyDetailImpl = partyDetail;
 window.partyDetail = partyDetail;
 
 async function customerMasterDetail(root, id, splitMode = false) {
+  if (typeof window.__customerDetailCleanup === 'function') window.__customerDetailCleanup();
   const token = `${id}:${Date.now()}`;
   root.dataset.customerDetailToken = token;
   const isCurrent = () => root.dataset.customerDetailToken === token;
@@ -8593,7 +8683,7 @@ async function customerMasterDetail(root, id, splitMode = false) {
           ${splitMode ? '<button type="button" class="btn" data-customer-view-details>View Details</button>' : ''}
           ${splitMode ? `
             <div class="customer-preview-dropdown-wrap">
-              <button type="button" class="btn p" data-customer-new-transaction>New Transaction ▾</button>
+              <button type="button" class="btn p" data-customer-new-transaction aria-haspopup="menu" aria-expanded="false">New Transaction ▾</button>
               <div class="customer-preview-menu" id="customer-new-transaction-menu">
                 <button type="button" data-customer-create="invoice">Invoice</button>
                 <button type="button" data-customer-create="payment">Customer Payment</button>
@@ -8610,7 +8700,7 @@ async function customerMasterDetail(root, id, splitMode = false) {
           <button type="button" class="btn p" data-customer-payment>Record payment</button>
           ${splitMode ? `
             <div class="customer-preview-dropdown-wrap">
-              <button type="button" class="btn" data-customer-more>More ▾</button>
+              <button type="button" class="btn" data-customer-more aria-haspopup="menu" aria-expanded="false">More ▾</button>
               <div class="customer-preview-menu" id="customer-more-menu">
                 ${typeof customerPortalModal === 'function' ? '<button type="button" data-customer-more-action="portal">Configure Customer Portal</button>' : ''}
                 <button type="button" data-customer-more-action="inactive">${customer.active ? 'Mark as Inactive' : 'Mark as Active'}</button>
@@ -8627,6 +8717,38 @@ async function customerMasterDetail(root, id, splitMode = false) {
     </div>
     <div class="customer-detail-content" id="customer-detail-content"></div>
   </section>`;
+
+  const closeCustomerMenus = restoreFocus => {
+    const newMenu = $('#customer-new-transaction-menu', root);
+    const moreMenu = $('#customer-more-menu', root);
+    const newButton = $('[data-customer-new-transaction]', root);
+    const moreButton = $('[data-customer-more]', root);
+    const activeButton = newMenu?.classList.contains('open') ? newButton : moreMenu?.classList.contains('open') ? moreButton : null;
+    newMenu?.classList.remove('open');
+    moreMenu?.classList.remove('open');
+    newButton?.setAttribute('aria-expanded', 'false');
+    moreButton?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) activeButton?.focus();
+  };
+  const handleCustomerOutsidePointer = event => {
+    if (!root.isConnected) {
+      window.__customerDetailCleanup();
+      return;
+    }
+    if (!event.target.closest('.customer-preview-dropdown-wrap')) closeCustomerMenus(false);
+  };
+  const handleCustomerEscape = event => {
+    if (event.key === 'Escape' && root.isConnected) closeCustomerMenus(true);
+    else if (!root.isConnected) window.__customerDetailCleanup();
+  };
+  const customerDetailCleanup = () => {
+    document.removeEventListener('pointerdown', handleCustomerOutsidePointer, true);
+    document.removeEventListener('keydown', handleCustomerEscape, true);
+    if (window.__customerDetailCleanup === customerDetailCleanup) window.__customerDetailCleanup = null;
+  };
+  window.__customerDetailCleanup = customerDetailCleanup;
+  document.addEventListener('pointerdown', handleCustomerOutsidePointer, true);
+  document.addEventListener('keydown', handleCustomerEscape, true);
 
   const content = $('#customer-detail-content', root);
   const renderOverview = async () => {
@@ -8956,19 +9078,28 @@ async function customerMasterDetail(root, id, splitMode = false) {
     const newTransaction = event.target.closest('[data-customer-new-transaction]');
     if (newTransaction) {
       const menu = $('#customer-new-transaction-menu', root);
-      if (menu) menu.classList.toggle('open');
+      const open = !menu?.classList.contains('open');
+      closeCustomerMenus(false);
+      if (menu && open) {
+        menu.classList.add('open');
+        newTransaction.setAttribute('aria-expanded', 'true');
+      }
       return;
     }
     const moreButton = event.target.closest('[data-customer-more]');
     if (moreButton) {
       const menu = $('#customer-more-menu', root);
-      if (menu) menu.classList.toggle('open');
+      const open = !menu?.classList.contains('open');
+      closeCustomerMenus(false);
+      if (menu && open) {
+        menu.classList.add('open');
+        moreButton.setAttribute('aria-expanded', 'true');
+      }
       return;
     }
     const create = event.target.closest('[data-customer-create]');
     if (create) {
-      const menu = $('#customer-new-transaction-menu', root);
-      if (menu) menu.classList.remove('open');
+      closeCustomerMenus(false);
       const kind = create.dataset.customerCreate;
       if (kind === 'invoice') invoiceForm(null, $('#pg'), null, { customerId: id });
       else if (kind === 'payment') paymentForm('payments-received', { party: id });
@@ -8984,8 +9115,7 @@ async function customerMasterDetail(root, id, splitMode = false) {
     const moreAction = event.target.closest('[data-customer-more-action]');
     if (moreAction) {
       const action = moreAction.dataset.customerMoreAction;
-      const menu = $('#customer-more-menu', root);
-      if (menu) menu.classList.remove('open');
+      closeCustomerMenus(false);
       if (action === 'portal') return customerPortalModal(id);
       if (action === 'inactive') {
         try {

@@ -99,7 +99,7 @@ const ROUTES = {
 
   'sales': r => listPage(r, LISTS.customers),
   'sales/customers': r => listPage(r, LISTS.customers),
-  'sales/customers/new': r => { listPage(r, LISTS.customers); partyForm('customers'); },
+  'sales/customers/new': () => partyForm('customers'),
   'sales/quotes': r => listPage(r, LISTS.quotes),
   'sales/quotes/new': r => docMasterDetail(r, 'quotes', 'new'),
   'sales/sales-orders': r => listPage(r, LISTS['sales-orders']),
@@ -124,7 +124,7 @@ const ROUTES = {
 
   'purchases': r => listPage(r, LISTS.vendors),
   'purchases/vendors': r => listPage(r, LISTS.vendors),
-  'purchases/vendors/new': r => { listPage(r, LISTS.vendors); partyForm('vendors'); },
+  'purchases/vendors/new': () => partyForm('vendors'),
   'purchases/expenses': r => expensesPage(r),
   'purchases/expenses/receipts': r => expenseReceiptsInbox(r),
   'purchases/expenses/new': () => expenseForm(),
@@ -427,6 +427,9 @@ function drawNav(cur) {
 window.renderSidebar = () => drawNav();
 
 function route() {
+  if (window.Modal && typeof Modal.guardRouteChange === 'function'
+    && Modal.guardRouteChange({ type: 'route' })) return;
+  if (typeof window.__customerDetailCleanup === 'function') window.__customerDetailCleanup();
   window.__appRouteVersion = (window.__appRouteVersion || 0) + 1;
   destroyCharts(); PAGE.reload = null;
   if (window.Modal && Modal.stack) {

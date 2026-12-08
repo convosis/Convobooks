@@ -2945,6 +2945,14 @@ select option {
   border: 1px solid var(--bd-glass);
   border-radius: 8px;
 }
+.contact-row-card .contact-phone-cell {
+  min-width: 0;
+}
+.contact-row-card .contact-phone-cell .er {
+  min-height: 0;
+  margin-top: 3px;
+  font-size: 10px;
+}
 
 .doc-upload-box {
   border: 2px dashed var(--bd-glass);

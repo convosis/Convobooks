@@ -2,15 +2,62 @@
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Optional
 
+import phonenumbers
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
 GSTIN_RE = re.compile(r'^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$')
 PAN_RE = re.compile(r'^[A-Z]{5}\d{4}[A-Z]$')
-PHONE_RE = re.compile(r'^[0-9+()\-\s]{7,20}$')
+PHONE_RE = re.compile(r'^[0-9+()\-\s]+$')
 EXPENSE_REFERENCE_RE = re.compile(r'^[A-Za-z0-9 #/().:_-]{1,80}$')
 REQUIRED = 'This field is required.'
+PHONE_ERROR = 'Please enter a valid phone number with the correct country code and format.'
+
+_PHONE_COUNTRY_REGIONS = {
+    'india': 'IN', 'in': 'IN',
+    'united states': 'US', 'united states of america': 'US', 'usa': 'US', 'us': 'US',
+    'canada': 'CA', 'ca': 'CA',
+    'united kingdom': 'GB', 'great britain': 'GB', 'uk': 'GB', 'gb': 'GB',
+    'australia': 'AU', 'au': 'AU',
+    'new zealand': 'NZ', 'nz': 'NZ',
+    'singapore': 'SG', 'sg': 'SG',
+    'united arab emirates': 'AE', 'uae': 'AE', 'ae': 'AE',
+}
+
+
+def phone_region_for_country(country) -> Optional[str]:
+    normalized = str(country or 'India').strip().casefold()
+    region = _PHONE_COUNTRY_REGIONS.get(normalized)
+    if region:
+        return region
+    candidate = normalized.upper()
+    return candidate if candidate in phonenumbers.SUPPORTED_REGIONS else None
+
+
+def is_valid_phone_number(value, default_region: Optional[str] = 'IN') -> bool:
+    text = str(value or '').strip()
+    if not text:
+        return True
+    if not PHONE_RE.fullmatch(text):
+        return False
+    if text.count('+') > 1 or ('+' in text and not text.startswith('+')):
+        return False
+    if text.count('(') != text.count(')'):
+        return False
+
+    digits = re.sub(r'\D', '', text)
+    if not 7 <= len(digits) <= 15:
+        return False
+    region = None if text.startswith('+') else default_region
+    if not text.startswith('+') and not region:
+        return False
+    try:
+        parsed = phonenumbers.parse(text, region)
+    except phonenumbers.NumberParseException:
+        return False
+    return phonenumbers.is_valid_number(parsed)
 
 class ApiError(Exception):
     def __init__(self, status=400, message='Bad request.', errors=None):
@@ -35,7 +82,8 @@ class Cleaner:
         return v is None or (isinstance(v, str) and not v.strip())
 
     def text(self, key, required=False, max_len=255, default='', upper=False,
-             pattern=None, pattern_msg='Invalid value.', email=False, phone=False):
+             pattern=None, pattern_msg='Invalid value.', email=False, phone=False,
+             phone_region: Optional[str] = 'IN'):
         v = self.d.get(key)
         if self._blank(v):
             if required:
@@ -63,8 +111,8 @@ class Cleaner:
             except ValidationError:
                 self.err(key, 'Enter a valid email address.')
                 return default
-        if phone and not PHONE_RE.match(v):
-            self.err(key, 'Enter a valid phone number.')
+        if phone and not is_valid_phone_number(v, phone_region):
+            self.err(key, PHONE_ERROR)
             return default
         return v
 
