@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.core.files.base import ContentFile
+from django.core.mail import EmailMessage
 from django.core.paginator import Paginator
 from django.core.serializers.json import DjangoJSONEncoder
 from django.core.exceptions import ValidationError
@@ -39,6 +40,13 @@ slug = slugify
 REQUIRED = 'This field is required.'
 
 from . import services
+from .report_catalog import (
+    REPORT_CATEGORIES,
+    get_report_catalog,
+    get_report_visibility,
+    report_visibility_fields,
+    report_visibility_setting_key,
+)
 from .customer_import import (
     CUSTOMER_IMPORT_FIELDS,
     GST_TREATMENTS,
@@ -19542,6 +19550,8 @@ def customer_statement_email_view(request):
 def reports_view(request, name):
     if request.method != 'GET':
         raise ApiError(405, 'Method not allowed.')
+    if name == 'catalog':
+        return j({'categories': REPORT_CATEGORIES, 'reports': get_report_catalog(get_user_org(request.user))})
     start, end = parse_range(request)
     user_org = get_user_org(request.user)
     def report_business_location():
@@ -23094,6 +23104,14 @@ def _enterprise_settings_registry():
         registry = json.load(registry_file)
     if not isinstance(registry, dict) or not isinstance(registry.get('preferences'), dict):
         raise RuntimeError('Enterprise settings registry is invalid.')
+    general_modules = registry['preferences'].get('generalModules')
+    if not isinstance(general_modules, dict) or not isinstance(general_modules.get('fields'), list):
+        raise RuntimeError('General module preferences are invalid.')
+    existing_keys = {field.get('key') for field in general_modules['fields']}
+    general_modules['fields'].extend(
+        field for field in report_visibility_fields()
+        if field['key'] not in existing_keys
+    )
     return registry
 
 
@@ -23205,9 +23223,14 @@ def settings_enterprise_preferences_view(request, group_key):
         if group_key == 'generalModules':
             current = get_organization_module_preferences(org)
             visibility = get_organization_transaction_series_visibility(org)
+            report_visibility = get_report_visibility(org)
             current.update({
                 field_key: visibility[document_type]
                 for document_type, field_key in _TRANSACTION_SERIES_VISIBILITY_FIELDS.items()
+            })
+            current.update({
+                report_visibility_setting_key(report_key): enabled
+                for report_key, enabled in report_visibility.items()
             })
         else:
             current = {

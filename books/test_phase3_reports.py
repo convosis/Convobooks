@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from decimal import Decimal
 
@@ -262,3 +263,84 @@ class Phase3ReportsTestCase(TestCase):
         )
         self.assertEqual(pdf_export.status_code, 200)
         self.assertEqual(pdf_export['Content-Type'], 'application/pdf')
+
+    def test_financial_statement_report_shapes_and_period_totals(self):
+        today = timezone.localdate()
+        sales = Account.objects.create(
+            organization=self.org, code='4101', name='Consulting Revenue',
+            account_type='income', sub_type='operating_revenue',
+        )
+        other_income = Account.objects.create(
+            organization=self.org, code='4901', name='Interest Income',
+            account_type='income', sub_type='other_income',
+        )
+        cogs = Account.objects.create(
+            organization=self.org, code='5011', name='Direct Costs',
+            account_type='expense', sub_type='cogs',
+        )
+        salary = Account.objects.create(
+            organization=self.org, code='6101', name='Staff Cost',
+            account_type='expense', sub_type='employee_benefits',
+        )
+        bank = Account.objects.create(
+            organization=self.org, code='1011', name='Operating Bank',
+            account_type='asset', sub_type='bank',
+        )
+        journal = Journal.objects.create(
+            organization=self.org, number='JRN-STATEMENT-1', date=today,
+            entry_type='manual',
+        )
+        for account, debit, credit in (
+            (bank, '1000.00', '0.00'),
+            (sales, '0.00', '1000.00'),
+            (bank, '50.00', '0.00'),
+            (other_income, '0.00', '50.00'),
+            (cogs, '400.00', '0.00'),
+            (salary, '200.00', '0.00'),
+            (bank, '0.00', '600.00'),
+        ):
+            JournalItem.objects.create(
+                journal=journal, account=account,
+                debit=Decimal(debit), credit=Decimal(credit),
+            )
+
+        report = services.profit_and_loss_report(today, today, org=self.org)
+        self.assertEqual(report['total_revenue_from_operations'], Decimal('1000.00'))
+        self.assertEqual(report['total_other_income'], Decimal('50.00'))
+        self.assertEqual(report['total_cogs'], Decimal('400.00'))
+        self.assertEqual(report['profit_before_tax'], Decimal('450.00'))
+        self.assertEqual(report['profit_after_tax'], Decimal('450.00'))
+        self.assertEqual(report['categorized_expenses']['employee_benefits'][0]['amount'], Decimal('200.00'))
+
+        trial_balance = services.trial_balance_report(today, include_zero=False, org=self.org)
+        sales_row = next(row for row in trial_balance['accounts'] if row['id'] == sales.pk)
+        self.assertEqual(sales_row['account_group'], 'Revenue')
+        self.assertEqual(trial_balance['total_debit'], trial_balance['total_credit'])
+
+        balance_sheet = services.balance_sheet_report(today, org=self.org)
+        self.assertEqual(balance_sheet['total_assets'], balance_sheet['total_liabilities_and_equity'])
+
+    def test_report_catalog_visibility_persists_without_disabling_report_api(self):
+        catalog = self.client.get('/api/reports/catalog/')
+        self.assertEqual(catalog.status_code, 200)
+        visible_keys = {report['key'] for report in catalog.json()['reports']}
+        self.assertIn('profit-loss', visible_keys)
+
+        setting = self.client.patch(
+            '/api/settings/enterprise/preferences/generalModules/',
+            data=json.dumps({'values': {'enableReportProfitLoss': False}}),
+            content_type='application/json',
+        )
+        self.assertEqual(setting.status_code, 200, setting.content)
+        catalog = self.client.get('/api/reports/catalog/')
+        self.assertNotIn(
+            'profit-loss',
+            {report['key'] for report in catalog.json()['reports']},
+        )
+        settings = self.client.get('/api/settings/enterprise/preferences/generalModules/')
+        self.assertFalse(settings.json()['values']['enableReportProfitLoss'])
+        self.assertEqual(
+            self.client.get('/api/reports/profit-loss/').status_code,
+            200,
+            'Visibility preferences must not disable existing report APIs.',
+        )

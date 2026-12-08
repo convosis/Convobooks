@@ -4689,6 +4689,79 @@ def post_bank_transfer(from_acc, to_acc, amount, on_date, ref, user, org=None):
     log_audit(user, 'transfer', 'BankAccount', 0, f'Transferred ₹{amount} from {from_acc} to {to_acc}')
     return jrn
 
+def _trial_balance_account_group(account):
+    account_type = account.account_type
+    sub_type = (account.sub_type or '').strip().lower()
+    if account_type == 'asset':
+        if sub_type in ('fixed_asset', 'non_current_asset', 'accumulated_depreciation'):
+            return 'Fixed Assets'
+        return 'Current Assets'
+    if account_type == 'liability':
+        if sub_type in ('non_current_liability', 'long_term_liability', 'long_term_borrowing'):
+            return 'Non-Current Liabilities'
+        return 'Current Liabilities'
+    if account_type == 'equity':
+        return 'Equity'
+    if account_type == 'income':
+        return 'Other Income' if sub_type == 'other_income' else 'Revenue'
+    if sub_type in ('cogs', 'direct_expense', 'direct_expenses'):
+        return 'Direct Expenses'
+    if sub_type in ('employee_benefit', 'employee_benefits', 'salaries_and_wages'):
+        return 'Employee Benefits'
+    if sub_type in ('finance_cost', 'finance_costs', 'interest_expense'):
+        return 'Finance Costs'
+    if sub_type in ('depreciation', 'depreciation_expense'):
+        return 'Depreciation'
+    if sub_type in ('current_tax', 'income_tax', 'tax_expense'):
+        return 'Tax Expense'
+    return 'Other Expenses'
+
+
+def _profit_loss_statement_category(account):
+    sub_type = (account.sub_type or '').strip().lower()
+    if account.account_type == 'income':
+        return 'other_income' if sub_type == 'other_income' else 'revenue_from_operations'
+    if sub_type in ('cogs', 'direct_expense', 'direct_expenses'):
+        return 'cogs'
+    if sub_type in ('employee_benefit', 'employee_benefits', 'salaries_and_wages'):
+        return 'employee_benefits'
+    if sub_type in ('finance_cost', 'finance_costs', 'interest_expense'):
+        return 'finance_costs'
+    if sub_type in ('depreciation', 'depreciation_expense'):
+        return 'depreciation'
+    if sub_type in ('current_tax', 'income_tax', 'tax_expense'):
+        return 'current_tax'
+    return 'other_expenses'
+
+
+def _balance_sheet_statement_section(account):
+    sub_type = (account.sub_type or '').strip().lower()
+    if account.account_type == 'equity':
+        return 'shareholders_funds'
+    if account.account_type == 'liability':
+        if sub_type in ('non_current_liability', 'long_term_liability', 'long_term_borrowing'):
+            return 'non_current_liabilities'
+        return 'current_liabilities'
+    if account.account_type == 'asset':
+        if sub_type in ('fixed_asset', 'non_current_asset', 'accumulated_depreciation'):
+            return 'non_current_assets'
+        return 'current_assets'
+    return ''
+
+
+def _financial_year_start_date(as_of_date, org):
+    month_names = {
+        'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3,
+        'apr': 4, 'april': 4, 'may': 5, 'jun': 6, 'june': 6, 'jul': 7, 'july': 7,
+        'aug': 8, 'august': 8, 'sep': 9, 'september': 9, 'oct': 10, 'october': 10,
+        'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+    }
+    configured_month = (getattr(org, 'financial_year', '') or '').split('-', 1)[0].strip().lower()
+    start_month = month_names.get(configured_month, 4)
+    year = as_of_date.year if as_of_date.month >= start_month else as_of_date.year - 1
+    return as_of_date.replace(year=year, month=start_month, day=1)
+
+
 def trial_balance_report(as_of_date=None, include_zero=True, org=None, business_location=None):
     """Compute real-time Trial Balance ensuring sum(Debits) == sum(Credits)."""
     ensure_default_accounts(org)
@@ -4726,6 +4799,7 @@ def trial_balance_report(as_of_date=None, include_zero=True, org=None, business_
             'code': acc.code,
             'name': acc.name,
             'type': acc.account_type,
+            'account_group': _trial_balance_account_group(acc),
             'sub_type': acc.sub_type,
             'debit': deb,
             'credit': cred,
@@ -5168,8 +5242,17 @@ def profit_and_loss_report(start, end, org=None, business_location=None):
         qs = qs.filter(journal__business_location=business_location)
 
     income_rows = []
+    operating_income_rows = []
+    other_income_rows = []
     cogs_rows = []
     expense_rows = []
+    current_tax_rows = []
+    categorized_expenses = {
+        'employee_benefits': [],
+        'finance_costs': [],
+        'depreciation': [],
+        'other_expenses': [],
+    }
 
     for acc in accounts:
         items = qs.filter(account=acc)
@@ -5179,32 +5262,69 @@ def profit_and_loss_report(start, end, org=None, business_location=None):
         if acc.account_type == 'income':
             val = c_sum - d_sum
             if val != 0:
-                income_rows.append({'id': acc.pk, 'code': acc.code, 'name': acc.name, 'amount': val})
-        elif acc.sub_type == 'cogs':
+                row = {
+                    'id': acc.pk, 'code': acc.code, 'name': acc.name,
+                    'sub_type': acc.sub_type, 'amount': val,
+                }
+                income_rows.append(row)
+                if _profit_loss_statement_category(acc) == 'other_income':
+                    other_income_rows.append(row)
+                else:
+                    operating_income_rows.append(row)
+        elif _profit_loss_statement_category(acc) == 'cogs':
             val = d_sum - c_sum
             if val != 0:
-                cogs_rows.append({'id': acc.pk, 'code': acc.code, 'name': acc.name, 'amount': val})
+                cogs_rows.append({
+                    'id': acc.pk, 'code': acc.code, 'name': acc.name,
+                    'sub_type': acc.sub_type, 'amount': val,
+                })
         else:
             val = d_sum - c_sum
             if val != 0:
-                expense_rows.append({'id': acc.pk, 'code': acc.code, 'name': acc.name, 'amount': val})
+                row = {
+                    'id': acc.pk, 'code': acc.code, 'name': acc.name,
+                    'sub_type': acc.sub_type, 'amount': val,
+                }
+                expense_rows.append(row)
+                category = _profit_loss_statement_category(acc)
+                if category == 'current_tax':
+                    current_tax_rows.append(row)
+                else:
+                    categorized_expenses[category].append(row)
 
-    tot_income = sum((r['amount'] for r in income_rows), Decimal('0.00'))
+    tot_operating_income = sum((r['amount'] for r in operating_income_rows), Decimal('0.00'))
+    tot_other_income = sum((r['amount'] for r in other_income_rows), Decimal('0.00'))
+    tot_income = tot_operating_income + tot_other_income
     tot_cogs = sum((r['amount'] for r in cogs_rows), Decimal('0.00'))
-    gross_profit = tot_income - tot_cogs
+    gross_profit = tot_operating_income - tot_cogs
     tot_expenses = sum((r['amount'] for r in expense_rows), Decimal('0.00'))
-    net_profit = gross_profit - tot_expenses
+    tot_tax_expense = sum((r['amount'] for r in current_tax_rows), Decimal('0.00'))
+    pre_tax_expenses = tot_expenses - tot_tax_expense
+    profit_before_tax = tot_income - tot_cogs - pre_tax_expenses
+    net_profit = profit_before_tax - tot_tax_expense
 
     return {
         'start': start,
         'end': end,
         'income': income_rows,
+        'revenue_from_operations': operating_income_rows,
+        'total_revenue_from_operations': tot_operating_income,
+        'other_income': other_income_rows,
+        'total_other_income': tot_other_income,
         'total_income': tot_income,
         'cogs': cogs_rows,
         'total_cogs': tot_cogs,
         'gross_profit': gross_profit,
         'operating_expenses': expense_rows,
         'total_operating_expenses': tot_expenses,
+        'categorized_expenses': categorized_expenses,
+        'current_tax_expense': current_tax_rows,
+        'total_current_tax_expense': tot_tax_expense,
+        'profit_before_tax': profit_before_tax,
+        'profit_after_tax': net_profit,
+        'total_expenses': tot_cogs + tot_expenses,
+        'gross_profit_margin': float(gross_profit / tot_operating_income * 100) if tot_operating_income else 0.0,
+        'net_profit_margin': float(net_profit / tot_operating_income * 100) if tot_operating_income else 0.0,
         'net_profit': net_profit,
         'margin_pct': float(net_profit / tot_income * 100) if tot_income > 0 else 0.0
     }
@@ -5236,25 +5356,40 @@ def balance_sheet_report(as_of_date=None, org=None, business_location=None):
         if acc.account_type == 'asset':
             val = d_sum - c_sum
             if val != 0:
-                assets.append({'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type, 'amount': val})
+                assets.append({
+                    'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type,
+                    'statement_section': _balance_sheet_statement_section(acc), 'amount': val,
+                })
         elif acc.account_type == 'liability':
             val = c_sum - d_sum
             if val != 0:
-                liabilities.append({'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type, 'amount': val})
+                liabilities.append({
+                    'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type,
+                    'statement_section': _balance_sheet_statement_section(acc), 'amount': val,
+                })
         elif acc.account_type == 'equity':
             val = c_sum - d_sum
             if val != 0:
-                equity.append({'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type, 'amount': val})
+                equity.append({
+                    'code': acc.code, 'name': acc.name, 'sub_type': acc.sub_type,
+                    'statement_section': _balance_sheet_statement_section(acc), 'amount': val,
+                })
 
     
-    rev_items = qs.filter(account__account_type='income')
-    exp_items = qs.filter(account__account_type='expense')
+    year_start = _financial_year_start_date(as_of, org)
+    current_period_items = qs.filter(journal__date__gte=year_start)
+    rev_items = current_period_items.filter(account__account_type='income')
+    exp_items = current_period_items.filter(account__account_type='expense')
     total_rev = (rev_items.aggregate(s=Sum('credit'))['s'] or Decimal('0.00')) - (rev_items.aggregate(s=Sum('debit'))['s'] or Decimal('0.00'))
     total_exp = (exp_items.aggregate(s=Sum('debit'))['s'] or Decimal('0.00')) - (exp_items.aggregate(s=Sum('credit'))['s'] or Decimal('0.00'))
     net_earnings = total_rev - total_exp
 
     if net_earnings != 0:
-        equity.append({'code': '3150', 'name': 'Current Period Net Earnings', 'sub_type': 'retained_earnings', 'amount': net_earnings})
+        equity.append({
+            'code': '3150', 'name': 'Current Period Net Earnings',
+            'sub_type': 'retained_earnings', 'statement_section': 'shareholders_funds',
+            'amount': net_earnings,
+        })
 
     tot_assets = sum((a['amount'] for a in assets), Decimal('0.00'))
     tot_liab = sum((l['amount'] for l in liabilities), Decimal('0.00'))
