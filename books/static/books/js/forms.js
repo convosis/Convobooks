@@ -1774,9 +1774,26 @@ function setupSearchableSelect(selectEl, { placeholder = 'Search or select…', 
     positionMenu();
   });
   input.addEventListener('keydown', e => {
-    if (e.key === 'Escape') closeMenu();
-    else if (e.key === 'Enter') {
-      const firstItem = menu.querySelector('.searchable-opt-item');
+    const items = Array.from(menu.querySelectorAll('.searchable-opt-item'));
+    if (e.key === 'Escape') {
+      closeMenu();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!items.length) return;
+      const current = items.indexOf(menu.querySelector('.searchable-opt-active'));
+      const next = e.key === 'ArrowDown'
+        ? (current < 0 ? 0 : Math.min(items.length - 1, current + 1))
+        : (current < 0 ? items.length - 1 : Math.max(0, current - 1));
+      items.forEach(item => {
+        item.classList.remove('searchable-opt-active');
+        item.style.outline = '';
+      });
+      items[next].classList.add('searchable-opt-active');
+      items[next].style.outline = '2px solid var(--accent, #2563eb)';
+      items[next].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      const active = menu.querySelector('.searchable-opt-active');
+      const firstItem = active || items[0];
       if (firstItem) firstItem.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     }
   });
@@ -2567,7 +2584,7 @@ function renderDiscountCell(l = {}, extraClasses = '') {
   return `
     <td style="width:125px;padding:10px 8px;vertical-align:top;position:relative;">
       <div class="disc-cell-wrap" style="display:flex;align-items:center;gap:4px;position:relative;">
-        <input class="in l-disc${extraDiscCls}" type="number" step="0.01" min="0" value="${esc(dVal)}" style="text-align:right;flex:1;min-width:45px;height:34px;box-sizing:border-box;" aria-label="Discount">
+        <input class="in l-disc${extraDiscCls}" type="number" step="0.01" min="0" value="${esc(dVal)}" style="text-align:right;flex:1;min-width:72px;height:34px;box-sizing:border-box;" aria-label="Discount">
         <input type="hidden" class="l-disc-type${extraTypeCls}" value="${dType}">
         <div class="disc-dropdown-container" style="position:relative;display:inline-block;">
           <button type="button" class="btn-disc-toggle" style="height:34px;min-width:42px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;gap:3px;border:1px solid #cbd5e1;background:#fff;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;color:#0f172a;" title="Switch discount type (% or ₹)">
@@ -17037,6 +17054,10 @@ function openBarcodeScannerModal(items, onScan) {
           <input type="text" id="barcode-scan-input" class="in" placeholder="Scan or enter barcode / SKU…" style="flex:1;font-size:14px;padding:8px 12px;">
           <button type="button" class="btn p" id="btn-barcode-scan-submit"><i class="fa-solid fa-barcode"></i> Add</button>
         </div>
+        <div style="margin-top:10px;display:flex;align-items:center;gap:8px;">
+          <button type="button" class="btn" id="btn-barcode-camera"><i class="fa-solid fa-camera"></i> Use Camera</button>
+          <video id="barcode-camera-preview" autoplay muted playsinline style="display:none;width:220px;height:140px;border-radius:8px;background:#0f172a;"></video>
+        </div>
         <div id="barcode-scan-msg" style="margin-top:12px;font-size:12.5px;min-height:20px;"></div>
       </div>
     `,
@@ -17082,12 +17103,61 @@ function openBarcodeScannerModal(items, onScan) {
       }
     });
   }
+
+  let cameraStream = null;
+  let cameraFrame = null;
+  const cameraButton = $('#btn-barcode-camera', m.el);
+  const cameraVideo = $('#barcode-camera-preview', m.el);
+  const stopCamera = () => {
+    if (cameraFrame) cancelAnimationFrame(cameraFrame);
+    cameraFrame = null;
+    if (cameraStream) cameraStream.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+    if (cameraVideo) cameraVideo.style.display = 'none';
+  };
+  cameraButton?.addEventListener('click', async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      msg.innerHTML = '<span style="color:#b45309;">Camera scanning is not supported by this browser. Use a hardware scanner or manual entry.</span>';
+      return;
+    }
+    if (!('BarcodeDetector' in window)) {
+      msg.innerHTML = '<span style="color:#b45309;">Camera barcode detection is unavailable. Use a hardware scanner or manual entry.</span>';
+      return;
+    }
+    try {
+      cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      cameraVideo.srcObject = cameraStream;
+      cameraVideo.style.display = 'block';
+      const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'] });
+      const scanCamera = async () => {
+        if (!cameraStream) return;
+        try {
+          const codes = await detector.detect(cameraVideo);
+          if (codes.length) {
+            inp.value = codes[0].rawValue;
+            doScan();
+            stopCamera();
+            return;
+          }
+        } catch (_) {}
+        cameraFrame = requestAnimationFrame(scanCamera);
+      };
+      cameraFrame = requestAnimationFrame(scanCamera);
+    } catch (_) {
+      msg.innerHTML = '<span style="color:#dc2626;">Camera permission was denied or the camera is unavailable. Use manual entry.</span>';
+    }
+  });
+  m.el.querySelector('[data-close]')?.addEventListener('click', stopCamera);
 }
 window.openBarcodeScannerModal = openBarcodeScannerModal;
 
 function openItemBulkActionsModal(tbody, onDone) {
   const hasLineTds = !!tbody.querySelector('.l-tds') && !!(TdsEngine.sections && TdsEngine.sections.length);
   const hasLineTcs = !!tbody.querySelector('.l-tcs-rate');
+  const getTargetRows = () => {
+    const selected = Array.from(tbody.querySelectorAll('tr.ln-so')).filter(row => row.querySelector('.l-bulk-select')?.checked);
+    return selected.length ? selected : Array.from(tbody.querySelectorAll('tr'));
+  };
   const m = Modal.open({
     title: 'Bulk Line Actions',
     dialog: true,
@@ -17126,8 +17196,17 @@ function openItemBulkActionsModal(tbody, onDone) {
           </div>
         </div>
         <div style="background:#f8fafc;padding:14px;border-radius:6px;border:1px solid var(--bd);">
+          <label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px;color:#0f172a;">Apply Discount to Selected Items</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input class="in" type="number" id="bulk-set-discount" min="0" step="0.01" placeholder="0.00" style="flex:1;">
+            <select class="in" id="bulk-set-discount-type" style="width:90px;"><option value="percent">%</option><option value="amount">₹</option></select>
+            <button type="button" class="btn p" id="btn-apply-bulk-discount">Apply</button>
+          </div>
+        </div>
+        <div style="background:#f8fafc;padding:14px;border-radius:6px;border:1px solid var(--bd);">
           <label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px;color:#0f172a;">Table Row Operations</label>
           <div style="display:flex;gap:10px;">
+            <button type="button" class="btn danger" id="btn-remove-selected-rows" style="font-size:12px;">Remove Selected</button>
             <button type="button" class="btn s" id="btn-clear-blank-rows" style="font-size:12px;">Remove Empty Rows</button>
             <button type="button" class="btn danger" id="btn-reset-all-rows" style="font-size:12px;">Reset All Rows</button>
           </div>
@@ -17143,8 +17222,40 @@ function openItemBulkActionsModal(tbody, onDone) {
 
   $('#btn-apply-bulk-tax', m.el)?.addEventListener('click', () => {
     const rate = $('#bulk-set-tax', m.el).value;
-    tbody.querySelectorAll('.l-gst').forEach(sel => { sel.value = rate; });
+    getTargetRows().forEach(row => { const sel = row.querySelector('.l-gst'); if (sel) sel.value = rate; });
     toast(`Applied GST [${rate}%] to all rows`, 'ok');
+    if (onDone) onDone();
+  });
+
+  $('#btn-apply-bulk-discount', m.el)?.addEventListener('click', () => {
+    const value = Number($('#bulk-set-discount', m.el)?.value || 0);
+    const type = $('#bulk-set-discount-type', m.el)?.value || 'percent';
+    if (!Number.isFinite(value) || value < 0) {
+      toast('Discount must be zero or greater.', 'err');
+      return;
+    }
+    if (type === 'percent' && value > 100) {
+      toast('Percentage discount cannot exceed 100%.', 'err');
+      return;
+    }
+    const rows = getTargetRows();
+    let invalid = false;
+    rows.forEach(row => {
+      const qty = Number(row.querySelector('.l-qty')?.value || 0);
+      const rate = Number(row.querySelector('.l-rate')?.value || 0);
+      if (type === 'amount' && value > Math.max(0, qty * rate)) invalid = true;
+    });
+    if (invalid) {
+      toast('Fixed discount cannot exceed the eligible line amount.', 'err');
+      return;
+    }
+    rows.forEach(row => {
+      const input = row.querySelector('.l-disc');
+      const hidden = row.querySelector('.l-disc-type');
+      if (input) input.value = String(value);
+      if (hidden) hidden.value = type;
+    });
+    toast(`Applied discount to ${rows.length} selected row${rows.length === 1 ? '' : 's'}`, 'ok');
     if (onDone) onDone();
   });
 
@@ -17181,6 +17292,20 @@ function openItemBulkActionsModal(tbody, onDone) {
       if (rateInput) rateInput.value = rate;
       if (sectionInput) sectionInput.value = section;
     });
+    if (onDone) onDone();
+  });
+
+  $('#btn-remove-selected-rows', m.el)?.addEventListener('click', async () => {
+    const rows = getTargetRows().filter(row => row.querySelector('.l-bulk-select')?.checked);
+    if (!rows.length) {
+      toast('Select at least one item row.', 'err');
+      return;
+    }
+    const ok = await confirmBox({ title: 'Remove selected items?', message: `Remove ${rows.length} selected item row${rows.length === 1 ? '' : 's'}?`, okText: 'Remove', danger: true });
+    if (!ok) return;
+    rows.forEach(row => row.remove());
+    if (!tbody.querySelector('tr')) tbody.insertAdjacentHTML('beforeend', '<tr><td colspan="10"></td></tr>');
+    toast(`Removed ${rows.length} selected row${rows.length === 1 ? '' : 's'}`, 'ok');
     if (onDone) onDone();
   });
 
@@ -18836,6 +18961,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
     <tr class="ln-so" data-row-type="item" style="border-bottom:1px solid var(--bd);">
       <td style="width:50px;text-align:center;padding:10px 4px;vertical-align:top;">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;color:#94a3b8;padding-top:6px;">
+          <input type="checkbox" class="l-bulk-select" aria-label="Select item row" style="margin:0;">
           <i class="fa-solid fa-grip-vertical" style="cursor:grab;font-size:13px;"></i>
           <i class="fa-regular fa-image" style="font-size:16px;"></i>
         </div>
@@ -19011,7 +19137,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
             <table class="lt" style="margin:0;width:100%;border-collapse:collapse;">
               <thead style="background:#f8fafc;border-bottom:1px solid var(--bd);">
                 <tr>
-                  <th style="width:50px;"></th>
+                  <th style="width:50px;text-align:center;"><input type="checkbox" id="so-bulk-select-all" aria-label="Select all item rows"></th>
                   <th style="min-width:280px;text-align:left;padding:12px 8px;font-size:12px;font-weight:600;color:#64748b;">ITEM DETAILS</th>
                   <th style="width:140px;min-width:130px;text-align:right;padding:12px 8px;font-size:12px;font-weight:600;color:#64748b;">QUANTITY</th>
                   <th style="width:110px;text-align:right;padding:12px 8px;font-size:12px;font-weight:600;color:#64748b;">RATE (₹)</th>
@@ -19117,9 +19243,57 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
     }),
     onChange: calcSo
   });
+  $('#btn-so-scan', form)?.addEventListener('click', () => {
+    openBarcodeScannerModal(items, scannedItem => {
+      const existingRow = Array.from(tbody.querySelectorAll('tr.ln-so')).find(row =>
+        String(row.querySelector('.l-item')?.value || '') === String(scannedItem.id)
+      );
+      if (existingRow) {
+        const qty = existingRow.querySelector('.l-qty');
+        if (qty) qty.value = String((Number(qty.value) || 0) + 1);
+      } else {
+        tbody.insertAdjacentHTML('beforeend', rowHtml({
+          item: scannedItem.id,
+          description: scannedItem.name,
+          hsn_sac: scannedItem.hsn_sac || '',
+          quantity: 1,
+          rate: scannedItem.selling_price || 0,
+          gst_rate: scannedItem.gst_rate != null ? num(scannedItem.gst_rate) : 18
+        }));
+      }
+      calcSo();
+    });
+  });
+  $('#btn-so-bulk-actions', form)?.addEventListener('click', () => {
+    openItemBulkActionsModal(tbody, () => calcSo());
+  });
+  $('#so-bulk-select-all', form)?.addEventListener('change', event => {
+    tbody.querySelectorAll('.l-bulk-select').forEach(check => {
+      check.checked = event.target.checked;
+    });
+  });
   TdsEngine.bindControls(form, 'so', tbody.closest('table'), calcSo);
   TcsEngine.bindControls(form, 'so', tbody.closest('table'), calcSo);
   DirectTaxControls.bind(form, 'so', tbody.closest('table'), calcSo);
+
+  const soCustomerSelect = $('#so-customer', form);
+  setupSearchableSelect(soCustomerSelect, {
+    placeholder: 'Search or type customer name...',
+    onNew: () => partyForm('customers', null, newCustomer => {
+      if (!newCustomer || !newCustomer.id) return;
+      parties.push(newCustomer);
+      soCustomerSelect.add(new Option(newCustomer.name, newCustomer.id));
+      soCustomerSelect.value = String(newCustomer.id);
+      soCustomerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    })
+  });
+  $('#btn-so-cust-lookup', form)?.addEventListener('click', () => {
+    const input = soCustomerSelect?._searchableInput;
+    if (input) {
+      input.focus();
+      soCustomerSelect._searchableOpen?.();
+    }
+  });
 
   createSalespersonCustomDropdown($('#so-salesperson-container', form), soSalesperson, () => {});
   const soAddrMgr = initTransactionAddressManager({
@@ -21691,6 +21865,24 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
 
   const form = $('#invoice-form-element', target);
   bindBusinessLocationSelection(form, '#inv-business-location', invBusinessLocations, '#inv-location');
+  const invCustomerSelect = $('#inv-customer', form);
+  setupSearchableSelect(invCustomerSelect, {
+    placeholder: 'Search or type customer name...',
+    onNew: () => partyForm('customers', null, newCustomer => {
+      if (!newCustomer || !newCustomer.id) return;
+      parties.push(newCustomer);
+      invCustomerSelect.add(new Option(newCustomer.name, newCustomer.id));
+      invCustomerSelect.value = String(newCustomer.id);
+      invCustomerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    })
+  });
+  $('#btn-inv-cust-lookup', form)?.addEventListener('click', () => {
+    const input = invCustomerSelect?._searchableInput;
+    if (input) {
+      input.focus();
+      invCustomerSelect._searchableOpen?.();
+    }
+  });
   bindTransactionSeriesToBusinessLocation(
     form, '#inv-series', '#inv-business-location', activeSeries, invBusinessLocations
   );

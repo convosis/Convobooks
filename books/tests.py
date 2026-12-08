@@ -3862,6 +3862,51 @@ class TestQABugReportFixes(BaseAccountingTestCase):
         super().setUp()
         self.client.force_login(self.admin_user)
 
+    def test_sales_order_status_filter_is_applied_by_backend(self):
+        draft = SalesOrder.objects.create(
+            organization=self.org, customer=self.customer,
+            number='SO-FILTER-DRAFT', date=timezone.localdate(),
+            due_date=timezone.localdate(), status='draft',
+        )
+        confirmed = SalesOrder.objects.create(
+            organization=self.org, customer=self.customer,
+            number='SO-FILTER-CONFIRMED', date=timezone.localdate(),
+            due_date=timezone.localdate(), status='confirmed',
+        )
+
+        draft_response = self.client.get('/api/sales-orders/?status=draft')
+        self.assertEqual(draft_response.status_code, 200)
+        draft_ids = {row['id'] for row in draft_response.json()['results']}
+        self.assertIn(draft.pk, draft_ids)
+        self.assertNotIn(confirmed.pk, draft_ids)
+
+        invalid_response = self.client.get('/api/sales-orders/?status=invalid-status')
+        self.assertEqual(invalid_response.status_code, 400)
+
+    def test_sales_order_attachment_download_is_authorized_and_attached(self):
+        order = SalesOrder.objects.create(
+            organization=self.org, customer=self.customer,
+            number='SO-ATTACH-DOWNLOAD', date=timezone.localdate(),
+            due_date=timezone.localdate(), status='confirmed',
+        )
+        upload = self.client.post(
+            '/api/attachments/',
+            data=json.dumps({
+                'entity_type': 'sales-orders',
+                'entity_id': order.pk,
+                'filename': 'sales order.pdf',
+                'file_size': 14,
+                'mime_type': 'application/pdf',
+                'file_data': 'data:application/pdf;base64,' + base64.b64encode(b'%PDF-1.7\n%%EOF').decode('ascii'),
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(upload.status_code, 201, upload.content)
+        download = self.client.get(upload.json()['url'])
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download['Content-Disposition'].split('filename=', 1)[1].strip('"'), 'sales order.pdf')
+        self.assertEqual(b''.join(download.streaming_content), b'%PDF-1.7\n%%EOF')
+
     def test_customer_primary_contact_validation(self):
         # DEF_CB_006: Primary Contact accepts invalid special characters
         payload = {

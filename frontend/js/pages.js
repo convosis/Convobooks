@@ -3524,7 +3524,12 @@ function openTemplateCustomizer(doc, kind, onUpdate) {
 }
 
 async function openAttachmentsModal(kind, id, docNumber, onCountChange) {
-  const inv = kind === 'invoices', etype = inv ? 'invoice' : 'bill';
+  const entityTypes = {
+    invoices: 'invoice', quotes: 'quote', 'sales-orders': 'sales-orders',
+    'purchase-orders': 'purchase-orders', bills: 'bills',
+    'recurring-invoices': 'recurring-invoices', 'delivery-challans': 'delivery-challans'
+  };
+  const etype = entityTypes[kind] || kind;
   let attList = [];
   try {
     attList = await api(`attachments/?entity_type=${etype}&entity_id=${id}`);
@@ -3572,7 +3577,8 @@ async function openAttachmentsModal(kind, id, docNumber, onCountChange) {
         </div>
 
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-          <a class="btn" href="${esc(a.url || a.file_data)}" download="${esc(a.filename)}" target="_blank" style="padding:3px 8px;font-size:11px;">View</a>
+          <a class="btn" href="${esc(a.url || a.file_data)}" target="_blank" rel="noopener" title="View attachment" style="padding:3px 8px;font-size:11px;">View</a>
+          <a class="btn" href="${esc(a.url || a.file_data)}" download="${esc(a.filename)}" title="Download attachment" aria-label="Download ${esc(a.filename)}" style="padding:3px 8px;font-size:11px;">Download</a>
 
           <button class="btn d" type="button" data-del-att="${a.id}" style="padding:3px 8px;font-size:11px;">Delete</button>
 
@@ -4409,6 +4415,9 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         { val: '', label: 'All Sales Orders' },
         { val: 'draft', label: 'Draft' },
         { val: 'confirmed', label: 'Confirmed' },
+        { val: 'open', label: 'Open' },
+        { val: 'partially_invoiced', label: 'Partially Invoiced' },
+        { val: 'invoiced', label: 'Invoiced' },
         { val: 'closed', label: 'Closed' },
         { val: 'void', label: 'Void' }
       ],
@@ -4500,6 +4509,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   let searchQuery = '';
   let docs = [];
   let curDoc = null;
+  let listRequestSequence = 0;
   const masterSelectedIds = new Set();
 
   function updateMasterSelectionUI() {
@@ -4598,11 +4608,13 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   `;
 
   async function loadList() {
+    const requestSequence = ++listRequestSequence;
     try {
       const qParams = { page_size: 100, ordering: (isRec ? '-created_at' : '-date') };
       if (curFilter) qParams.status = curFilter;
       if (searchQuery) qParams.q = searchQuery;
       const res = await api(`${kind}/?` + qs(qParams));
+      if (requestSequence !== listRequestSequence) return;
       docs = res.results || [];
       renderMasterList();
       if (selectedId === 'new') {

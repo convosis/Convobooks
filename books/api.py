@@ -9829,6 +9829,16 @@ class SalesOrderResource(Resource):
             'customer', 'source_quote', 'converted_to_invoice'
         )
 
+    def filter_qs(self, qs, request):
+        status = (request.GET.get('status') or '').strip().lower()
+        if status:
+            allowed_statuses = {'draft', 'confirmed', 'open', 'closed', 'void',
+                                'partially_invoiced', 'invoiced'}
+            if status not in allowed_statuses:
+                raise ApiError(400, 'Invalid Sales Order status.')
+            qs = qs.filter(status=status)
+        return qs
+
     def extract_line_from_record(self, r):
         item_val = r.get('item') or r.get('item_name') or r.get('product') or r.get('sku') or ''
         desc = r.get('description') or r.get('line_description') or r.get('desc') or ''
@@ -16771,6 +16781,31 @@ def attachments_view(request, pk=None):
         if not BankTransaction.objects.filter(pk=entity_id, organization=user_org).exists():
             raise ApiError(404, 'Bank transaction not found.')
 
+    def validate_document_attachment(entity_type, entity_id):
+        if entity_type in ('bank_transaction', 'expense', 'expense_receipt_inbox'):
+            return
+        model_map = {
+            'sales_order': SalesOrder,
+            'sales-orders': SalesOrder,
+            'invoice': Invoice,
+            'invoices': Invoice,
+            'quote': Quote,
+            'quotes': Quote,
+            'recurring_invoice': RecurringInvoice,
+            'recurring-invoices': RecurringInvoice,
+            'purchase_order': PurchaseOrder,
+            'purchase-orders': PurchaseOrder,
+            'bill': Bill,
+            'bills': Bill,
+            'delivery_challan': DeliveryChallan,
+            'delivery-challans': DeliveryChallan,
+        }
+        model = model_map.get(entity_type)
+        if model is None:
+            return
+        if not model.objects.filter(pk=entity_id, organization=user_org).exists():
+            raise ApiError(404, 'Attachment parent record not found.')
+
     def validate_bank_attachment_file(filename, file_obj=None, raw=None):
         filename = Path(filename).name
         if not filename or len(filename) > 255 or re.search(r'[\x00-\x1f\x7f]', filename):
@@ -16841,6 +16876,9 @@ def attachments_view(request, pk=None):
     def bank_attachment_url(attachment):
         return f'/api/attachments/{attachment.pk}/download/'
 
+    def attachment_url(attachment):
+        return f'/api/attachments/{attachment.pk}/download/'
+
     if request.method == 'GET':
         if pk:
             att = Attachment.objects.filter(pk=pk, organization=user_org).first()
@@ -16848,9 +16886,10 @@ def attachments_view(request, pk=None):
                 raise ApiError(404, 'Attachment not found.')
             validate_expense_attachment(att.entity_type, att.entity_id)
             validate_bank_attachment_access(att.entity_type, att.entity_id)
+            validate_document_attachment(att.entity_type, att.entity_id)
             return j({'id': att.pk, 'entity_type': att.entity_type, 'entity_id': att.entity_id,
                       'filename': att.filename, 'file_size': att.file_size, 'mime_type': att.mime_type,
-                      'url': bank_attachment_url(att) if att.entity_type == 'bank_transaction' else (att.file.url if att.file else att.file_data),
+                      'url': attachment_url(att),
                       'file_data': '' if att.entity_type == 'bank_transaction' else att.file_data,
                       'created_at': att.created_at})
         etype = request.GET.get('entity_type', '').strip()
@@ -16870,11 +16909,13 @@ def attachments_view(request, pk=None):
             if eid and not eid.isdigit():
                 raise ApiError(400, 'Attachment entity ID must be a whole number.')
             validate_expense_attachment(etype, int(eid or 0))
+        if eid and eid.isdigit() and etype:
+            validate_document_attachment(etype, int(eid))
         return j([
             {'id': a.pk, 'entity_type': a.entity_type, 'entity_id': a.entity_id,
              'filename': a.filename, 'file_size': a.file_size, 'mime_type': a.mime_type,
-             'url': bank_attachment_url(a) if a.entity_type == 'bank_transaction' else (a.file.url if a.file else a.file_data),
-             'file_data': '' if a.entity_type == 'bank_transaction' else a.file_data,
+             'url': attachment_url(a),
+             'file_data': '' if a.file else a.file_data,
              'created_at': a.created_at} for a in qs
         ])
     if request.method == 'POST':
@@ -16889,6 +16930,7 @@ def attachments_view(request, pk=None):
                 raise ApiError(400, 'File is required.')
             validate_expense_attachment(etype, eid, f)
             validate_bank_attachment_access(etype, eid)
+            validate_document_attachment(etype, eid)
             bank_mime_type = validate_bank_attachment_file(Path(f.name or '').name, f) if etype == 'bank_transaction' else ''
             if etype == 'payment_received' and not PaymentReceived.objects.filter(
                 pk=eid, organization=user_org
@@ -16902,7 +16944,7 @@ def attachments_view(request, pk=None):
                 created_by=request.user
             )
             return j({'id': att.pk, 'filename': att.filename, 'file_size': att.file_size,
-                      'url': bank_attachment_url(att) if etype == 'bank_transaction' else (att.file.url if att.file else ''),
+                      'url': attachment_url(att),
                       'mime_type': att.mime_type}, 201)
         else:
             d = body(request)
@@ -16916,6 +16958,7 @@ def attachments_view(request, pk=None):
             c.done()
             validate_expense_attachment(etype, eid)
             validate_bank_attachment_access(etype, eid)
+            validate_document_attachment(etype, eid)
             if etype == 'bank_transaction':
                 encoded_data = str(fdata or '')
                 if encoded_data.startswith('data:') and ',' in encoded_data:
@@ -16940,7 +16983,7 @@ def attachments_view(request, pk=None):
             )
             return j({'id': att.pk, 'filename': att.filename, 'file_size': att.file_size,
                       'file_data': '' if etype == 'bank_transaction' else att.file_data,
-                      'url': bank_attachment_url(att) if etype == 'bank_transaction' else att.file_data,
+                      'url': attachment_url(att),
                       'mime_type': att.mime_type}, 201)
     if request.method == 'DELETE':
         if not pk:
@@ -16967,20 +17010,43 @@ def bank_transaction_attachment_download_view(request, pk):
     organization = get_user_org(request.user, request)
     if not organization:
         raise ApiError(403, 'Organization required.')
-    check_permission(request, resource_name='banking')
-    attachment = Attachment.objects.filter(
-        pk=pk, organization=organization, entity_type='bank_transaction'
-    ).first()
-    if not attachment or not BankTransaction.objects.filter(
-        pk=attachment.entity_id, organization=organization
-    ).exists():
-        raise ApiError(404, 'Bank transaction attachment not found.')
+    attachment = Attachment.objects.filter(pk=pk, organization=organization).first()
+    if not attachment:
+        raise ApiError(404, 'Attachment not found.')
+
+    if attachment.entity_type == 'bank_transaction':
+        check_permission(request, resource_name='banking')
+        parent_exists = BankTransaction.objects.filter(
+            pk=attachment.entity_id, organization=organization
+        ).exists()
+    elif attachment.entity_type in ('expense', 'expense_receipt_inbox'):
+        check_permission(request, resource_name='expenses')
+        parent_exists = attachment.entity_type == 'expense_receipt_inbox' or Expense.objects.filter(
+            pk=attachment.entity_id, organization=organization
+        ).exists()
+    else:
+        model_map = {
+            'sales_order': SalesOrder, 'sales-orders': SalesOrder,
+            'invoice': Invoice, 'invoices': Invoice,
+            'quote': Quote, 'quotes': Quote,
+            'recurring_invoice': RecurringInvoice, 'recurring-invoices': RecurringInvoice,
+            'purchase_order': PurchaseOrder, 'purchase-orders': PurchaseOrder,
+            'bill': Bill, 'bills': Bill,
+            'delivery_challan': DeliveryChallan, 'delivery-challans': DeliveryChallan,
+            'payment_received': PaymentReceived,
+        }
+        model = model_map.get(attachment.entity_type)
+        parent_exists = model is None or model.objects.filter(
+            pk=attachment.entity_id, organization=organization
+        ).exists()
+    if not parent_exists:
+        raise ApiError(404, 'Attachment parent record not found.')
     filename = Path(attachment.filename).name
     content_type = attachment.mime_type or 'application/octet-stream'
     if attachment.file:
         response = FileResponse(
             attachment.file.open('rb'),
-            as_attachment=False,
+            as_attachment=True,
             filename=filename,
             content_type=content_type,
         )
@@ -16994,7 +17060,7 @@ def bank_transaction_attachment_download_view(request, pk):
             raise ApiError(404, 'Bank transaction attachment is unavailable.')
         response = FileResponse(
             io.BytesIO(content),
-            as_attachment=False,
+            as_attachment=True,
             filename=filename,
             content_type=content_type,
         )
@@ -17031,6 +17097,17 @@ def lookup(request, name):
         return party_model.objects.filter(organization=user_org, pk=pid).first()
 
     if name == 'customers':
+        search = (request.GET.get('q') or request.GET.get('search') or '').strip()
+        customer_qs = org_filter(Customer.objects.filter(active=True))
+        if search:
+            customer_qs = customer_qs.filter(
+                Q(name__icontains=search)
+                | Q(company__icontains=search)
+                | Q(code__icontains=search)
+                | Q(email__icontains=search)
+                | Q(phone__icontains=search)
+                | Q(gstin__icontains=search)
+            )
         data = [{'id': o.pk, 'name': o.name, 'state': o.state, 'payment_terms': o.payment_terms,
                  'company': o.company, 'gstin': o.gstin, 'gst_treatment': o.gst_treatment,
                  'customer_type': getattr(o, 'customer_type', 'business'),
@@ -17039,7 +17116,7 @@ def lookup(request, name):
                  'phone': o.phone or o.mobile or '',
                  'billing_address': o.billing_address, 'shipping_address': getattr(o, 'shipping_address', ''),
                  'place_of_supply': getattr(o, 'place_of_supply', '') or o.state}
-                for o in org_filter(Customer.objects.filter(active=True)).order_by('name')]
+                for o in customer_qs.order_by('name')[:100]]
     elif name == 'vendors':
         data = [{'id': o.pk, 'name': o.name, 'state': o.state, 'payment_terms': o.payment_terms,
                  'company': o.company, 'gstin': o.gstin, 'gst_treatment': o.gst_treatment,
