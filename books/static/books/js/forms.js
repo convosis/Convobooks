@@ -369,7 +369,7 @@ const Modal = (() => {
         const i = stack.indexOf(m);
         if (i >= 0) stack.splice(i, 1);
         el.remove();
-        if (onScreen && location.hash.includes('/new')) {
+        if (m.onScreen && location.hash.includes('/new')) {
           const baseHash = location.hash.replace(/\/new.*$/, '');
           if (location.hash !== baseHash) {
             location.hash = baseHash;
@@ -9428,13 +9428,15 @@ async function adjustForm(preItem, targetEl, onDone) {
   const preWarehouseSelection = typeof preItem === 'object' && preItem
     ? (preItem.warehouseId || preItem.warehouseCode)
     : null;
-  const [items, warehouses, accounts, projects, nextAdj] = await Promise.all([
+  const [items, warehouses, accountLookup, projects, nextAdj] = await Promise.all([
     api('lookup/items/').then(r => r.filter(i => i.track_inventory)).catch(() => []),
     api('lookup/warehouses/').catch(() => []),
-    api('lookup/accounts/').catch(() => []),
+    api('lookup/accounts/?posting=1').catch(() => []),
     api('lookup/projects/').catch(() => []),
     api('lookup/next-stock-adjustment-number/').catch(() => null)
   ]);
+  const accounts = (Array.isArray(accountLookup) ? accountLookup : [])
+    .filter(account => (account.type || account.account_type) === 'expense');
 
   const target = targetEl || document.getElementById('pg') || document.body;
   const curDate = (window.APP && window.APP.today) ? window.APP.today : new Date().toISOString().slice(0, 10);
@@ -9444,13 +9446,9 @@ async function adjustForm(preItem, targetEl, onDone) {
   const itemsById = {};
   items.forEach(it => { itemsById[String(it.id)] = it; });
 
-  const defaultAccounts = ['Cost of Goods Sold', 'Inventory Adjustment', 'Stock Revaluation Expense', 'Cost of Sales'];
-  let accountOptionsHtml = '';
-  if (accounts && accounts.length) {
-    accountOptionsHtml = accounts.map(a => `<option value="${esc(a.name)}" ${a.name === 'Cost of Goods Sold' ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
-  } else {
-    accountOptionsHtml = defaultAccounts.map((a, idx) => `<option value="${a}" ${idx === 0 ? 'selected' : ''}>${a}</option>`).join('');
-  }
+  const accountOptionsHtml = `<option value="">Select an expense account</option>${accounts.map(account =>
+    `<option value="${esc(account.id)}">${esc(account.code ? account.code + ' - ' : '')}${esc(account.name)}</option>`
+  ).join('')}`;
 
   const pendingFiles = [];
 
@@ -9690,7 +9688,7 @@ async function adjustForm(preItem, targetEl, onDone) {
     adjWhSelect.addEventListener('change', () => {
       if (adjWhSelect.value === '__new_warehouse__') {
         warehouseModal(null, newWh => {
-          if (newWh && newWh.id) {
+          if (newWh && newWh.id && newWh.active !== false) {
             warehouses.push(newWh);
             const opt = document.createElement('option');
             opt.value = newWh.id;
@@ -9709,22 +9707,46 @@ async function adjustForm(preItem, targetEl, onDone) {
 
   const adjAcctSelect = $('#adj-account', target);
   if (adjAcctSelect) {
+    const restoreAccount = value => {
+      adjAcctSelect.value = value || '';
+      adjAcctSelect.dataset.prevVal = adjAcctSelect.value;
+      if (typeof adjAcctSelect._searchableSync === 'function') adjAcctSelect._searchableSync();
+    };
+    const openAccountForm = previousValue => {
+      accountForm(null, newAcc => {
+        const accountType = newAcc && (newAcc.account_type || newAcc.type);
+        if (!newAcc || !newAcc.id || accountType !== 'expense' || newAcc.active === false || newAcc.parent_id) {
+          toast('Choose an active expense posting account for stock adjustments.', 'err');
+          restoreAccount(previousValue);
+          return;
+        }
+        accounts.push(newAcc);
+        const opt = document.createElement('option');
+        opt.value = String(newAcc.id);
+        opt.textContent = `${newAcc.code ? newAcc.code + ' - ' : ''}${newAcc.name}`;
+        const addOpt = adjAcctSelect.querySelector('option[value="__new_account__"]');
+        if (addOpt) adjAcctSelect.insertBefore(opt, addOpt);
+        else adjAcctSelect.appendChild(opt);
+        restoreAccount(newAcc.id);
+      }, () => restoreAccount(previousValue));
+    };
+    setupSearchableSelect(adjAcctSelect, {
+      placeholder: 'Search expense accounts…',
+      onNew: () => openAccountForm(adjAcctSelect.value)
+    });
+    if (adjAcctSelect._searchableWrapper) {
+      adjAcctSelect._searchableWrapper.style.flex = '0 0 340px';
+      adjAcctSelect._searchableWrapper.style.width = '340px';
+    }
+    adjAcctSelect.dataset.prevVal = adjAcctSelect.value;
     adjAcctSelect.addEventListener('change', () => {
       if (adjAcctSelect.value === '__new_account__') {
-        accountForm(null, newAcc => {
-          if (newAcc && newAcc.id) {
-            accounts.push(newAcc);
-            const opt = document.createElement('option');
-            opt.value = newAcc.id;
-            opt.textContent = `${newAcc.code ? newAcc.code + ' - ' : ''}${newAcc.name}`;
-            const addOpt = adjAcctSelect.querySelector('option[value="__new_account__"]');
-            if (addOpt) adjAcctSelect.insertBefore(opt, addOpt);
-            else adjAcctSelect.appendChild(opt);
-            adjAcctSelect.value = newAcc.id;
-          } else {
-            adjAcctSelect.value = accounts[0]?.id || '';
-          }
-        });
+        const previousValue = adjAcctSelect.dataset.prevVal || '';
+        restoreAccount(previousValue);
+        openAccountForm(previousValue);
+      } else {
+        adjAcctSelect.dataset.prevVal = adjAcctSelect.value;
+        if (typeof adjAcctSelect._searchableSync === 'function') adjAcctSelect._searchableSync();
       }
     });
   }
@@ -23228,12 +23250,18 @@ async function viewStockTransferDetail(id) {
 }
 
 async function stockTransferModal(id = null, onDone = null) {
-  const [warehouses, items, rec, businessLocations] = await Promise.all([
-    api('lookup/warehouses/').catch(() => []),
-    api('lookup/items/').catch(() => []),
-    id ? api(`stock-transfers/${id}/`).catch(() => null) : null,
-    api('lookup/branches/').catch(() => [])
-  ]);
+  let warehouses, items, rec, businessLocations;
+  try {
+    [warehouses, items, rec, businessLocations] = await Promise.all([
+      api('lookup/warehouses/'),
+      api('lookup/items/'),
+      id ? api(`stock-transfers/${id}/`) : null,
+      api('lookup/branches/').catch(() => [])
+    ]);
+  } catch (error) {
+    toast(error.message || 'Could not load stock transfer data.', 'err');
+    return;
+  }
 
   if (id && rec && rec.status !== 'draft') {
     toast(`Only draft stock transfers can be edited. This transfer is ${rec.status_display}.`, 'err');
@@ -23244,7 +23272,23 @@ async function stockTransferModal(id = null, onDone = null) {
   const whList = warehouses.filter(w => w.active !== false);
   if (whList.length < 2) {
     toast('At least two active warehouses are required. Opening warehouse creation...', 'info');
-    return warehouseModal(null, () => stockTransferModal(id, onDone));
+    const recheckWarehouses = () => {
+      api('lookup/warehouses/').then(updated => {
+        const activeWarehouses = updated.filter(w => w.active !== false);
+        if (activeWarehouses.length < 2) {
+          toast('A second active warehouse is still required. Activate or create one before starting a transfer.', 'err');
+          return;
+        }
+        stockTransferModal(id, onDone).catch(error => toast(error.message || 'Could not reopen the stock transfer form.', 'err'));
+      }).catch(error => toast(error.message || 'Could not verify active warehouses.', 'err'));
+    };
+    return warehouseModal(null, newWh => {
+      if (!newWh || !newWh.id || newWh.active === false) {
+        toast('The new warehouse is not active. Activate it before starting a stock transfer.', 'err');
+        return;
+      }
+      recheckWarehouses();
+    }, () => toast('Stock transfer setup cancelled.', 'info'));
   }
 
   const goodsItems = items.filter(i => i.type === 'goods' || i.track_inventory);
@@ -23254,6 +23298,11 @@ async function stockTransferModal(id = null, onDone = null) {
   }
 
   const itemsById = Object.fromEntries(goodsItems.map(i => [String(i.id), i]));
+  const wholeQuantityUnits = new Set([
+    'box', 'boxes', 'ea', 'each', 'no', 'nos', 'pc', 'pcs', 'piece', 'pieces',
+    'set', 'sets', 'unit', 'units'
+  ]);
+  const requiresWholeQuantity = unit => wholeQuantityUnits.has(String(unit || '').trim().toLowerCase());
 
   const o = rec || {
     number: '',
@@ -23281,7 +23330,7 @@ async function stockTransferModal(id = null, onDone = null) {
         <span class="st-avail-badge pastel-chip chip-lavender" style="font-size:11px; font-weight:600; padding:2px 8px;">Stock: —</span>
       </td>
       <td style="width:110px; padding:6px 8px;">
-        <input class="in st-qty" type="number" step="0.001" min="0.001" value="${esc(l.quantity || 1)}" style="width:100%; text-align:right;">
+        <input class="in st-qty" type="number" step="${requiresWholeQuantity(itemsById[String(l.item_id)]?.unit || l.unit) ? '1' : '0.001'}" min="0.001" value="${esc(l.quantity || 1)}" style="width:100%; text-align:right;">
       </td>
       <td style="width:75px; padding:6px 8px;">
         <input class="in st-unit" value="${esc(l.unit || 'nos')}" readonly style="width:100%; text-align:center; background:rgba(0,0,0,0.03);" tabindex="-1">
@@ -23426,6 +23475,7 @@ async function stockTransferModal(id = null, onDone = null) {
 
     const itemObj = itemsById[itemId];
     if (itemObj && unitIn) unitIn.value = itemObj.unit || 'nos';
+    if (itemObj && qtyIn) qtyIn.step = requiresWholeQuantity(itemObj.unit) ? '1' : '0.001';
 
     badge.textContent = 'Checking…';
     const cacheKey = `${itemId}_${srcWhId}`;
@@ -23483,6 +23533,7 @@ async function stockTransferModal(id = null, onDone = null) {
           srcWhEl.value = newWh.id;
           syncSourceBusinessLocation();
         } else {
+          if (newWh && newWh.active === false) toast('Select an active warehouse for stock transfers.', 'err');
           srcWhEl.value = whList[0]?.id || '';
         }
       });
@@ -23503,7 +23554,7 @@ async function stockTransferModal(id = null, onDone = null) {
   dstWhEl.addEventListener('change', () => {
     if (dstWhEl.value === '__new_warehouse__') {
       warehouseModal(null, newWh => {
-        if (newWh && newWh.id) {
+        if (newWh && newWh.id && newWh.active !== false) {
           whList.push(newWh);
           [srcWhEl, dstWhEl].forEach(sel => {
             const opt = document.createElement('option');
@@ -23515,6 +23566,7 @@ async function stockTransferModal(id = null, onDone = null) {
           });
           dstWhEl.value = newWh.id;
         } else {
+          if (newWh && newWh.active === false) toast('Select an active warehouse for stock transfers.', 'err');
           dstWhEl.value = whList[1]?.id || whList[0]?.id || '';
         }
       });
@@ -23626,7 +23678,9 @@ async function stockTransferModal(id = null, onDone = null) {
     for (let i = 0; i < rows.length; i++) {
       const tr = rows[i];
       const itemVal = tr.querySelector('.st-item').value;
-      const qtyVal = Number(tr.querySelector('.st-qty').value || 0);
+      const qtyInput = tr.querySelector('.st-qty');
+      const qtyRaw = qtyInput.value.trim();
+      const qtyVal = Number(qtyRaw || 0);
       const unitVal = tr.querySelector('.st-unit').value || 'nos';
       const batchVal = tr.querySelector('.st-batch').value.trim();
       const serialVal = tr.querySelector('.st-serial').value.trim();
@@ -23636,12 +23690,22 @@ async function stockTransferModal(id = null, onDone = null) {
         throw new Error(`Row ${i + 1}: Please select an item.`);
       }
       if (qtyVal <= 0 || isNaN(qtyVal)) {
+        qtyInput.focus();
         throw new Error(`Row ${i + 1}: Quantity must be greater than zero.`);
+      }
+      const decimalPlaces = (qtyRaw.split('.')[1] || '').length;
+      if (!Number.isFinite(qtyVal) || qtyVal > 99999999 || decimalPlaces > 3) {
+        qtyInput.focus();
+        throw new Error(`Row ${i + 1}: Quantity must not exceed 99,999,999 or 3 decimal places.`);
+      }
+      if (requiresWholeQuantity(unitVal) && !Number.isInteger(qtyVal)) {
+        qtyInput.focus();
+        throw new Error(`Row ${i + 1}: Quantity for ${unitVal} must be a whole number.`);
       }
 
       lines.push({
         item: Number(itemVal),
-        quantity: qtyVal,
+        quantity: qtyRaw,
         unit: unitVal,
         batch_number: batchVal,
         serial_number: serialVal,

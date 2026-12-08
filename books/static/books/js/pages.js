@@ -2261,7 +2261,7 @@ function listPage(root, cfg) {
     }
 
     if (bulkBar) {
-      if (cfg.noDelete || cfg.api === 'stock-transfers') {
+      if (cfg.noDelete) {
         bulkBar.style.display = 'none';
       } else {
         bulkBar.style.display = curCount > 0 ? 'inline-flex' : 'none';
@@ -2294,9 +2294,9 @@ function listPage(root, cfg) {
     updateSelectionUI();
   }
 
-  const hideBulkDel = Boolean(cfg.noDelete || cfg.api === 'stock-transfers');
+  const hideBulkDel = Boolean(cfg.noDelete);
   root.innerHTML = `<div class="bc">Home / ${esc(cfg.bc)}</div><div class="hd"><h1>${esc(cfg.title)}</h1><div class="act">${cfg.noImport ? '' : `<button class="btn" data-x="import" type="button" title="Import ${esc(cfg.title)}"><i class="fa-solid fa-file-import"></i> Import</button>`}<div class="export-dropdown-wrap" style="position:relative;display:inline-block;"><button class="btn" data-x="export-toggle" type="button" title="Export ${esc(cfg.title)}"><i class="fa-solid fa-file-export"></i> Export ▾</button><div class="pop right export-menu-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:145px;z-index:90;padding:6px;background:var(--surface-glass-elevated);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd);"><button type="button" class="btn" data-x="csv" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-file-csv" style="color:#10b981;"></i> Export CSV</button><button type="button" class="btn" data-x="json" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-code" style="color:#3b82f6;"></i> Export JSON</button></div></div>${cfg.onNew ? `<button class="btn p" data-x="new" type="button">+ ${esc(cfg.newLabel)}</button>` : ''}</div></div>${cfg.note ? `<div class="note">${cfg.note}</div>` : ''}
-<div class="card" style="margin-top:14px"><div class="tb" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;"><input class="in" type="search" id="tq" value="${esc(st.q)}" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" style="max-width:300px">${(cfg.filters || []).map(f => `<select class="btn" data-f="${f.name}" aria-label="${esc(f.label)}">${opts(f.opts || [], st.f[f.name] || '')}</select>`).join('')}<span class="sub" id="cnt"></span>${hideBulkDel ? '' : `<div id="bulk-bar" style="display:none;margin-left:auto;align-items:center;gap:8px;"><span class="sub" style="font-weight:600;color:var(--text-primary,#111827);"><span id="bulk-cnt">0</span> selected</span><button class="btn dn" type="button" id="btn-bulk-delete" style="display:inline-flex;align-items:center;gap:6px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;font-weight:600;cursor:pointer;"><i class="fa-solid fa-trash-can"></i> Delete</button></div>`}</div><div class="tw" id="lt">${spinner}</div><div class="pager" id="pgr"></div></div>`;
+<div class="card" style="margin-top:14px"><div class="tb" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;"><input class="in" type="search" id="tq" value="${esc(st.q)}" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" style="max-width:300px">${(cfg.filters || []).map(f => `<select class="btn" data-f="${f.name}" aria-label="${esc(f.label)}">${opts(f.opts || [], st.f[f.name] || '')}</select>`).join('')}<span class="sub" id="cnt"></span>${hideBulkDel ? '' : `<div id="bulk-bar" style="display:none;margin-left:auto;align-items:center;gap:8px;"><span class="sub" style="font-weight:600;color:var(--text-primary,#111827);"><span id="bulk-cnt">0</span> selected</span><button class="btn" type="button" id="btn-clear-selection">Clear selection</button><button class="btn dn" type="button" id="btn-bulk-delete" style="display:inline-flex;align-items:center;gap:6px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;font-weight:600;cursor:pointer;"><i class="fa-solid fa-trash-can"></i> Delete</button></div>`}</div><div class="tw" id="lt">${spinner}</div><div class="pager" id="pgr"></div></div>`;
   if (cfg.api === 'payments-received') {
     const exportMenu = root.querySelector('.export-menu-pop');
     if (exportMenu) {
@@ -2708,6 +2708,10 @@ function listPage(root, cfg) {
       updateSelectionUI();
       return;
     }
+    if (e.target.closest('#btn-clear-selection')) {
+      clearSelection();
+      return;
+    }
     if (e.target.dataset.f) { st.f[e.target.dataset.f] = e.target.value; st.page = 1; load(); }
     if (e.target.hasAttribute('data-size')) { st.size = Number(e.target.value); st.page = 1; load(); }
   });
@@ -2797,7 +2801,7 @@ function listPage(root, cfg) {
     }
     const bulkDel = e.target.closest('#btn-bulk-delete');
     if (bulkDel) {
-      if (cfg.noDelete || cfg.api === 'stock-transfers') return;
+      if (cfg.noDelete) return;
       const count = selectedIds.size;
       if (!count) return;
       const label = count === 1 ? 'record' : 'records';
@@ -2814,7 +2818,13 @@ function listPage(root, cfg) {
       const ids = Array.from(selectedIds);
       try {
         try {
-          await api(cfg.api + '/', { method: 'DELETE', body: { ids } });
+          const result = await api(cfg.api + '/', { method: 'DELETE', body: { ids } });
+          if (result && result.failed) {
+            toast(result.message || `Deleted ${result.deleted || 0}; ${result.failed} could not be deleted.`, 'err');
+            selectedIds.clear();
+            load();
+            return;
+          }
         } catch (bulkErr) {
           if (bulkErr.status === 405 || bulkErr.status === 404) {
             for (const id of ids) {
@@ -3231,11 +3241,29 @@ const LISTS = {
       { h: 'Reference', f: r => esc(r.reference) },
       { h: 'Item', s: 'item', f: r => esc(r.item) },
       { h: 'Reason', f: r => esc(r.reason) },
+      { h: 'Status', f: r => `<span class="pastel-chip ${r.status === 'draft' ? 'chip-lavender' : 'chip-mint'}">${r.status === 'draft' ? 'DRAFT' : 'ADJUSTED'}</span>` },
       { h: 'Change', r: 1, f: r => `<span class="${num(r.change) < 0 ? 'dn' : 'up'}">${num(r.change) > 0 ? '+' : ''}${qty(r.change)}</span>` },
       { h: 'Balance after', r: 1, f: r => qty(r.balance_after) }
     ],
-    actions: () => [['view', 'View']],
-    onAction: (a, r) => a === 'view' ? stockAdjustmentDetail(r.id) : null,
+    actions: r => r.status === 'draft' ? [['view', 'View'], ['delete', 'Delete', 'dn']] : [['view', 'View']],
+    onAction: async (a, r) => {
+      if (a === 'view') return stockAdjustmentDetail(r.id);
+      if (a === 'delete') {
+        if (!(await confirmBox({
+          title: 'Delete draft adjustment?',
+          message: `Delete draft adjustment ${r.reference || `#${r.id}`}? This cannot be undone.`,
+          okText: 'Delete draft',
+          danger: true
+        }))) return;
+        try {
+          await api(`stock-adjustments/${r.id}/`, { method: 'DELETE' });
+          toast('Draft stock adjustment deleted.', 'ok');
+          refresh();
+        } catch (error) {
+          toast(error.message || 'Could not delete the draft adjustment.', 'err');
+        }
+      }
+    },
   },
   movements: {
     api: 'stock-movements', title: 'Stock Movement', bc: 'Reports', newLabel: 'Move stock', onNew: () => stockMoveModal(), ordering: '-date', empty: 'No stock movements yet.',
@@ -3256,8 +3284,7 @@ const LISTS = {
   },
   'stock-transfers': {
     api: 'stock-transfers', title: 'Stock Transfers', bc: 'Inventory', newLabel: 'New Stock Transfer',
-    onNew: () => stockTransferModal(), ordering: '-transfer_date', empty: 'No stock transfers yet. Click + New Stock Transfer to transfer stock between warehouses.',
-    noDelete: true,
+    onNew: () => stockTransferModal(), ordering: '-date', empty: 'No stock transfers yet. Click + New Stock Transfer to transfer stock between warehouses.',
     noImport: true,
     filters: [
       { name: 'status', label: 'Status', opts: [['', 'All Transfers'], ['draft', 'Draft'], ['confirmed', 'Confirmed'], ['reversed', 'Reversed']] },
@@ -3265,20 +3292,12 @@ const LISTS = {
       { name: 'destination_warehouse', label: 'Destination Warehouse', loadOpts: async () => [['', 'All Destination Warehouses'], ...(await api('lookup/warehouses/').catch(() => [])).map(w => [w.code, `${w.code} - ${w.name}${w.is_sub_warehouse ? ' (Sub)' : ''}`])] }
     ],
     cols: [
-      { h: 'Transfer Date', s: 'transfer_date', f: r => fd(r.transfer_date) },
-      { h: 'Transfer #', s: 'transfer_number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}"><b>${esc(r.transfer_number)}</b></button>${r.is_reversal ? ' <span class="pastel-chip chip-rose" style="font-size:10px;padding:1px 5px;font-weight:700;">Reversal</span>' : ''}` },
+      { h: 'Transfer Date', s: 'date', f: r => fd(r.date) },
+      { h: 'Transfer #', s: 'number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}"><b>${esc(r.number)}</b></button>${r.is_reversal ? ' <span class="pastel-chip chip-rose" style="font-size:10px;padding:1px 5px;font-weight:700;">Reversal</span>' : ''}` },
       { h: 'Source (From)', f: r => `<span class="pastel-chip chip-amber" style="font-weight:600;font-size:11px;">${esc(r.source_warehouse_code || r.source_warehouse_name || '—')}</span>` },
       { h: 'Destination (To)', f: r => `<span class="pastel-chip chip-sky" style="font-weight:600;font-size:11px;">${esc(r.destination_warehouse_code || r.destination_warehouse_name || '—')}</span>` },
-      { h: 'Items', f: r => {
-        const lines = r.lines || [];
-        if (!lines.length) return '—';
-        if (lines.length === 1) return esc(lines[0].item_name || 'Item');
-        return `${esc(lines[0].item_name || 'Item')} <span class="pastel-chip chip-lavender" style="font-size:10px;padding:1px 4px;">+${lines.length - 1} more</span>`;
-      }},
-      { h: 'Total Qty', r: 1, f: r => {
-        const total = (r.lines || []).reduce((acc, l) => acc + (parseFloat(l.transfer_qty) || 0), 0);
-        return `<b>${qty(total)}</b>`;
-      }},
+      { h: 'Items', f: r => esc(r.items_summary || '—') },
+      { h: 'Total Qty', r: 1, f: r => `<b>${qty(r.total_qty || 0)}</b>` },
       { h: 'Status', f: r => {
         const map = {
           draft: ['chip-lavender', 'DRAFT'],
@@ -3295,13 +3314,13 @@ const LISTS = {
         const linkedKind = r.has_active_sales_order ? 'sales-order' : 'invoice';
         return `<span class="pastel-chip ${cls}">${label}</span>${linkedNumber ? `<div class="sub" style="margin-top:3px;">Linked: <button class="lk" type="button" data-act="view-linked-${linkedKind}" data-id="${linkedId}">${esc(linkedNumber)}</button></div>` : ''}`;
       }},
-      { h: 'Created By', f: r => esc(r.created_by_name || '—') }
+      { h: 'Created By', f: r => esc(r.created_by || '—') }
     ],
     actions: r => {
-      // STRICT REQUIREMENT: No delete action anywhere
       if (r.status === 'draft') {
         return [
           ['view', 'View'],
+          ['delete', 'Delete', 'dn'],
           ['edit', 'Edit'],
           ['confirm', 'Confirm Transfer', 'btn-primary']
         ];
@@ -3321,6 +3340,21 @@ const LISTS = {
       else if (a === 'edit') stockTransferModal(r.id);
       else if (a === 'confirm') confirmStockTransferAction(r.id, () => refresh());
       else if (a === 'reverse') reverseStockTransferAction(r.id, () => refresh());
+      else if (a === 'delete') {
+        if (!(await confirmBox({
+          title: 'Delete draft transfer?',
+          message: `Delete draft stock transfer ${r.number}? Confirmed or reversed transfers cannot be deleted.`,
+          okText: 'Delete draft',
+          danger: true
+        }))) return;
+        try {
+          await api(`stock-transfers/${r.id}/`, { method: 'DELETE' });
+          toast(`Draft stock transfer ${r.number} deleted.`, 'ok');
+          refresh();
+        } catch (error) {
+          toast(error.message || 'Could not delete the draft stock transfer.', 'err');
+        }
+      }
     }
   },
   quotes: {
@@ -9247,13 +9281,15 @@ async function stockAdjustmentMasterDetail(root, id, splitMode = false) {
     return;
   }
   if (root.dataset.adjustmentDetailToken !== token) return;
-  const previousBalance = num(movement.balance_after) - num(movement.change);
+  const previousBalance = movement.status === 'draft'
+    ? num(movement.balance_after)
+    : num(movement.balance_after) - num(movement.change);
   root.innerHTML = `<section class="customer-detail-page">
     <div class="customer-detail-sticky">
       <div class="customer-detail-toolbar">
         <div>
           ${splitMode ? '<button type="button" class="btn" data-adjustment-back>&larr; Adjustments</button>' : ''}
-          <h1>Adjustment Details</h1>
+          <h1>Stock Adjustment Details</h1>
           <div class="sub">${esc(movement.reference || movement.reason || `Adjustment ${id}`)}</div>
         </div>
         <div class="act">
@@ -9272,6 +9308,7 @@ async function stockAdjustmentMasterDetail(root, id, splitMode = false) {
           ['SKU', esc(movement.sku || '—')],
           ['Warehouse', esc(movement.warehouse_name || movement.warehouse_code || '—')],
           ['Reference', esc(movement.reference || '—')],
+          ['Status', movement.status === 'draft' ? 'Draft' : 'Adjusted'],
           ['Reason', esc(movement.reason || '—')],
           ['Quantity before', qty(previousBalance)],
           ['Quantity change', `${num(movement.change) > 0 ? '+' : ''}${qty(movement.change)}`],
@@ -9303,7 +9340,9 @@ async function stockAdjustmentMasterDetail(root, id, splitMode = false) {
 async function stockAdjustmentDetail(id) {
   try {
     const movement = await api(`stock-adjustments/${id}/`);
-    const previousBalance = num(movement.balance_after) - num(movement.change);
+    const previousBalance = movement.status === 'draft'
+      ? num(movement.balance_after)
+      : num(movement.balance_after) - num(movement.change);
     const modal = Modal.open({
       title: `Stock Adjustment${movement.reference ? ` - ${esc(movement.reference)}` : ''}`,
       wide: true,
@@ -9315,6 +9354,7 @@ async function stockAdjustmentDetail(id) {
           ['SKU', esc(movement.sku || '—')],
           ['Warehouse', esc(movement.warehouse_name || movement.warehouse_code || '—')],
           ['Reference', esc(movement.reference || '—')],
+          ['Status', movement.status === 'draft' ? 'Draft' : 'Adjusted'],
           ['Reason', esc(movement.reason || '—')],
           ['Quantity before', qty(previousBalance)],
           ['Quantity change', `<span class="${num(movement.change) < 0 ? 'dn' : 'up'}">${num(movement.change) > 0 ? '+' : ''}${qty(movement.change)}</span>`],

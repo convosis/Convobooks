@@ -3,7 +3,7 @@ import re
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
 
@@ -816,6 +816,7 @@ class StockMovement(models.Model):
              ('purchase', 'Purchase'), ('purchase_void', 'Purchase voided'), ('adjustment', 'Adjustment'),
              ('transfer', 'Warehouse Transfer'), ('assembly', 'Assembly'),
              ('assembly_void', 'Assembly reversed')]
+    STATUS_CHOICES = [('draft', 'Draft'), ('posted', 'Posted')]
     item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name='movements')
     date = models.DateField()
     adjusted_at = models.DateTimeField(null=True, blank=True)
@@ -824,6 +825,7 @@ class StockMovement(models.Model):
     to_warehouse = models.ForeignKey('Warehouse', null=True, blank=True, on_delete=models.SET_NULL, related_name='incoming_stock_movements')
     to_warehouse_code = models.CharField(max_length=30, blank=True, default='')
     kind = models.CharField(max_length=15, choices=KINDS)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='posted')
     reference = models.CharField(max_length=40, blank=True)
     change = models.DecimalField(**QTY)
     balance_after = models.DecimalField(**QTY)
@@ -1967,7 +1969,17 @@ class StockTransfer(models.Model):
         return f'{self.number} ({self.get_status_display()})'
 
     def delete(self, *args, **kwargs):
-        raise ProtectedError("Stock transfer records cannot be deleted. Use Reverse Entry instead.", [self])
+        with transaction.atomic():
+            transfer = type(self).objects.select_for_update().get(pk=self.pk)
+            if transfer.status != 'draft':
+                raise ProtectedError("Only draft stock transfers can be deleted. Use Reverse Entry for confirmed transfers.", [transfer])
+            if StockMovement.objects.filter(
+                organization_id=transfer.organization_id,
+                kind='transfer',
+                reference=transfer.number,
+            ).exists():
+                raise ProtectedError("Stock transfers with posted movements cannot be deleted.", [transfer])
+            return super(StockTransfer, transfer).delete(*args, **kwargs)
 
 
 class StockTransferLine(models.Model):

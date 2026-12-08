@@ -4,7 +4,7 @@ import datetime
 from django.test import TestCase
 from django.contrib.auth.models import User
 from books.models import (
-    Organization, Role, UserInvitation, CurrencySetting, PaymentTermSetting,
+    Account, Organization, Role, UserInvitation, CurrencySetting, PaymentTermSetting,
     UserProfile, Item, Warehouse, StockMovement
 )
 from books import services
@@ -80,6 +80,91 @@ class SettingsAndAdjustmentTests(TestCase):
         self.assertIsNotNone(mv)
         self.assertEqual(mv.change, Decimal('5.000'))
         self.assertIn('Annual Audit', mv.notes)
+
+    def test_adjustment_requires_active_org_expense_account(self):
+        wh = Warehouse.objects.create(organization=self.org, name='Main Warehouse', code='WH-MAIN')
+        item = Item.objects.create(
+            organization=self.org, name='Account Validation Item', track_inventory=True,
+            stock=Decimal('5.000'),
+        )
+        other_org = Organization.objects.create(name='Other Corp', code='OTH')
+        foreign_account = Account.objects.create(
+            organization=other_org, name='Foreign Expense', account_type=Account.EXPENSE,
+        )
+        payload = {
+            'date': '2026-11-06',
+            'warehouse': wh.pk,
+            'reason': 'Stock recount',
+            'status': 'adjusted',
+            'items': [{'item': item.pk, 'new_quantity': '6.000'}],
+        }
+
+        missing = self.client.post('/api/stock-adjustments/', data=json.dumps(payload), content_type='application/json')
+        self.assertEqual(missing.status_code, 400)
+
+        payload['account'] = foreign_account.pk
+        foreign = self.client.post('/api/stock-adjustments/', data=json.dumps(payload), content_type='application/json')
+        self.assertEqual(foreign.status_code, 400)
+
+        inactive_account = Account.objects.create(
+            organization=self.org, name='Inactive Expense', account_type=Account.EXPENSE, active=False,
+        )
+        payload['account'] = inactive_account.pk
+        inactive = self.client.post('/api/stock-adjustments/', data=json.dumps(payload), content_type='application/json')
+        self.assertEqual(inactive.status_code, 400)
+
+    def test_draft_adjustment_does_not_affect_stock_and_only_drafts_are_deletable(self):
+        wh = Warehouse.objects.create(organization=self.org, name='Main Warehouse', code='WH-MAIN')
+        item = Item.objects.create(
+            organization=self.org, name='Draft Adjustment Item', track_inventory=True,
+            stock=Decimal('10.000'), purchase_price=Decimal('2.00'),
+        )
+        services.ensure_default_accounts(self.org)
+        expense_account = Account.objects.filter(
+            organization=self.org, active=True, account_type=Account.EXPENSE,
+            name__iexact='Cost of Goods Sold', children__isnull=True,
+        ).first()
+        self.assertIsNotNone(expense_account)
+        payload = {
+            'date': '2026-11-06',
+            'warehouse': wh.pk,
+            'account': expense_account.pk,
+            'reason': 'Stock recount',
+            'status': 'draft',
+            'items': [{'item': item.pk, 'new_quantity': '5.000'}],
+        }
+
+        draft_response = self.client.post(
+            '/api/stock-adjustments/', data=json.dumps(payload), content_type='application/json',
+        )
+        self.assertEqual(draft_response.status_code, 201, msg=draft_response.content.decode('utf-8'))
+        draft_id = draft_response.json()['id']
+        draft = StockMovement.objects.get(pk=draft_id)
+        self.assertEqual(draft.status, 'draft')
+        self.assertEqual(item.stock, Decimal('10.000'))
+        self.assertEqual(
+            services.get_stock_movement_summary(item, org=self.org)[item.pk]['available_stock'],
+            Decimal('10.000'),
+        )
+        self.assertEqual(services.get_stock_out_report_data(self.org)['count'], 0)
+
+        delete_draft = self.client.delete(f'/api/stock-adjustments/{draft_id}/')
+        self.assertEqual(delete_draft.status_code, 204)
+        self.assertFalse(StockMovement.objects.filter(pk=draft_id).exists())
+        item.refresh_from_db()
+        self.assertEqual(item.stock, Decimal('10.000'))
+
+        payload['status'] = 'adjusted'
+        payload['items'] = [{'item': item.pk, 'new_quantity': '12.000'}]
+        posted_response = self.client.post(
+            '/api/stock-adjustments/', data=json.dumps(payload), content_type='application/json',
+        )
+        self.assertEqual(posted_response.status_code, 201, msg=posted_response.content.decode('utf-8'))
+        posted_id = posted_response.json()['id']
+        self.assertEqual(StockMovement.objects.get(pk=posted_id).status, 'posted')
+        delete_posted = self.client.delete(f'/api/stock-adjustments/{posted_id}/')
+        self.assertEqual(delete_posted.status_code, 409)
+        self.assertTrue(StockMovement.objects.filter(pk=posted_id).exists())
 
     def test_settings_all_overview(self):
         resp = self.client.get('/api/settings/all/')

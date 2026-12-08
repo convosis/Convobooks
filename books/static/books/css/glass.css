@@ -1551,7 +1551,7 @@ button, .btn, .mi, .av, .ib, .plus, .theme-toggle-btn, .sw {
   border-radius: 12px;
   border: 1px solid var(--bd-glass);
   box-shadow: var(--shadow-glass-lg), var(--specular-sheen);
-  z-index: 10000;
+  z-index: 100100;
   display: none;
   font-weight: 500;
   font-size: 13.5px;

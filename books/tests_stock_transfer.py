@@ -8,6 +8,7 @@ from books.models import (
     Organization, Warehouse, Item, StockMovement,
     StockTransfer, StockTransferLine, AuditLog, BusinessLocation, UserProfile
 )
+from books.api import StockTransferResource
 from books import services
 from books.cleaning import ApiError
 
@@ -193,15 +194,66 @@ class StockTransferTestCase(TestCase):
         self.assertIsNotNone(audit)
         self.assertEqual(audit.username, 'testinvuser')
 
-    def test_strict_no_delete_allowed(self):
+    def test_draft_transfer_can_be_deleted_but_confirmed_transfer_is_protected(self):
         data = {
             'source_warehouse': self.wh_source.pk,
             'destination_warehouse': self.wh_dest.pk,
             'lines': [{'item': self.item.pk, 'quantity': '10.000', 'unit': 'box'}]
         }
         transfer = services.create_stock_transfer(data, self.user)
+        transfer_id = transfer.pk
+        transfer.delete()
+        self.assertFalse(StockTransfer.objects.filter(pk=transfer_id).exists())
+
+        transfer = services.create_stock_transfer(data, self.user)
+        services.confirm_stock_transfer(transfer.pk, self.user)
         with self.assertRaises(ProtectedError):
             transfer.delete()
+
+    def test_transfer_quantity_precision_and_unit_are_validated_atomically(self):
+        baseline = StockTransfer.objects.count()
+        invalid_quantities = ['1.5', '1.0001', 'NaN', 'Infinity']
+        for quantity in invalid_quantities:
+            with self.subTest(quantity=quantity), self.assertRaises(ApiError):
+                services.create_stock_transfer({
+                    'source_warehouse': self.wh_source.pk,
+                    'destination_warehouse': self.wh_dest.pk,
+                    'lines': [{'item': self.item.pk, 'quantity': quantity, 'unit': 'box'}],
+                }, self.user)
+        self.assertEqual(StockTransfer.objects.count(), baseline)
+
+        with self.assertRaises(ApiError):
+            services.create_stock_transfer({
+                'source_warehouse': self.wh_source.pk,
+                'destination_warehouse': self.wh_dest.pk,
+                'lines': [{'item': self.item.pk, 'quantity': '1.000', 'unit': 'pcs'}],
+            }, self.user)
+        self.assertEqual(StockTransfer.objects.count(), baseline)
+
+    def test_transfer_update_rejects_bad_precision_without_replacing_lines(self):
+        transfer = services.create_stock_transfer({
+            'source_warehouse': self.wh_source.pk,
+            'destination_warehouse': self.wh_dest.pk,
+            'lines': [{'item': self.item.pk, 'quantity': '4.000', 'unit': 'box'}],
+        }, self.user)
+        with self.assertRaises(ApiError):
+            services.update_stock_transfer(transfer, {
+                'lines': [{'item': self.item.pk, 'quantity': '1.25', 'unit': 'box'}],
+            }, self.user)
+        transfer.refresh_from_db()
+        self.assertEqual(transfer.lines.get().quantity, Decimal('4.000'))
+
+    def test_transfer_list_row_uses_serialized_collection_fields(self):
+        transfer = services.create_stock_transfer({
+            'source_warehouse': self.wh_source.pk,
+            'destination_warehouse': self.wh_dest.pk,
+            'lines': [{'item': self.item.pk, 'quantity': '12.000', 'unit': 'box'}],
+        }, self.user)
+        row = StockTransferResource().row(transfer)
+        self.assertEqual(row['number'], transfer.number)
+        self.assertEqual(row['date'], transfer.date.isoformat())
+        self.assertEqual(row['total_qty'], 12.0)
+        self.assertIn(self.item.name, row['items_summary'])
 
     def test_reverse_transfer_restores_stock_and_creates_linked_reversal(self):
         data = {

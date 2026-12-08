@@ -370,9 +370,6 @@ def check_permission(request, allowed_roles=None, resource_name=None, action_nam
             'employees': ('settings', 'users'),
         }
 
-        if resource_name == 'stock-transfers' and action == 'delete':
-            raise ApiError(405, 'Stock transfers cannot be deleted. Use Reverse Entry instead.')
-
         if resource_name in RES_MAP:
             mod_key, sub_key = RES_MAP[resource_name]
             sub_perms = perms.get(mod_key, {}).get(sub_key, {})
@@ -1229,8 +1226,6 @@ class Resource:
                 })
 
         if request.method == 'DELETE':
-            if self.name == 'stock-transfers':
-                raise ApiError(405, 'Stock transfers cannot be deleted. Use Reverse Entry instead.')
             data = body(request)
             ids = data.get('ids', [])
             if not isinstance(ids, list) or not ids:
@@ -1313,8 +1308,6 @@ class Resource:
                     pass
             return j(self.detail(new_obj))
         if request.method == 'DELETE':
-            if self.name == 'stock-transfers':
-                raise ApiError(405, 'Stock transfers cannot be deleted. Use Reverse Entry instead.')
             ent_label = getattr(obj, 'number', getattr(obj, 'name', getattr(obj, 'code', f'#{pk}')))
             prev_row = {}
             try:
@@ -7583,7 +7576,32 @@ class StockMovementResource(Resource):
 class StockAdjustmentResource(StockMovementResource):
     name = 'stock-adjustments'
 
+    def row(self, o):
+        data = super().row(o)
+        data['status'] = o.status
+        return data
+
+    def destroy(self, obj):
+        if obj.status != 'draft':
+            raise ApiError(409, 'Only draft stock adjustments can be deleted.')
+        Attachment.objects.filter(entity_type='stock_adjustment', entity_id=obj.pk).delete()
+        obj.delete()
+
     def prepare_import_record(self, rec):
+        if not rec.get('account'):
+            user_org = getattr(self, 'current_user_org', None) or Organization.get()
+            if user_org:
+                services.ensure_default_accounts(user_org)
+            default_account = Account.objects.filter(
+                organization=user_org,
+                active=True,
+                account_type=Account.EXPENSE,
+                name__iexact='Cost of Goods Sold',
+                children__isnull=True,
+            ).first() if user_org else None
+            if default_account:
+                rec['account'] = default_account.pk
+
         item_val = rec.get('item') or rec.get('item_name') or rec.get('sku') or rec.get('product')
         if item_val and not str(item_val).isdigit():
             i_str = str(item_val).strip()
@@ -7614,6 +7632,33 @@ class StockAdjustmentResource(StockMovementResource):
     def create(self, data, user):
         user_org = get_user_org(user)
         items_data = data.get('items') or data.get('lines')
+        if not user_org:
+            raise ApiError(403, 'An active organization is required to create a stock adjustment.')
+        account_value = data.get('account_id') or data.get('account')
+        if not account_value or not str(account_value).strip():
+            raise ApiError(400, 'Select an active expense account from your organization.', {
+                'account': 'An adjustment account is required.'
+            })
+        if user_org:
+            services.ensure_default_accounts(user_org)
+        account_value = str(account_value).strip()
+        account_qs = Account.objects.filter(
+            organization=user_org,
+            active=True,
+            account_type=Account.EXPENSE,
+            children__isnull=True,
+        )
+        if account_value.isdigit():
+            account_qs = account_qs.filter(pk=int(account_value))
+        else:
+            account_qs = account_qs.filter(
+                Q(name__iexact=account_value) | Q(code__iexact=account_value)
+            )
+        account = account_qs.first()
+        if not account:
+            raise ApiError(400, 'Select an active expense account from your organization.', {
+                'account': 'Choose an active expense account in your organization.'
+            })
 
         # Date & Time resolution
         on_str = data.get('date')
@@ -7666,13 +7711,14 @@ class StockAdjustmentResource(StockMovementResource):
                 branch=wh_loc.name if wh_loc else '',
             )
 
-        account = (str(data.get('account') or 'Cost of Goods Sold')).strip()
         reason = (str(data.get('reason') or 'Stock recount')).strip()
         if not reason:
             reason = 'Stock recount'
 
         desc = (str(data.get('description') or data.get('notes') or '')).strip()
         status = (str(data.get('status') or 'adjusted')).strip().lower()
+        if status not in ('draft', 'adjusted'):
+            raise ApiError(400, 'Stock adjustment status must be draft or adjusted.')
 
         created_movements = []
 
@@ -7710,8 +7756,7 @@ class StockAdjustmentResource(StockMovementResource):
                 row_notes_parts = []
                 if desc:
                     row_notes_parts.append(desc)
-                if account and account != 'Cost of Goods Sold':
-                    row_notes_parts.append(f"Account: {account}")
+                row_notes_parts.insert(0, f"Account: {account.name}")
                 if mode and mode != 'quantity':
                     row_notes_parts.append(f"Mode: {mode}")
                 if row.get('project'):
@@ -7727,7 +7772,7 @@ class StockAdjustmentResource(StockMovementResource):
                         warehouse=wh, warehouse_code=wh_code,
                         kind='adjustment', reference=ref,
                         change=change, balance_after=item.stock,
-                        reason=reason, notes=f"[Draft] {row_notes}"[:1000],
+                        status='draft', reason=reason, notes=f"[Draft] {row_notes}"[:1000],
                         created_by=user
                     )
                     created_movements.append(mv)
@@ -7773,8 +7818,7 @@ class StockAdjustmentResource(StockMovementResource):
             notes_parts = []
             if desc:
                 notes_parts.append(desc)
-            if account and account != 'Cost of Goods Sold':
-                notes_parts.append(f"Account: {account}")
+            notes_parts.insert(0, f"Account: {account.name}")
             notes_str = ' | '.join(notes_parts)[:1000]
 
             if status == 'draft':
@@ -7784,7 +7828,7 @@ class StockAdjustmentResource(StockMovementResource):
                     warehouse=wh, warehouse_code=wh_code,
                     kind='adjustment', reference=ref,
                     change=change, balance_after=item.stock,
-                    reason=reason, notes=f"[Draft] {notes_str}"[:1000],
+                    status='draft', reason=reason, notes=f"[Draft] {notes_str}"[:1000],
                     created_by=user
                 )
             else:
@@ -15517,15 +15561,16 @@ class StockTransferResource(Resource):
         if request.method == 'GET' and request.GET.get('action') == 'available_stock':
             item_id = request.GET.get('item_id')
             wh_id = request.GET.get('warehouse_id')
-            user_org = get_user_org(request.user)
+            user_org = get_user_org(request.user, request)
             if not item_id or not wh_id:
                 raise ApiError(400, 'item_id and warehouse_id are required.')
-            avail = services.get_item_warehouse_stock(item_id, wh_id, org=user_org)
-            item = Item.objects.filter(pk=item_id).first()
-            unit = item.unit if item else 'nos'
-            return j({'available_stock': float(avail), 'unit': unit})
-        if request.method == 'DELETE':
-            raise ApiError(405, 'Stock transfers cannot be deleted. Use Reverse Entry instead.')
+            if not user_org:
+                raise ApiError(403, 'An active organization is required.')
+            item = Item.objects.filter(pk=item_id, organization=user_org).first()
+            if not item:
+                raise ApiError(404, 'Item not found.')
+            avail = services.get_item_warehouse_stock(item, wh_id, org=user_org)
+            return j({'available_stock': float(avail), 'unit': item.unit or 'nos'})
         return super().handle_collection(request)
 
     def filter_qs(self, qs, request):
@@ -15652,7 +15697,9 @@ class StockTransferResource(Resource):
         return services.update_stock_transfer(obj, data, user)
 
     def destroy(self, obj):
-        raise ApiError(405, 'Stock transfers cannot be deleted. Use Reverse Entry instead.')
+        if obj.status != 'draft':
+            raise ApiError(409, 'Only draft stock transfers can be deleted. Confirmed transfers must be reversed.')
+        obj.delete()
 
     def action(self, request, obj, name):
         if name == 'confirm':

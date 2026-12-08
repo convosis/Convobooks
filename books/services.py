@@ -10161,6 +10161,8 @@ def get_stock_movement_summary(item_or_items, org=None, warehouse=None, start=No
             )
 
         for m in mvs:
+            if m.kind == 'adjustment' and m.status == 'draft':
+                continue
             entry = summary_map.get(m.item_id)
             if not entry:
                 continue
@@ -10344,6 +10346,7 @@ def get_stock_in_report_data(org, warehouse=None, start=None, end=None, item_id=
     from .models import StockMovement
     qs = StockMovement.objects.filter(organization=org) if org else StockMovement.objects.none()
     qs = qs.filter(Q(kind__in=['purchase', 'sale_void']) | Q(kind='adjustment', change__gt=0))
+    qs = qs.exclude(status='draft')
     if warehouse:
         qs = qs.filter(Q(warehouse_code=warehouse) | Q(warehouse__code=warehouse))
     if start:
@@ -10387,6 +10390,7 @@ def get_stock_out_report_data(org, warehouse=None, start=None, end=None, item_id
     from .models import StockMovement
     qs = StockMovement.objects.filter(organization=org) if org else StockMovement.objects.none()
     qs = qs.filter(Q(kind__in=['sale', 'purchase_void']) | Q(kind='adjustment', change__lt=0))
+    qs = qs.exclude(status='draft')
     if warehouse:
         qs = qs.filter(Q(warehouse_code=warehouse) | Q(warehouse__code=warehouse))
     if start:
@@ -10839,17 +10843,27 @@ def get_item_warehouse_stock(item_or_id, warehouse_code_or_id, org=None):
     if isinstance(item_or_id, Item):
         item = item_or_id
     else:
-        item = Item.objects.filter(pk=item_or_id).first()
+        item_qs = Item.objects.filter(pk=item_or_id)
+        if org:
+            item_qs = item_qs.filter(organization=org)
+        item = item_qs.first()
     if not item or not item.track_inventory or item.item_type != Item.GOODS:
         return Decimal('0.000')
 
     user_org = org or getattr(item, 'organization', None) or Organization.get()
+    if user_org and item.organization_id != user_org.pk:
+        return Decimal('0.000')
 
     wh_code = ''
     if isinstance(warehouse_code_or_id, Warehouse):
+        if user_org and warehouse_code_or_id.organization_id != user_org.pk:
+            return Decimal('0.000')
         wh_code = warehouse_code_or_id.code
     elif isinstance(warehouse_code_or_id, int) or (isinstance(warehouse_code_or_id, str) and str(warehouse_code_or_id).isdigit()):
-        wh = Warehouse.objects.filter(pk=int(warehouse_code_or_id)).first()
+        wh_qs = Warehouse.objects.filter(pk=int(warehouse_code_or_id))
+        if user_org:
+            wh_qs = wh_qs.filter(organization=user_org)
+        wh = wh_qs.first()
         wh_code = wh.code if wh else ''
     else:
         wh_code = str(warehouse_code_or_id or '').strip()
@@ -10891,6 +10905,27 @@ def _stock_transfer_business_location(user, org, source, destination, requested_
     return location
 
 
+_WHOLE_STOCK_UNITS = {
+    'box', 'boxes', 'ea', 'each', 'no', 'nos', 'pc', 'pcs', 'piece', 'pieces',
+    'set', 'sets', 'unit', 'units',
+}
+
+
+def validate_stock_transfer_quantity(value, unit, line_number):
+    try:
+        quantity = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ApiError(400, f'Line {line_number}: Enter a valid transfer quantity.')
+    if not quantity.is_finite() or quantity <= 0:
+        raise ApiError(400, f'Line {line_number}: Transfer quantity must be greater than zero.')
+    if quantity > Decimal('99999999') or quantity.as_tuple().exponent < -3:
+        raise ApiError(400, f'Line {line_number}: Quantity must not exceed 99,999,999 or 3 decimal places.')
+    if str(unit or '').strip().lower() in _WHOLE_STOCK_UNITS and quantity != quantity.to_integral_value():
+        raise ApiError(400, f'Line {line_number}: Quantity for {unit} must be a whole number.')
+    return quantity
+
+
+@transaction.atomic
 def create_stock_transfer(data, user):
     """
     Creates a new draft Stock Transfer record with line items.
@@ -10973,9 +11008,11 @@ def create_stock_transfer(data, user):
         if item.item_type != Item.GOODS or not item.track_inventory:
             raise ApiError(400, f'Line {idx}: Item "{item.name}" does not have inventory tracking enabled.')
 
-        qty = Decimal(str(l.get('quantity') or 0))
-        if qty <= Decimal('0'):
-            raise ApiError(400, f'Line {idx}: Transfer quantity must be greater than zero.')
+        unit = str(l.get('unit') or item.unit or 'nos').strip()
+        item_unit = str(item.unit or 'nos').strip()
+        if unit.casefold() != item_unit.casefold():
+            raise ApiError(400, f'Line {idx}: Unit must match the selected item unit ({item_unit}).')
+        qty = validate_stock_transfer_quantity(l.get('quantity'), item_unit, idx)
 
         line_obj = StockTransferLine.objects.create(
             transfer=transfer,
@@ -10983,7 +11020,7 @@ def create_stock_transfer(data, user):
             item_name=item.name,
             item_sku=item.sku or '',
             quantity=qty,
-            unit=l.get('unit') or item.unit or 'nos',
+            unit=item_unit,
             batch_number=str(l.get('batch_number') or '')[:60],
             serial_number=str(l.get('serial_number') or '')[:100],
             description=str(l.get('description') or '')[:500]
@@ -11007,12 +11044,14 @@ def create_stock_transfer(data, user):
     return transfer
 
 
+@transaction.atomic
 def update_stock_transfer(transfer, data, user):
     """
     Updates an existing draft Stock Transfer. Confirmed and reversed transfers cannot be edited.
     """
-    from .models import Warehouse, Item, StockTransferLine
+    from .models import Warehouse, Item, StockTransfer, StockTransferLine
     from datetime import date
+    transfer = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
     user_org = transfer.organization or Organization.get()
 
     if transfer.status != 'draft':
@@ -11076,9 +11115,11 @@ def update_stock_transfer(transfer, data, user):
             if item.item_type != Item.GOODS or not item.track_inventory:
                 raise ApiError(400, f'Line {idx}: Item "{item.name}" does not have inventory tracking enabled.')
 
-            qty = Decimal(str(l.get('quantity') or 0))
-            if qty <= Decimal('0'):
-                raise ApiError(400, f'Line {idx}: Transfer quantity must be greater than zero.')
+            unit = str(l.get('unit') or item.unit or 'nos').strip()
+            item_unit = str(item.unit or 'nos').strip()
+            if unit.casefold() != item_unit.casefold():
+                raise ApiError(400, f'Line {idx}: Unit must match the selected item unit ({item_unit}).')
+            qty = validate_stock_transfer_quantity(l.get('quantity'), item_unit, idx)
 
             StockTransferLine.objects.create(
                 transfer=transfer,
@@ -11086,7 +11127,7 @@ def update_stock_transfer(transfer, data, user):
                 item_name=item.name,
                 item_sku=item.sku or '',
                 quantity=qty,
-                unit=l.get('unit') or item.unit or 'nos',
+                unit=item_unit,
                 batch_number=str(l.get('batch_number') or '')[:60],
                 serial_number=str(l.get('serial_number') or '')[:100],
                 description=str(l.get('description') or '')[:500]
