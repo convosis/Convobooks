@@ -5318,6 +5318,8 @@ body.in-settings .pg {
   background: var(--surface-glass);
 }
 .customer-split-page .customer-master-tools {
+  flex: 0 0 auto;
+  z-index: 25;
   background: var(--surface-glass-subtle);
 }
 .customer-split-page .master-list-scroll {
@@ -5395,7 +5397,17 @@ body.in-settings .pg {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
+  overflow-x: auto;
+  overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+.customer-split-page .customer-full-table-body thead th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--surface-glass-solid);
 }
 @supports (height: 100dvh) {
   #pg.customer-split-page {

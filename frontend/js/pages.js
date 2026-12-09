@@ -7274,6 +7274,7 @@ async function customerMasterDetail(root, id, splitMode = false) {
     root.querySelectorAll('[data-customer-tab]').forEach(button => {
       button.classList.toggle('on', button.dataset.customerTab === tab);
     });
+    if (content) content.scrollTop = 0;
     if (tab === 'overview') renderOverview();
     else if (tab === 'transactions') renderTransactions();
     else if (tab === 'mails') loadMails();
