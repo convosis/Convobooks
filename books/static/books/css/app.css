@@ -675,6 +675,74 @@ body.modal-open {
   border-bottom: 1px solid var(--bd);
 }
 
+.cf-report-filter-card {
+  margin-top: 14px;
+  padding: 16px;
+}
+.cf-report-filter-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 452px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: end;
+  min-width: 0;
+}
+.cf-report-date-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.cf-report-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 220px;
+  font-weight: 600;
+}
+.cf-report-filter-field .in {
+  width: 100%;
+  min-width: 0;
+  max-width: 220px;
+}
+.cf-report-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cf-report-branch-field {
+  flex: 0 1 260px;
+  max-width: 260px;
+}
+.cf-report-branch-field .in {
+  max-width: 260px;
+}
+@media (max-width: 720px) {
+  .cf-report-filter-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 480px) {
+  .cf-report-date-range {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cf-report-filter-field,
+  .cf-report-filter-field .in,
+  .cf-report-branch-field,
+  .cf-report-branch-field .in {
+    max-width: none;
+  }
+  .cf-report-branch-field,
+  .cf-report-filter-run {
+    width: 100%;
+  }
+  .cf-report-filter-run {
+    justify-content: center;
+  }
+}
+
 @media (max-width: 900px) {
   #pg.reports-center-page {
     height: calc(100dvh - 50px);

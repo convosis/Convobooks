@@ -5416,36 +5416,13 @@ def balance_sheet_report(as_of_date=None, org=None, business_location=None):
     }
 
 def cash_flow_report(start, end, org=None, business_location=None):
-    """Direct and indirect cash flow statement."""
+    """Direct-method cash flow statement based on published general-ledger entries."""
     pnl = profit_and_loss_report(start, end, org=org, business_location=business_location)
-    net_income = pnl['net_profit']
+    from .cash_flow import calculate_cash_flow
 
-    rec_qs = PaymentReceived.objects.filter(organization=org, date__range=(start, end)) if org else PaymentReceived.objects.none()
-    made_qs = PaymentMade.objects.filter(organization=org, date__range=(start, end)) if org else PaymentMade.objects.none()
-    exp_qs = Expense.objects.filter(organization=org, date__range=(start, end)) if org else Expense.objects.none()
-    if business_location:
-        rec_qs = rec_qs.filter(business_location=business_location)
-        made_qs = made_qs.filter(business_location=business_location)
-        exp_qs = exp_qs.filter(business_location=business_location)
-
-    inflows = rec_qs.aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
-    outflows_bills = made_qs.aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
-    outflows_exp = exp_qs.aggregate(s=Sum('total'))['s'] or Decimal('0.00')
-
-    operating_net = inflows - outflows_bills - outflows_exp
-
-    return {
-        'start': start,
-        'end': end,
-        'net_income': net_income,
-        'cash_receipts_from_customers': inflows,
-        'cash_paid_to_suppliers': outflows_bills,
-        'cash_paid_for_operating_expenses': outflows_exp,
-        'net_cash_from_operating_activities': operating_net,
-        'investing_activities': Decimal('0.00'),
-        'financing_activities': Decimal('0.00'),
-        'net_change_in_cash': operating_net
-    }
+    data = calculate_cash_flow(start, end, org, business_location)
+    data['net_income'] = pnl['net_profit']
+    return data
 
 def gstr1_report(start, end, org=None):
     """

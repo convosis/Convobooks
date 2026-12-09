@@ -406,19 +406,11 @@ function drawNav(cur) {
     const hasSub = visibleCh && visibleCh.length > 0;
     const isAct = normCur === k || normCur.startsWith(k + '/');
     const isOpen = openG.includes(k);
-    return `${i === 11 ? '<div class="sec">APPS</div>' : ''}<div class="ni ${isOpen ? 'open' : ''} ${isAct ? 'act' : ''}"><button type="button" data-g="${k}" aria-expanded="${isOpen}"><div class="nav-pastel-icon ${PASTEL[k] || 'icon-sky'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${IC[k]}"/></svg></div><span class="lb">${esc(l)}</span>${k === 'home' ? '<span class="pastel-chip chip-sky">Live</span>' : ''}${hasSub ? `<span class="ar-btn" data-toggle-g="${k}" title="Toggle submenu" aria-label="Toggle submenu"><svg class="ar" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></span>` : ''}</button>${hasSub ? `<div class="ch">${visibleCh.map((c, cIdx) => {
+    return `${i === 11 ? '<div class="sec">APPS</div>' : ''}<div class="ni ${isOpen ? 'open' : ''} ${isAct ? 'act' : ''}"><button type="button" data-g="${k}" aria-expanded="${isOpen}"><div class="nav-pastel-icon ${PASTEL[k] || 'icon-sky'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${IC[k]}"/></svg></div><span class="lb">${esc(l)}</span>${k === 'home' ? '<span class="pastel-chip chip-sky">Live</span>' : ''}${hasSub ? `<span class="ar-btn" data-toggle-g="${k}" title="Toggle submenu" aria-label="Toggle submenu"><svg class="ar" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></span>` : ''}</button>${hasSub ? `<div class="ch">${visibleCh.map(c => {
       const target = k + '/' + slug(c);
       const subActive = isNavSubActive(normCur, target);
       const hasAdd = Boolean(getNavAddAction(k, c));
-      let categoryHeader = '';
-      if (k === 'reports') {
-        if (cIdx === 0) {
-          categoryHeader = `<div style="padding:6px 14px 2px;font-size:10px;font-weight:700;letter-spacing:0.05em;color:var(--mu);text-transform:uppercase;display:flex;align-items:center;gap:6px;"><span class="pastel-chip chip-sky" style="font-size:9px;padding:1px 5px;">Reporting</span> Stock & Inventory</div>`;
-        } else if (c === 'Reports Center') {
-          categoryHeader = `<div style="padding:8px 14px 2px;font-size:10px;font-weight:700;letter-spacing:0.05em;color:var(--mu);text-transform:uppercase;">Financial & Tax</div>`;
-        }
-      }
-      return `${categoryHeader}<a href="#/${target}" class="${subActive ? 'on' : ''}" ${subActive ? 'aria-current="page"' : ''}><span class="nav-sub-label">${esc(c)}</span>${hasAdd ? `<span class="nav-add-btn" data-nav-add="${target}" title="New ${esc(c)}" aria-label="New ${esc(c)}">+</span>` : ''}</a>`;
+      return `<a href="#/${target}" class="${subActive ? 'on' : ''}" ${subActive ? 'aria-current="page"' : ''}><span class="nav-sub-label">${esc(c)}</span>${hasAdd ? `<span class="nav-add-btn" data-nav-add="${target}" title="New ${esc(c)}" aria-label="New ${esc(c)}">+</span>` : ''}</a>`;
     }).join('')}</div>` : ''}</div>`;
 
   }).join('');

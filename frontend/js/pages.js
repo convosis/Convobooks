@@ -10801,6 +10801,7 @@ async function balanceSheetPage(root) {
 
 async function cashFlowPage(root) {
   PAGE.reload = () => cashFlowPage(root);
+  const fiscalStartYear = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
   root.innerHTML = `
     <div class="bc">Home / Reports / Cash Flow</div>
     <div class="hd">
@@ -10810,42 +10811,113 @@ async function cashFlowPage(root) {
         <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
       </div>
     </div>
-    <div class="card" style="margin-top:14px;padding:12px 16px;">
-      <label for="cf-business-location" style="font-weight:600;">Branch:</label>
-      <select class="in" id="cf-business-location" style="max-width:260px;margin-left:8px;"><option value="">All branches</option></select>
+    <div class="card cf-report-filter-card">
+      <div class="cf-report-filter-layout">
+        <div class="cf-report-date-range">
+          <label class="cf-report-filter-field" for="cf-start">From
+            <input class="in" type="date" id="cf-start" value="${fiscalStartYear}-04-01">
+          </label>
+          <label class="cf-report-filter-field" for="cf-end">To
+            <input class="in" type="date" id="cf-end" value="${APP.today}">
+          </label>
+        </div>
+        <div class="cf-report-actions">
+          <label class="cf-report-filter-field cf-report-branch-field" for="cf-business-location">Branch
+            <select class="in" id="cf-business-location"><option value="">All branches</option></select>
+          </label>
+          <button type="button" class="btn p cf-report-filter-run" id="cf-run-btn">Run Report</button>
+        </div>
+      </div>
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="cf-container">${spinner}</div>
   `;
   const cfExp = $('#cf-export-csv', root);
-  if (cfExp) cfExp.addEventListener('click', () => exportTableToCsv($('#cf-container', root), `cash_flow_${iso(new Date())}.csv`));
+  let appliedFilters = null;
+  cfExp.disabled = true;
+  cfExp.addEventListener('click', () => {
+    if (!appliedFilters) return;
+    const branchSuffix = appliedFilters.branchId ? `_branch_${appliedFilters.branchId}` : '';
+    exportTableToCsv(
+      $('#cf-container', root),
+      `cash_flow_${appliedFilters.start}_${appliedFilters.end}${branchSuffix}.csv`
+    );
+  });
+  let generation = 0;
+  async function loadCashFlow() {
+    const currentGeneration = ++generation;
+    const start = $('#cf-start', root).value;
+    const end = $('#cf-end', root).value;
+    if (start && end && start > end) {
+      appliedFilters = null;
+      cfExp.disabled = true;
+      $('#cf-container', root).innerHTML = errBox('Start date must not be after end date.', true);
+      return;
+    }
+
+    appliedFilters = null;
+    cfExp.disabled = true;
+    $('#cf-container', root).innerHTML = spinner;
+    const params = new URLSearchParams({ start, end });
+    const branchId = APP.reportBusinessLocationFilters?.['cash-flow'] || '';
+    if (branchId) params.set('branch_id', branchId);
+    try {
+      const res = await api(`reports/cash-flow/?${params.toString()}`);
+      if (!root.isConnected || currentGeneration !== generation) return;
+      const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+      const warningRows = warnings.map((warning) => {
+        const count = warning.count
+          ? ` (${warning.count} journal${warning.count === 1 ? '' : 's'})`
+          : '';
+        const branchBalances = warning.opening_balance != null
+          ? ` Opening balance: ${inr(warning.opening_balance)}; period movement: ${inr(warning.period_change || 0)}.`
+          : '';
+        const warningAmount = warning.amount != null ? ` Amount: ${inr(warning.amount)}.` : '';
+        return `<tr><td colspan="2"><b>Warning:</b> ${esc(warning.message || '')}${esc(count)}${esc(branchBalances)}${esc(warningAmount)}</td></tr>`;
+      }).join('');
+      const branchName = $('#cf-business-location', root).selectedOptions[0]?.textContent || 'All branches';
+      $('#cf-container', root).innerHTML = `
+        <div class="sub cf-report-period" style="margin-bottom:10px;">${esc(start)} to ${esc(end)} | ${esc(branchName)}</div>
+        <table style="width:100%;">
+          <thead><tr><th>Cash Flow Activity</th><th class="r">Amount (₹)</th></tr></thead>
+          <tbody>
+            <tr><td>Opening Cash and Cash Equivalents</td><td class="r">${inr(res.opening_cash_balance || 0)}</td></tr>
+            <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Cash Flow from Operating Activities</b></td></tr>
+            <tr><td style="padding-left:24px;">Net Inflow from Customers (Receipts)</td><td class="r">${inr(res.cash_receipts_from_customers || 0)}</td></tr>
+            <tr><td style="padding-left:24px;">Payments to Vendors</td><td class="r">-${inr(res.cash_paid_to_suppliers || 0)}</td></tr>
+            <tr><td style="padding-left:24px;">Operating Expenses and Reimbursements</td><td class="r">-${inr(res.cash_paid_for_operating_expenses || 0)}</td></tr>
+            <tr><td style="padding-left:24px;">Other Operating Activities</td><td class="r">${inr(res.other_operating_activities || 0)}</td></tr>
+            <tr style="font-weight:600;"><td style="padding-left:12px;">Net Cash from Operating Activities</td><td class="r" style="color:var(--accent);">${inr(res.net_cash_from_operating_activities || 0)}</td></tr>
+            <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Cash Flow from Investing Activities</b></td></tr>
+            <tr><td style="padding-left:24px;">Net Cash from Investing Activities</td><td class="r">${inr(res.investing_activities || 0)}</td></tr>
+            <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Cash Flow from Financing Activities</b></td></tr>
+            <tr><td style="padding-left:24px;">Net Cash from Financing Activities</td><td class="r">${inr(res.financing_activities || 0)}</td></tr>
+            <tr style="font-weight:600;"><td>Net Cash Flows from Operating, Investing and Financing Activities</td><td class="r">${inr(res.classified_net_cash_flow || 0)}</td></tr>
+            ${Number(res.unclassified_cash_movements || 0) !== 0 ? `<tr><td>Unclassified Cash Movements</td><td class="r">${inr(res.unclassified_cash_movements)}</td></tr>` : ''}
+            <tr><td>Effect of Exchange Rate Changes</td><td class="r">${inr(res.exchange_rate_effects || 0)}</td></tr>
+            <tr style="font-weight:700;border-top:1px solid var(--bd-glass-subtle);"><td>Net Change in Cash and Cash Equivalents</td><td class="r">${inr(res.net_change_in_cash || 0)}</td></tr>
+            <tr><td>Closing Cash and Cash Equivalents</td><td class="r">${inr(res.closing_cash_balance || 0)}</td></tr>
+            <tr><td>Reconciliation Difference</td><td class="r">${inr(res.reconciliation_difference || 0)}</td></tr>
+            ${warningRows}
+          </tbody>
+        </table>
+      `;
+      appliedFilters = { start, end, branchId };
+      cfExp.disabled = false;
+    } catch (error) {
+      if (currentGeneration === generation) {
+        $('#cf-container', root).innerHTML = errBox(error.message, true);
+      }
+    }
+  }
+  $('#cf-run-btn', root).addEventListener('click', loadCashFlow);
   try {
     await populateReportBusinessLocationFilter(
-      $('#cf-business-location', root), 'cash-flow', () => PAGE.reload()
+      $('#cf-business-location', root), 'cash-flow', loadCashFlow
     );
-    const locationQuery = reportBusinessLocationQuery('cash-flow');
-    const res = await api(`reports/cash-flow/${locationQuery ? `?${locationQuery}` : ''}`);
-    if (!root.isConnected) return;
-    $('#cf-container', root).innerHTML = `
-      <table style="width:100%;">
-        <thead><tr><th>Cash Flow Activity</th><th class="r">Amount (₹)</th></tr></thead>
-        <tbody>
-          <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Cash Flow from Operating Activities</b></td></tr>
-          <tr><td style="padding-left:24px;">Net Inflow from Customers (Receipts)</td><td class="r">${inr(res.operating_inflows || 0)}</td></tr>
-          <tr><td style="padding-left:24px;">Payments to Vendors & Direct Costs</td><td class="r">-${inr(res.operating_outflows || 0)}</td></tr>
-          <tr style="font-weight:600;"><td style="padding-left:12px;">Net Cash from Operating Activities</td><td class="r" style="color:var(--accent);">${inr(res.net_operating || 0)}</td></tr>
-
-          <tr style="background:var(--surface-glass-subtle);"><td colspan="2"><b>Cash Flow from Financing & Transfers</b></td></tr>
-          <tr><td style="padding-left:24px;">Owner Contributions & Banking Adjustments</td><td class="r">${inr(res.financing || 0)}</td></tr>
-        </tbody>
-        <tfoot>
-          <tr style="font-size:16px;font-weight:700;border-top:2px solid var(--bd);">
-            <td>Net Change in Cash and Cash Equivalents</td>
-            <td class="r" style="color:var(--up);">${inr(res.net_cash_flow || 0)}</td>
-          </tr>
-        </tfoot>
-      </table>
-    `;
-  } catch (e) { $('#cf-container', root).innerHTML = errBox(e.message, true); }
+    if (root.isConnected) await loadCashFlow();
+  } catch (error) {
+    if (root.isConnected) $('#cf-container', root).innerHTML = errBox(error.message, true);
+  }
 }
 
 function reportsCenterPage(root) {

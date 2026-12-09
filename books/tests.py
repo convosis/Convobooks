@@ -31,7 +31,7 @@ from books.models import (
     Bill, BusinessLocation, CreditNote, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
     LockDate, Organization, CommunicationEvent, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
     UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone, SalesOrder,
-    CurrencySetting, ExchangeRate,
+    CurrencySetting, ExchangeRate, FixedAsset,
     ProjectTask, TimeLog, CustomAccountView, Budget, CustomField
 )
 
@@ -104,6 +104,322 @@ class BaseAccountingTestCase(TestCase):
             bank_balance=Decimal('100000.00'),
             gl_account=self.gl_cash
         )
+
+class CashFlowReportFilteringTests(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        from books.models import Branch
+
+        self.branch = Branch.objects.create(organization=self.org, name='Cash Flow Branch')
+        self.client.force_login(self.admin_user)
+
+    @patch('books.services.cash_flow_report')
+    def test_api_passes_date_ranges_and_branch_to_existing_report_service(self, report):
+        report.return_value = {'net_change_in_cash': Decimal('0.00')}
+        ranges = [
+            (date(2026, 4, 1), date(2026, 4, 1)),
+            (date(2026, 4, 1), date(2026, 4, 30)),
+            (date(2026, 4, 1), date(2026, 6, 30)),
+            (date(2026, 4, 1), date(2027, 3, 31)),
+        ]
+
+        for start, end in ranges:
+            with self.subTest(start=start, end=end):
+                response = self.client.get('/api/reports/cash-flow/', {
+                    'start': start.isoformat(),
+                    'end': end.isoformat(),
+                    'branch_id': self.branch.pk,
+                })
+                self.assertEqual(response.status_code, 200, response.content)
+
+        self.assertEqual(report.call_count, len(ranges))
+        for call_args, (start, end) in zip(report.call_args_list, ranges):
+            args, kwargs = call_args
+            self.assertEqual(args, (start, end))
+            self.assertEqual(kwargs, {'org': self.org, 'business_location': self.branch})
+
+        all_branches = self.client.get('/api/reports/cash-flow/', {
+            'start': '2026-04-01',
+            'end': '2026-04-30',
+        })
+        self.assertEqual(all_branches.status_code, 200, all_branches.content)
+        self.assertEqual(report.call_args.kwargs['business_location'], None)
+
+    @patch('books.services.cash_flow_report')
+    def test_api_rejects_reversed_date_range_before_report_calculation(self, report):
+        response = self.client.get('/api/reports/cash-flow/', {
+            'start': '2026-04-30',
+            'end': '2026-04-01',
+            'branch_id': self.branch.pk,
+        })
+        self.assertEqual(response.status_code, 400, response.content)
+        report.assert_not_called()
+
+
+class CashFlowLedgerCalculationTests(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        from books.cash_flow import calculate_cash_flow
+
+        self.calculate_cash_flow = calculate_cash_flow
+        self.start = date(2026, 4, 1)
+        self.end = date(2026, 4, 30)
+        self.cash = Account.objects.create(
+            organization=self.org, code='1100', name='Cash on hand',
+            account_type=Account.ASSET, sub_type='cash',
+        )
+        self.bank = Account.objects.create(
+            organization=self.org, code='1110', name='Operating bank',
+            account_type=Account.ASSET, sub_type='bank',
+        )
+
+    def add_account(self, code, name, account_type, sub_type):
+        return Account.objects.create(
+            organization=self.org, code=code, name=name,
+            account_type=account_type, sub_type=sub_type,
+        )
+
+    def add_journal(self, number, entry_type, journal_date, lines, status='published',
+                    currency='INR', business_location=None):
+        journal = Journal.objects.create(
+            organization=self.org, number=number, date=journal_date,
+            entry_type=entry_type, status=status, currency=currency,
+            business_location=business_location,
+        )
+        JournalItem.objects.bulk_create([
+            JournalItem(
+                journal=journal, account=account,
+                debit=debit, credit=credit,
+            )
+            for account, debit, credit in lines
+        ])
+        return journal
+
+    def test_published_ledger_flows_reconcile_and_transfers_are_eliminated(self):
+        receivable = self.add_account('1120', 'Trade receivables', Account.ASSET, 'accounts_receivable')
+        payable = self.add_account('2100', 'Trade payables', Account.LIABILITY, 'accounts_payable')
+        expense = self.add_account('6100', 'Operating expenses', Account.EXPENSE, 'operating_expense')
+        fixed_asset = self.add_account('1500', 'Equipment', Account.ASSET, 'fixed_asset')
+        loan = self.add_account('2500', 'Long-term loan', Account.LIABILITY, 'long_term_liability')
+        equity = self.add_account('3100', 'Owner equity', Account.EQUITY, 'equity')
+        unknown = self.add_account('1190', 'Other current asset', Account.ASSET, 'current_asset')
+        fx_income = self.add_account('4900', 'Other income', Account.INCOME, 'other_income')
+
+        self.add_journal(
+            'OPEN-1', 'manual', date(2026, 3, 31),
+            [(self.cash, Decimal('500.00'), Decimal('0.00')),
+             (equity, Decimal('0.00'), Decimal('500.00'))],
+        )
+        self.add_journal(
+            'RECEIPT-1', 'payment_in', self.start,
+            [(self.cash, Decimal('100.00'), Decimal('0.00')),
+             (receivable, Decimal('0.00'), Decimal('100.00'))],
+        )
+        self.add_journal(
+            'PAYMENT-1', 'payment_out', self.start + timedelta(days=1),
+            [(payable, Decimal('40.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('40.00'))],
+        )
+        self.add_journal(
+            'EXPENSE-1', 'expense', self.start + timedelta(days=2),
+            [(expense, Decimal('10.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('10.00'))],
+        )
+        self.add_journal(
+            'ASSET-1', 'manual', self.start + timedelta(days=3),
+            [(fixed_asset, Decimal('25.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('25.00'))],
+        )
+        self.add_journal(
+            'LOAN-1', 'manual', self.start + timedelta(days=4),
+            [(self.cash, Decimal('50.00'), Decimal('0.00')),
+             (loan, Decimal('0.00'), Decimal('50.00'))],
+        )
+        self.add_journal(
+            'TRANSFER-1', 'transfer', self.start + timedelta(days=5),
+            [(self.bank, Decimal('20.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('20.00'))],
+        )
+        accumulated_depreciation = self.add_account(
+            '1590', 'Accumulated depreciation', Account.ASSET, 'fixed_asset',
+        )
+        self.add_journal(
+            'ASSET-SALE-1', 'fixed_asset_disposal', self.start + timedelta(days=6),
+            [(self.cash, Decimal('15.00'), Decimal('0.00')),
+             (accumulated_depreciation, Decimal('5.00'), Decimal('0.00')),
+             (fixed_asset, Decimal('0.00'), Decimal('20.00'))],
+        )
+        self.add_journal(
+            'FX-1', 'currency_adjustment', self.start + timedelta(days=7),
+            [(self.cash, Decimal('2.00'), Decimal('0.00')),
+             (fx_income, Decimal('0.00'), Decimal('2.00'))],
+        )
+        self.add_journal(
+            'UNKNOWN-1', 'manual', self.start + timedelta(days=8),
+            [(unknown, Decimal('5.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('5.00'))],
+        )
+        self.add_journal(
+            'DRAFT-1', 'manual', self.start + timedelta(days=9),
+            [(self.cash, Decimal('999.00'), Decimal('0.00')),
+             (equity, Decimal('0.00'), Decimal('999.00'))],
+            status='draft',
+        )
+
+        report = self.calculate_cash_flow(self.start, self.end, self.org)
+
+        self.assertEqual(report['opening_cash_balance'], Decimal('500.00'))
+        self.assertEqual(report['closing_cash_balance'], Decimal('587.00'))
+        self.assertEqual(report['net_cash_from_operating_activities'], Decimal('50.00'))
+        self.assertEqual(report['investing_activities'], Decimal('-10.00'))
+        self.assertEqual(report['financing_activities'], Decimal('50.00'))
+        self.assertEqual(report['exchange_rate_effects'], Decimal('2.00'))
+        self.assertEqual(report['unclassified_cash_movements'], Decimal('-5.00'))
+        self.assertEqual(report['net_change_in_cash'], Decimal('87.00'))
+        self.assertEqual(report['reconciliation_difference'], Decimal('0.00'))
+        self.assertEqual(report['cash_receipts_from_customers'], Decimal('100.00'))
+        self.assertEqual(report['cash_paid_to_suppliers'], Decimal('40.00'))
+        self.assertEqual(report['cash_paid_for_operating_expenses'], Decimal('10.00'))
+        self.assertEqual(report['unclassified_journals'][0]['journal_number'], 'UNKNOWN-1')
+
+        trial_balance = services.trial_balance_report(self.end, org=self.org)
+        cash_account_ids = {self.cash.pk, self.bank.pk, self.gl_cash.pk}
+        ledger_cash = sum(
+            (row['net'] for row in trial_balance['accounts'] if row['id'] in cash_account_ids),
+            Decimal('0.00'),
+        )
+        balance_sheet = services.balance_sheet_report(self.end, org=self.org)
+        balance_sheet_cash = sum(
+            (row['amount'] for row in balance_sheet['assets'] if row['code'] in {'1100', '1110', '1010'}),
+            Decimal('0.00'),
+        )
+        self.assertEqual(report['closing_cash_balance'], ledger_cash)
+        self.assertEqual(report['closing_cash_balance'], balance_sheet_cash)
+
+    def test_posted_reversal_is_included_in_its_posting_period(self):
+        receivable = self.add_account(
+            '1120', 'Trade receivables', Account.ASSET, 'accounts_receivable',
+        )
+        self.add_journal(
+            'REVERSAL-ORIGINAL', 'payment_in', self.start,
+            [(self.cash, Decimal('25.00'), Decimal('0.00')),
+             (receivable, Decimal('0.00'), Decimal('25.00'))],
+        )
+        self.add_journal(
+            'REVERSAL-POSTED', 'payment_in', self.start + timedelta(days=1),
+            [(receivable, Decimal('25.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('25.00'))],
+        )
+
+        report = self.calculate_cash_flow(self.start, self.end, self.org)
+
+        self.assertEqual(report['cash_receipts_from_customers'], Decimal('0.00'))
+        self.assertEqual(report['net_cash_from_operating_activities'], Decimal('0.00'))
+        self.assertEqual(report['net_change_in_cash'], Decimal('0.00'))
+
+    def test_branch_report_excludes_unassigned_cash_and_warns(self):
+        from books.models import Branch
+
+        branch = Branch.objects.create(organization=self.org, name='Cash Flow Branch')
+        equity = self.add_account('3100', 'Owner equity', Account.EQUITY, 'equity')
+        self.add_journal(
+            'BR-OPEN', 'manual', date(2026, 3, 31),
+            [(self.cash, Decimal('200.00'), Decimal('0.00')),
+             (equity, Decimal('0.00'), Decimal('200.00'))],
+            business_location=branch,
+        )
+        self.add_journal(
+            'UNASSIGNED', 'manual', self.start,
+            [(self.cash, Decimal('75.00'), Decimal('0.00')),
+             (equity, Decimal('0.00'), Decimal('75.00'))],
+        )
+        self.add_journal(
+            'BR-RECEIPT', 'payment_in', self.start + timedelta(days=1),
+            [(self.cash, Decimal('30.00'), Decimal('0.00')),
+             (self.gl_ar, Decimal('0.00'), Decimal('30.00'))],
+            business_location=branch,
+        )
+        BankTransfer.objects.create(
+            organization=self.org,
+            number='UNASSIGNED-TXF',
+            from_account=self.bank_hdfc,
+            to_account=self.bank_icici,
+            date=self.start,
+            amount=Decimal('15.00'),
+        )
+
+        report = self.calculate_cash_flow(self.start, self.end, self.org, branch)
+
+        self.assertEqual(report['opening_cash_balance'], Decimal('200.00'))
+        self.assertEqual(report['closing_cash_balance'], Decimal('230.00'))
+        self.assertEqual(report['net_cash_from_operating_activities'], Decimal('30.00'))
+        warning = next(item for item in report['warnings'] if item['code'] == 'unassigned_branch_cash')
+        self.assertEqual(warning['period_change'], Decimal('75.00'))
+        transfer_warning = next(
+            item for item in report['warnings'] if item['code'] == 'unassigned_branch_transfers'
+        )
+        self.assertEqual(transfer_warning['amount'], Decimal('15.00'))
+
+    def test_fixed_asset_register_without_journal_link_is_flagged(self):
+        FixedAsset.objects.create(
+            organization=self.org,
+            name='Unlinked asset',
+            code='ASSET-UNLINKED',
+            category='Equipment',
+            purchase_date=self.start,
+            purchase_cost=Decimal('100.00'),
+            book_value=Decimal('100.00'),
+        )
+
+        report = self.calculate_cash_flow(self.start, self.end, self.org)
+
+        warning = next(
+            item for item in report['warnings']
+            if item['code'] == 'fixed_asset_register_not_linked'
+        )
+        self.assertEqual(warning['count'], 1)
+
+    def test_foreign_currency_cash_journal_is_reported_as_unsupported(self):
+        loan = self.add_account('2500', 'Long-term loan', Account.LIABILITY, 'long_term_liability')
+        self.add_journal(
+            'USD-1', 'manual', self.start,
+            [(self.cash, Decimal('10.00'), Decimal('0.00')),
+             (loan, Decimal('0.00'), Decimal('10.00'))],
+            currency='USD',
+        )
+
+        report = self.calculate_cash_flow(self.start, self.end, self.org)
+
+        self.assertEqual(report['financing_activities'], Decimal('10.00'))
+        self.assertEqual(report['foreign_currency_journals'][0]['currency'], 'USD')
+        self.assertIn(
+            'foreign_currency_without_cash_flow_rate',
+            {item['code'] for item in report['warnings']},
+        )
+
+    def test_api_returns_cash_flow_values_from_published_ledger_entries(self):
+        from django.test import Client
+
+        self.add_journal(
+            'API-RECEIPT', 'payment_in', self.start,
+            [(self.cash, Decimal('45.00'), Decimal('0.00')),
+             (self.gl_ar, Decimal('0.00'), Decimal('45.00'))],
+        )
+        client = Client()
+        client.force_login(self.admin_user)
+
+        response = client.get('/api/reports/cash-flow/', {
+            'start': self.start.isoformat(),
+            'end': self.end.isoformat(),
+        })
+
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()
+        self.assertEqual(Decimal(data['cash_receipts_from_customers']), Decimal('45.00'))
+        self.assertEqual(Decimal(data['net_cash_from_operating_activities']), Decimal('45.00'))
+        self.assertEqual(Decimal(data['opening_cash_balance']), Decimal('0.00'))
+        self.assertEqual(Decimal(data['closing_cash_balance']), Decimal('45.00'))
+        self.assertEqual(Decimal(data['reconciliation_difference']), Decimal('0.00'))
 
 
 class ApiErrorSanitizationTests(BaseAccountingTestCase):
