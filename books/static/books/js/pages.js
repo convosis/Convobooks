@@ -15633,7 +15633,7 @@ async function stockInHandReportPage(root) {
       </div>
     </div>
 
-    <div class="card" style="margin-top:14px;padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--bg-subtle, #f8fafc);">
+    <div class="card stock-in-hand-filter-row" style="margin-top:14px;padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--bg-subtle, #f8fafc);">
       <div style="display:flex;align-items:center;gap:6px;">
         <label style="font-size:12px;font-weight:600;color:var(--tx-muted);">Warehouse:</label>
         <select class="in" id="rep-wh" style="width:160px;">
@@ -15641,7 +15641,7 @@ async function stockInHandReportPage(root) {
           ${warehouses.map(w => `<option value="${esc(w.code)}">${esc(w.code)} - ${esc(w.name)}</option>`).join('')}
         </select>
       </div>
-      <div style="flex:1;min-width:200px;">
+      <div class="stock-in-hand-filter-search">
         <input class="in" type="search" id="rep-search" placeholder="Search product name, SKU, warehouse…">
       </div>
       <button class="btn p" id="rep-apply" type="button">Apply Filter</button>

@@ -719,9 +719,28 @@ body.modal-open {
 .cf-report-branch-field .in {
   max-width: 260px;
 }
+.stock-in-hand-filter-row {
+  min-width: 0;
+}
+.stock-in-hand-filter-search {
+  flex: 0 1 480px;
+  min-width: 220px;
+  max-width: 500px;
+}
+.stock-in-hand-filter-search .in {
+  width: 100%;
+  min-width: 0;
+}
 @media (max-width: 720px) {
   .cf-report-filter-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .stock-in-hand-filter-search {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: none;
   }
 }
 @media (max-width: 480px) {
