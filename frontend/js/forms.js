@@ -1280,6 +1280,18 @@ function setupSearchableSelect(selectEl, { placeholder = 'Search or select…', 
 }
 window.setupSearchableSelect = setupSearchableSelect;
 
+function searchableCustomerOptionHtml(customer, selectedId = '') {
+  const searchText = [
+    customer.name,
+    customer.company,
+    customer.code,
+    customer.email,
+    customer.phone,
+    customer.mobile,
+  ].filter(Boolean).join(' ');
+  return `<option value="${esc(customer.id)}" data-phone="${esc(customer.phone || '')}" data-email="${esc(customer.email || '')}" data-code="${esc(customer.code || '')}" data-search="${esc(searchText)}" ${String(selectedId) === String(customer.id) ? 'selected' : ''}>${esc(customer.name || customer.company || '')}</option>`;
+}
+
 if (typeof document !== 'undefined') {
   document.addEventListener('focusin', e => {
     if (e.target && e.target.tagName === 'SELECT') {
@@ -2522,7 +2534,8 @@ async function partyForm(kind, id, onDone, onCancel) {
     value && value.toLowerCase().includes(configuredOrgState)
   );
   const configuredOrgPlace = configuredOrgStateOption ? configuredOrgStateOption[0] : '';
-  const r = id ? await api(`${kind}/${id}/`) : {
+  const [r, customerCustomFieldResponse] = await Promise.all([
+    id ? api(`${kind}/${id}/`) : Promise.resolve({
     customer_type: 'business',
     currency: 'INR',
     payment_terms: 30,
@@ -2537,13 +2550,24 @@ async function partyForm(kind, id, onDone, onCancel) {
     contact_persons_data: [],
     custom_fields_data: {},
     documents_data: []
-  };
+    }),
+    isCust ? api('custom-fields/?module=customers&page_size=100') : Promise.resolve([]),
+  ]);
+  const configuredCustomerFields = Array.isArray(customerCustomFieldResponse)
+    ? customerCustomFieldResponse
+    : (customerCustomFieldResponse && Array.isArray(customerCustomFieldResponse.results)
+      ? customerCustomFieldResponse.results
+      : []);
+  const configuredCustomerFieldNames = new Set(configuredCustomerFields.map(field => field.name));
+  const configuredCustomerFieldLabels = new Set(configuredCustomerFields.map(field => field.label));
   const hasLegacyVendorTreatment = !isCust && r.gst_treatment
     && !GST_TREATMENT_OPTIONS_VENDOR.some(([value]) => value === r.gst_treatment);
 
   let contactPersonsList = Array.isArray(r.contact_persons_data) ? [...r.contact_persons_data] : [];
   let customFieldsList = r.custom_fields_data && typeof r.custom_fields_data === 'object'
-    ? Object.entries(r.custom_fields_data).map(([k, v]) => ({ label: k, value: v }))
+    ? Object.entries(r.custom_fields_data)
+      .filter(([key]) => !isCust || (!configuredCustomerFieldNames.has(key) && !configuredCustomerFieldLabels.has(key)))
+      .map(([k, v]) => ({ label: k, value: v }))
     : [];
   let documentsList = Array.isArray(r.documents_data) ? [...r.documents_data] : [];
 
@@ -2990,6 +3014,7 @@ async function partyForm(kind, id, onDone, onCancel) {
         ` : ''}
 
         <div class="party-tab-pane" id="tab_custom_fields">
+          ${isCust ? '<div id="configured_custom_fields_container"></div>' : ''}
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
             <div class="sub" style="font-size:12px;">Add custom key-value metadata properties for this account.</div>
             <button type="button" class="btn" id="btn_add_custom_field" style="font-size:12px;">+ Add Custom Field</button>
@@ -3545,6 +3570,40 @@ async function partyForm(kind, id, onDone, onCancel) {
       renderContacts();
 
       const cfContainer = $('#custom_fields_container', modal.el);
+      if (isCust) {
+        const configuredContainer = $('#configured_custom_fields_container', modal.el);
+        configuredContainer.innerHTML = configuredCustomerFields
+          .filter(field => field.active !== false && field.form_visible !== false && !field.hidden)
+          .map(field => {
+            const rawDefault = field.default_value;
+            const defaultValue = rawDefault && typeof rawDefault === 'object'
+              ? (rawDefault.value ?? '')
+              : (rawDefault ?? '');
+            const value = r.custom_fields_data?.[field.name]
+              ?? r.custom_fields_data?.[field.label]
+              ?? defaultValue;
+            const required = field.required ? 'required aria-required="true"' : '';
+            const readOnly = field.read_only ? 'disabled' : '';
+            const inputName = `cf__${field.name}`;
+            let control;
+            if (field.field_type === 'select') {
+              const options = String(field.options || '').split(',').map(option => option.trim()).filter(Boolean);
+              control = `<select class="in party-configured-custom-field" id="party-cf-${esc(field.name)}" name="${esc(inputName)}" data-custom-field="${esc(field.name)}" ${required} ${readOnly}>
+                <option value="">Select…</option>
+                ${options.map(option => `<option value="${esc(option)}" ${String(value) === option ? 'selected' : ''}>${esc(option)}</option>`).join('')}
+              </select>`;
+            } else if (field.field_type === 'checkbox') {
+              control = `<input type="checkbox" class="party-configured-custom-field" id="party-cf-${esc(field.name)}" name="${esc(inputName)}" data-custom-field="${esc(field.name)}" ${value === true || value === 'true' ? 'checked' : ''} ${required} ${readOnly}>`;
+            } else {
+              const type = ['text', 'number', 'date'].includes(field.field_type) ? field.field_type : 'text';
+              control = `<input class="in party-configured-custom-field" type="${type}" id="party-cf-${esc(field.name)}" name="${esc(inputName)}" data-custom-field="${esc(field.name)}" value="${esc(value)}" ${required} ${field.read_only ? 'readonly' : ''}>`;
+            }
+            return `<div class="zb-form-row">
+              <label class="zb-form-label ${field.required ? 'required' : ''}" for="party-cf-${esc(field.name)}">${esc(field.label)}${field.required ? '<span class="rq">*</span>' : ''}</label>
+              <div class="zb-form-ctrl">${control}<div class="er" data-err="${esc(inputName)}"></div></div>
+            </div>`;
+          }).join('');
+      }
       const renderCustomFields = () => {
         if (!customFieldsList.length) {
           cfContainer.innerHTML = '<div class="sub" style="padding:8px 0;font-size:12px;">No custom fields defined.</div>';
@@ -3618,7 +3677,7 @@ async function partyForm(kind, id, onDone, onCancel) {
       });
       renderDocs();
     },
-    onSubmit: async d => {
+    onSubmit: async (d, action, form) => {
       // DEF_CB_007 & DEF_CB_026: Validate Display Name
       const dispName = (d.name || '').trim();
       if (!dispName) {
@@ -3695,7 +3754,27 @@ async function partyForm(kind, id, onDone, onCancel) {
       customFieldsList.forEach(cf => {
         if (cf.label.trim()) cfMap[cf.label.trim()] = (cf.value || '').trim();
       });
-      d.custom_fields_data = cfMap;
+      const configuredValues = Object.fromEntries($$('.party-configured-custom-field', form).map(input => [
+        input.dataset.customField,
+        input.type === 'checkbox' ? input.checked : input.value
+      ]));
+      const missingCustomField = configuredCustomerFields.find(field => {
+        if (!field.required || !field.form_visible || field.hidden || field.active === false) return false;
+        const input = $$('.party-configured-custom-field', form)
+          .find(item => item.dataset.customField === field.name);
+        return input && (input.type === 'checkbox' ? !input.checked : !String(input.value || '').trim());
+      });
+      if (missingCustomField) {
+        const customFieldsTab = $('.party-tab-btn[data-tab="tab_custom_fields"]', form);
+        if (customFieldsTab) customFieldsTab.click();
+        const input = $$('.party-configured-custom-field', form)
+          .find(item => item.dataset.customField === missingCustomField.name);
+        input?.focus();
+        throw new ApiErr(400, {
+          [`cf__${missingCustomField.name}`]: `${missingCustomField.label} is required.`,
+        }, `${missingCustomField.label} is required.`);
+      }
+      d.custom_fields_data = { ...cfMap, ...configuredValues };
       d.documents_data = documentsList;
 
       d.notes = (d.notes || d.remarks || '').trim();
@@ -6861,7 +6940,7 @@ async function paymentReceivedForm(pre = {}) {
           <select class="in" id="pay-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
             <option value="">Select Customer…</option>
             <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-            ${customers.map(item => `<option value="${item.id}" ${String(customerId) === String(item.id) ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}
+            ${customers.map(item => searchableCustomerOptionHtml(item, customerId)).join('')}
           </select>
           <button type="button" class="btn p" id="btn-pay-cust-lookup" title="Search / Add Customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
             <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -7066,7 +7145,7 @@ async function paymentReceivedForm(pre = {}) {
           const freshCustomers = Array.isArray(fresh) ? fresh : (fresh.results || []);
           customers.splice(0, customers.length, ...freshCustomers);
           customerSelect.innerHTML = '<option value="">Select Customer…</option>' +
-            freshCustomers.map(item => `<option value="${item.id}">${esc(item.name)}</option>`).join('') +
+            freshCustomers.map(item => searchableCustomerOptionHtml(item)).join('') +
             '<option value="__new_customer__">+ Add New Customer…</option>';
           const newCustomer = freshCustomers.find(item => String(item.id) === String(added.id));
           if (newCustomer) {
@@ -11902,7 +11981,7 @@ async function challanModal(id) {
         <select class="in" id="dc-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
           <option value="">Search or select a customer…</option>
           <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-          ${custs.map(customer => `<option value="${customer.id}" data-phone="${esc(customer.phone || '')}" data-email="${esc(customer.email || '')}" ${String(o.customer_id || '') === String(customer.id) ? 'selected' : ''}>${esc(customer.name)}</option>`).join('')}
+          ${custs.map(customer => searchableCustomerOptionHtml(customer, o.customer_id || '')).join('')}
         </select>
         <button type="button" class="btn p" id="btn-dc-cust-lookup" title="Search customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
           <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -12125,8 +12204,9 @@ async function challanModal(id) {
         onNew: () => partyForm('customers', null, newCustomer => {
           if (!newCustomer || !newCustomer.id) return;
           custs.push(newCustomer);
-          customerSelect.add(new Option(newCustomer.name, newCustomer.id));
+          customerSelect.insertAdjacentHTML('beforeend', searchableCustomerOptionHtml(newCustomer, newCustomer.id));
           customerSelect.value = String(newCustomer.id);
+          customerSelect._searchableSync?.();
           customerSelect.dispatchEvent(new Event('change', { bubbles: true }));
         })
       });
@@ -12779,7 +12859,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     ? customFieldResponse
     : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
   const recLocations = Array.isArray(businessLocations) ? businessLocations : [];
-  const recBusinessLocationId = defaultBusinessLocationId(recLocations, rec?.business_location_id, !rec);
+  const recBusinessLocationId = rec ? String(rec.business_location_id || '') : '';
   const invoicePdfTemplates = Array.isArray(invoicePdfTemplateResponse?.templates)
     ? invoicePdfTemplateResponse.templates
     : [];
@@ -12880,7 +12960,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
               <select class="in" id="rec-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
                 <option value="">Search or type customer name...</option>
                 <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-                ${parties.map(p => `<option value="${p.id}" ${String(rCustomer) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${parties.map(p => searchableCustomerOptionHtml(p, rCustomer)).join('')}
               </select>
               <button type="button" class="btn p" id="btn-rec-cust-lookup" title="Search / Add Customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
                 <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -13168,6 +13248,13 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
 
   const form = $('#recurring-form-element', target);
   bindBusinessLocationSelection(form, '#rec-business-location', recLocations);
+  const recBranchSelect = $('#rec-business-location', form);
+  const recBranchLabel = $('#rec-business-location-label', form);
+  if (!rec && recLocations.length) {
+    recBranchSelect.required = true;
+    recBranchLabel?.classList.add('required');
+    if (recBranchLabel) recBranchLabel.textContent = 'Branch*';
+  }
   const tbody = $('#recurring-line-tbody', form);
   const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
   const stockTracker = initItemTableStockTracker(tbody, items, whList, () => calcRecTotals());
@@ -13181,6 +13268,19 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     partyType: 'customer',
     parties,
     rec
+  });
+  const recCustomerSelect = $('#rec-customer', form);
+  const addRecurringCustomer = newCust => {
+    if (!newCust || !newCust.id) return;
+    parties.push(newCust);
+    recCustomerSelect.insertAdjacentHTML('beforeend', searchableCustomerOptionHtml(newCust, newCust.id));
+    recCustomerSelect.value = String(newCust.id);
+    recCustomerSelect._searchableSync?.();
+    recCustomerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  setupSearchableSelect(recCustomerSelect, {
+    placeholder: 'Search customers by name, company, code, email, or phone…',
+    onNew: () => partyForm('customers', null, addRecurringCustomer)
   });
   initCustomFieldHelp(form, 'rec');
 
@@ -13440,19 +13540,8 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
   });
 
   $('#btn-rec-cust-lookup', form)?.addEventListener('click', () => {
-    partyForm('customers', null, newCust => {
-      if (newCust && newCust.id) {
-        parties.push(newCust);
-        const sel = $('#rec-customer', form);
-        sel.insertAdjacentHTML('beforeend', `<option value="${newCust.id}" selected>${esc(newCust.name)}</option>`);
-        sel.value = newCust.id;
-        recAddrMgr.setPartyId(newCust.id);
-        if (newCust.payment_terms) {
-          const termsMap = { 0: 'Due on Receipt', 15: 'Net 15', 30: 'Net 30', 45: 'Net 45', 60: 'Net 60' };
-          if (termsMap[newCust.payment_terms]) $('#rec-payment-terms', form).value = termsMap[newCust.payment_terms];
-        }
-      }
-    });
+    recCustomerSelect?._searchableInput?.focus();
+    recCustomerSelect?._searchableOpen?.();
   });
 
   $('#rec-customer', form)?.addEventListener('change', e => {
@@ -13555,6 +13644,11 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     if (!custId || custId === '__new_customer__') {
       toast('Please select a customer.', 'err');
       $('#rec-customer', form).focus();
+      return;
+    }
+    if (!rec && recLocations.length && !selectedBusinessLocationId(form, '#rec-business-location')) {
+      toast('Please select a branch before saving this recurring profile.', 'err');
+      recBranchSelect?.focus();
       return;
     }
     const profName = ($('#rec-profile-name', form).value || '').trim();
@@ -16251,7 +16345,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
               <select class="in" id="so-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
                 <option value="">Search or type customer name...</option>
                 <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-                ${parties.map(p => `<option value="${p.id}" ${String(soCustomer) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${parties.map(p => searchableCustomerOptionHtml(p, soCustomer)).join('')}
               </select>
               <button type="button" class="btn p" id="btn-so-cust-lookup" title="Search / Add Customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
                 <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -16486,8 +16580,9 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
     onNew: () => partyForm('customers', null, newCustomer => {
       if (!newCustomer || !newCustomer.id) return;
       parties.push(newCustomer);
-      soCustomerSelect.add(new Option(newCustomer.name, newCustomer.id));
+      soCustomerSelect.insertAdjacentHTML('beforeend', searchableCustomerOptionHtml(newCustomer, newCustomer.id));
       soCustomerSelect.value = String(newCustomer.id);
+      soCustomerSelect._searchableSync?.();
       soCustomerSelect.dispatchEvent(new Event('change', { bubbles: true }));
     })
   });
@@ -16659,20 +16754,6 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
     if (gstinEl) gstinEl.textContent = cust.gstin || '';
     calcSo();
   }
-
-  $('#btn-so-cust-lookup', form)?.addEventListener('click', () => {
-    handleQuickCreateSelect($('#so-customer', form), newCust => {
-      parties.push(newCust);
-      const opt = document.createElement('option');
-      opt.value = newCust.id;
-      opt.textContent = newCust.name;
-      opt.selected = true;
-      $('#so-customer', form).appendChild(opt);
-      $('#so-customer', form).value = newCust.id;
-      soAddrMgr.setPartyId(newCust.id);
-      applySoCustomerDetails(newCust);
-    });
-  });
 
   $('#so-customer', form)?.addEventListener('change', e => {
     if (e.target.value === '__new_customer__') {
@@ -18683,7 +18764,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
               <select class="in" id="inv-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
                 <option value="">Search or type customer name...</option>
                 <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-                ${parties.map(p => `<option value="${p.id}" ${String(invCustomer) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${parties.map(p => searchableCustomerOptionHtml(p, invCustomer)).join('')}
               </select>
               <button type="button" class="btn p" id="btn-inv-cust-lookup" title="Search / Add Customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
                 <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -18962,8 +19043,9 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
     onNew: () => partyForm('customers', null, newCustomer => {
       if (!newCustomer || !newCustomer.id) return;
       parties.push(newCustomer);
-      invCustomerSelect.add(new Option(newCustomer.name, newCustomer.id));
+      invCustomerSelect.insertAdjacentHTML('beforeend', searchableCustomerOptionHtml(newCustomer, newCustomer.id));
       invCustomerSelect.value = String(newCustomer.id);
+      invCustomerSelect._searchableSync?.();
       invCustomerSelect.dispatchEvent(new Event('change', { bubbles: true }));
     })
   });
@@ -19161,25 +19243,6 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   if (closeX) closeX.addEventListener('click', closeForm);
   const cancelBtn = $('#btn-inv-cancel', target);
   if (cancelBtn) cancelBtn.addEventListener('click', closeForm);
-
-  $('#btn-inv-cust-lookup', form)?.addEventListener('click', () => {
-    partyForm('customers', null, (newCust) => {
-      if (newCust && newCust.id) {
-        parties.push(newCust);
-        const sel = $('#inv-customer', form);
-        sel.insertAdjacentHTML('beforeend', `<option value="${newCust.id}" selected>${esc(newCust.name)}</option>`);
-        sel.value = newCust.id;
-        invAddrMgr.setPartyId(newCust.id);
-        if (newCust.payment_terms) {
-          const termsMap = { 0: 'Due on Receipt', 15: 'Net 15', 30: 'Net 30', 45: 'Net 45', 60: 'Net 60' };
-          if (termsMap[newCust.payment_terms]) {
-            $('#inv-terms', form).value = termsMap[newCust.payment_terms];
-            updateDueDate();
-          }
-        }
-      }
-    });
-  });
 
   $('#inv-customer', form)?.addEventListener('change', e => {
     if (e.target.value === '__new_customer__') {
@@ -19789,7 +19852,7 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
               <select class="in" id="ret-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
                 <option value="">Select or add a customer</option>
                 <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-                ${parties.map(p => `<option value="${p.id}" ${String(retCustomer) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${parties.map(p => searchableCustomerOptionHtml(p, retCustomer)).join('')}
               </select>
               <button type="button" class="btn p" id="btn-ret-cust-lookup" title="Search / Add Customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
                 <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -19984,6 +20047,20 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
 
   await refreshRetainerProjects(retCustomer, retProject);
 
+  const retCustomerSelect = $('#ret-customer', form);
+  const addRetainerCustomer = newCust => {
+    if (!newCust || !newCust.id) return;
+    parties.push(newCust);
+    retCustomerSelect.insertAdjacentHTML('beforeend', searchableCustomerOptionHtml(newCust, newCust.id));
+    retCustomerSelect.value = String(newCust.id);
+    retCustomerSelect._searchableSync?.();
+    retCustomerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  setupSearchableSelect(retCustomerSelect, {
+    placeholder: 'Search customers by name, company, code, email, or phone…',
+    onNew: () => partyForm('customers', null, addRetainerCustomer)
+  });
+
   $('#ret-customer', form)?.addEventListener('change', async e => {
     const val = e.target.value;
     if (val === '__new_customer__') {
@@ -20002,18 +20079,8 @@ async function retainerInvoiceForm(id, targetEl, onDone) {
   });
 
   $('#btn-ret-cust-lookup', form)?.addEventListener('click', () => {
-    partyForm('customers', null, newCust => {
-      if (newCust && newCust.id) {
-        parties.push(newCust);
-        const sel = $('#ret-customer', form);
-        if (sel) {
-          sel.insertAdjacentHTML('beforeend', `<option value="${newCust.id}" selected>${esc(newCust.name)}</option>`);
-          sel.value = newCust.id;
-        }
-        retAddrMgr.setPartyId(newCust.id);
-        void refreshRetainerProjects(newCust.id);
-      }
-    });
+    retCustomerSelect?._searchableInput?.focus();
+    retCustomerSelect?._searchableOpen?.();
   });
 
   $('#btn-ret-num-pref', form)?.addEventListener('click', () => {

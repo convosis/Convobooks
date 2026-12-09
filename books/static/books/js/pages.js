@@ -3721,7 +3721,8 @@ const LISTS = {
     ],
     actions: () => [['view', 'View'], ['edit', 'Edit']],
     onAction: (a, r) => a === 'view' ? docMasterDetail($('#pg'), 'retainer-invoices', r.id) : a === 'edit' ? retainerInvoiceForm(r.id, $('#pg'), (savedDoc) => {
-      docMasterDetail($('#pg'), 'retainer-invoices', savedDoc ? savedDoc.id : r.id);
+      if (savedDoc) docMasterDetail($('#pg'), 'retainer-invoices', savedDoc.id);
+      else location.hash = '#/sales/retainer-invoices';
     }) : null,
   },
   'delivery-challans': {
@@ -8932,19 +8933,33 @@ async function customerMasterDetail(root, id, splitMode = false) {
     content.innerHTML = `<div class="customer-detail-metrics">${spinner}</div>`;
     let invoices = [];
     let activities = [];
+    let customFieldDefinitions = [];
     try {
-      const [invoiceResponse, activityResponse] = await Promise.all([
+      const [invoiceResponse, activityResponse, customFieldResponse] = await Promise.all([
         api(`invoices/?${qs({ customer: id, page_size: 100, ordering: '-date' })}`),
         api(`customers/${id}/activity/`),
+        api('custom-fields/?module=customers&page_size=100').catch(() => []),
       ]);
       invoices = invoiceResponse.results || [];
       activities = activityResponse.results || [];
+      customFieldDefinitions = Array.isArray(customFieldResponse)
+        ? customFieldResponse
+        : (customFieldResponse && Array.isArray(customFieldResponse.results) ? customFieldResponse.results : []);
     } catch (error) {
       invoices = [];
       activities = [];
     }
     if (!isCurrent() || activeTab !== 'overview') return;
     const contactPersons = Array.isArray(customer.contact_persons_data) ? customer.contact_persons_data : [];
+    const storedCustomFields = customer.custom_fields_data && typeof customer.custom_fields_data === 'object'
+      ? customer.custom_fields_data
+      : {};
+    const customFieldRows = customFieldDefinitions
+      .filter(field => field.active !== false && field.hidden !== true)
+      .map(field => [
+        field.label,
+        esc(storedCustomFields[field.name] ?? storedCustomFields[field.label] ?? '—')
+      ]);
     const monthLabels = [];
     const monthTotals = {};
     for (let i = 5; i >= 0; i--) {
@@ -8987,6 +9002,10 @@ async function customerMasterDetail(root, id, splitMode = false) {
               ['Notes', esc(customer.notes || customer.remarks || '—')],
             ])}
           </div></div>
+          ${customFieldRows.length ? `<div class="card customer-detail-card"><div class="cb">
+            <h2>Additional Fields</h2>
+            ${kvBox(customFieldRows)}
+          </div></div>` : ''}
           <div class="card customer-detail-card"><div class="cb">
             <h2>Address</h2>
             ${kvBox([

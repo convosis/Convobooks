@@ -569,6 +569,7 @@ function getSettingsPageRenderer(key) {
 
 async function renderCustomFieldsSettingsPage(container, initialModule = '', pageTitle = 'Custom Fields') {
   const modules = [
+    { key: 'customers', label: 'Customers' },
     { key: 'quotes', label: 'Quotes' },
     { key: 'sales_orders', label: 'Sales Orders' },
     { key: 'invoices', label: 'Invoices' },

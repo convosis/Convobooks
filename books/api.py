@@ -1488,7 +1488,7 @@ class PartyResource(Resource):
     def extra(self, c, data):
         return {}
 
-    def clean(self, data, current=None):
+    def clean(self, data, current=None, user=None):
         c = Cleaner(data)
         phone_region = phone_region_for_country(data.get('billing_country', 'India'))
         vendor_treatments = [
@@ -1553,7 +1553,21 @@ class PartyResource(Resource):
                             f'contact_{field}_{index}',
                             PHONE_ERROR,
                         )
-        if isinstance(data.get('custom_fields_data'), dict):
+        if self.kind == 'customer':
+            if current is None or 'custom_fields_data' in data:
+                previous_values = getattr(current, 'custom_fields_data', None) or {}
+                organization = (
+                    getattr(current, 'organization', None)
+                    if current else get_user_org(user) if user else None
+                )
+                out['custom_fields_data'] = _clean_module_custom_fields(
+                    c,
+                    organization,
+                    user,
+                    'customers',
+                    previous_values=previous_values,
+                )
+        elif isinstance(data.get('custom_fields_data'), dict):
             out['custom_fields_data'] = data['custom_fields_data']
         if isinstance(data.get('documents_data'), list):
             out['documents_data'] = data['documents_data']
@@ -1753,7 +1767,7 @@ class PartyResource(Resource):
             rec['payment_terms'] = int(pt_num) if pt_num else 30
 
     def create(self, data, user):
-        clean_data = self.clean(data)
+        clean_data = self.clean(data, user=user)
         org = None
         if user and hasattr(self.model, 'organization'):
             try:
@@ -1779,7 +1793,7 @@ class PartyResource(Resource):
         return obj
 
     def update(self, obj, data, user):
-        cleaned = self.clean(data, current=obj)
+        cleaned = self.clean(data, current=obj, user=user)
         for k, v in cleaned.items():
             setattr(obj, k, v)
         obj.save()
