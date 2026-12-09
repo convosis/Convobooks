@@ -6482,8 +6482,145 @@ body.in-settings .pg {
 }
 
 .dashboard-header-controls {
-  display: none !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: nowrap;
 }
+.dashboard-reference-header {
+  align-items: center;
+}
+.dashboard-reference-header > .act {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.dashboard-period-select {
+  min-width: 190px;
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid var(--bd);
+  background: var(--surface-glass-solid);
+  color: var(--tx);
+  padding: 0 34px 0 12px;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+.dashboard-control-btn {
+  height: 38px;
+  min-height: 38px;
+  border-radius: 8px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+.dashboard-control-btn i {
+  font-size: 12px;
+}
+.dashboard-control-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.dashboard-export-menu,
+.dashboard-customize-menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 1000;
+  min-width: 190px;
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--surface-glass-solid);
+  box-shadow: 0 10px 28px rgba(15,23,42,.16);
+}
+.dashboard-export-menu.open,
+.dashboard-customize-menu.open {
+  display: grid;
+}
+.dashboard-export-menu button,
+.dashboard-customize-menu button {
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tx);
+  padding: 8px 10px;
+  text-align: left;
+  cursor: pointer;
+}
+.dashboard-export-menu button:hover,
+.dashboard-customize-menu button:hover,
+.dashboard-customize-menu label:hover {
+  background: var(--surface-glass-subtle);
+}
+.dashboard-customize-menu {
+  min-width: 210px;
+  gap: 2px;
+}
+.dashboard-customize-menu label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.dashboard-customize-menu label input {
+  width: 15px;
+  height: 15px;
+  accent-color: #2563eb;
+}
+.dashboard-customize-menu button {
+  margin-top: 4px;
+  border-top: 1px solid var(--bd);
+  border-radius: 0 0 6px 6px;
+  padding-top: 10px;
+}
+.dashboard-custom-range {
+  display:flex;
+  align-items:flex-end;
+  gap:10px;
+  margin-top:12px;
+  padding:12px 14px;
+  border:1px solid var(--bd-glass);
+  border-radius:10px;
+  background:var(--surface-glass-subtle);
+}
+.dashboard-custom-range label {
+  display:grid;
+  gap:5px;
+  min-width:180px;
+  color:var(--tx-muted);
+  font-size:12px;
+  font-weight:600;
+}
+.dashboard-custom-range input {
+  height:38px;
+  width:180px;
+  box-sizing:border-box;
+}
+.dashboard-custom-range-actions {
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.dashboard-custom-range-actions .btn {
+  height:38px;
+}
+.dashboard-refreshing i {
+  animation:dashboard-spin .7s linear infinite;
+}
+@keyframes dashboard-spin { to { transform:rotate(360deg); } }
 .dashboard-reference-header {
   align-items: center;
 }
@@ -6941,6 +7078,27 @@ body.in-settings .pg {
   .dashboard-sales-pills {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+@media (max-width: 1050px) {
+  .dashboard-reference-header { align-items:flex-start; flex-wrap:wrap; }
+  .dashboard-reference-header > .act { margin-left:0; }
+  .dashboard-reference-header .dashboard-header-controls { flex-wrap:wrap; }
+  .dashboard-period-select { min-width:180px; }
+}
+@media (max-width: 640px) {
+  .dashboard-reference-header { flex-direction:column; }
+  .dashboard-reference-header > .act { width:100%; margin-left:0; }
+  .dashboard-header-controls {
+    display:grid !important;
+    grid-template-columns:minmax(0,1fr) repeat(3,auto);
+  }
+  .dashboard-period-select { width:100%; min-width:0; }
+  .dashboard-custom-range { align-items:stretch; flex-direction:column; }
+  .dashboard-custom-range label,
+  .dashboard-custom-range input { width:100%; max-width:none; }
+  .dashboard-custom-range-actions { width:100%; }
+  .dashboard-custom-range-actions .btn { flex:1; }
 }
 
 /* Authoritative Customer scrolling containment. */

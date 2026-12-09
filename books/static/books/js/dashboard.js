@@ -1,6 +1,6 @@
 'use strict';
 
-const DASH = { period: pref.get('period', 'fy'), hidden: pref.get('hidden', []), custom: pref.get('custom', null), charts: {} };
+const DASH = { period: 'fy', hidden: [], custom: null, previousPeriod: null, charts: {}, requestId: 0, refreshInFlight: false, preferencesLoaded: false, preferenceSave: Promise.resolve(), preferencesPromise: null };
 const WID = [['kpi', 'KPI cards'], ['receivables', 'Receivables'], ['payables', 'Payables'], ['cash', 'Cash flow'], ['cash_bank', 'Cash and bank'], ['gst', 'GST payable'], ['mix', 'Revenue by category'], ['revexp', 'Revenue vs expenses'], ['aging', 'Aging'], ['sales', 'Sales performance'], ['inv', 'Inventory overview'], ['top', 'Top customers'], ['act', 'Recent activity']];
 const PERIODS = [['today', 'Today'], ['week', 'This Week'], ['month', 'This Month'], ['lastm', 'Last Month'], ['quarter', 'This Quarter'], ['fy', 'This Financial Year'], ['pfy', 'Previous Financial Year'], ['custom', 'Custom Range']];
 
@@ -45,19 +45,115 @@ function makeChart(id, config, mount) {
   DASH.charts[id] = chart;
 }
 
+function dashboardPreferenceKey() {
+  return `dashboard_layout:${APP.org?.id || APP.org?.name || 'default'}:${APP.user?.id || APP.user?.username || 'user'}`;
+}
+
+function dashboardPeriodPreferenceKey() {
+  return `dashboard_period:${APP.org?.id || APP.org?.name || 'default'}:${APP.user?.id || APP.user?.username || 'user'}`;
+}
+
+async function loadDashboardPreferences() {
+  const orgKey = String(APP.org?.id || APP.org?.name || 'default');
+  const userKey = String(APP.user?.id || APP.user?.username || 'user');
+  const preferenceScope = `${orgKey}:${userKey}`;
+  if (DASH.preferencesLoaded && DASH.preferenceScope === preferenceScope) return DASH.preferencesPromise;
+  DASH.preferencesLoaded = true;
+  DASH.preferenceScope = preferenceScope;
+  DASH.period = 'fy';
+  DASH.custom = null;
+  DASH.hidden = [];
+  try {
+    const savedPeriod = pref.get(dashboardPeriodPreferenceKey(), null);
+    const savedLayout = pref.get(dashboardPreferenceKey(), null);
+    if (savedPeriod && PERIODS.some(option => option[0] === savedPeriod)) DASH.period = savedPeriod;
+    if (savedLayout?.custom && typeof savedLayout.custom === 'object') DASH.custom = savedLayout.custom;
+    if (savedLayout && Array.isArray(savedLayout.hidden)) DASH.hidden = savedLayout.hidden.filter(key => WID.some(option => option[0] === key));
+  } catch (error) {
+    console.warn('Could not load local dashboard preferences.', error);
+  }
+  DASH.preferencesPromise = (async () => {
+    try {
+      const remote = await api('/settings/me/field-preferences/');
+      if (DASH.preferenceScope !== preferenceScope) return;
+      const stored = remote?.field_preferences?.dashboard_preferences;
+      const server = stored && typeof stored === 'object' ? stored[orgKey] : null;
+      if (server && typeof server === 'object') {
+        if (PERIODS.some(option => option[0] === server.period)) DASH.period = server.period;
+        if (server.custom && typeof server.custom === 'object') DASH.custom = server.custom;
+        if (Array.isArray(server.hidden)) DASH.hidden = server.hidden.filter(key => WID.some(option => option[0] === key));
+        pref.set(dashboardPeriodPreferenceKey(), DASH.period);
+        pref.set(dashboardPreferenceKey(), { custom: DASH.custom, hidden: DASH.hidden });
+      }
+    } catch (error) {
+      console.warn('Could not load dashboard preferences from the account.', error);
+    }
+  })();
+  return DASH.preferencesPromise;
+}
+
+async function saveDashboardPreferences() {
+  const orgKey = String(APP.org?.id || APP.org?.name || 'default');
+  const preferenceScope = `${orgKey}:${APP.user?.id || APP.user?.username || 'user'}`;
+  const snapshot = { period: DASH.period, custom: DASH.custom, hidden: [...DASH.hidden] };
+  pref.set(dashboardPeriodPreferenceKey(), DASH.period);
+  pref.set(dashboardPreferenceKey(), { custom: snapshot.custom, hidden: snapshot.hidden });
+  const save = async () => {
+    if (DASH.preferenceScope && DASH.preferenceScope !== preferenceScope) return;
+    const remote = await api('/settings/me/field-preferences/');
+    const preferences = remote?.field_preferences && typeof remote.field_preferences === 'object'
+      ? JSON.parse(JSON.stringify(remote.field_preferences))
+      : {};
+    const dashboardPreferences = preferences.dashboard_preferences && typeof preferences.dashboard_preferences === 'object'
+      ? preferences.dashboard_preferences
+      : {};
+    dashboardPreferences[orgKey] = snapshot;
+    preferences.dashboard_preferences = dashboardPreferences;
+    await api('/settings/me/field-preferences/', {
+      method: 'PUT',
+      body: { field_preferences: preferences },
+    });
+  };
+  DASH.preferenceSave = DASH.preferenceSave.catch(() => {}).then(save).catch(error => {
+    console.warn('Could not save dashboard preferences to the account.', error);
+  });
+  await DASH.preferenceSave;
+}
+
 async function renderDashboard(root) {
   destroyCharts();
+  const requestId = ++DASH.requestId;
+  await loadDashboardPreferences();
+  if (requestId !== DASH.requestId || !root.isConnected) return false;
   const [start, end] = rangeFor(DASH.period);
   root.innerHTML = `
     <div class="hd dashboard-reference-header">
       <div><h1>Hello, ${esc(APP.user.name || 'admin')}</h1><div class="sub">${esc(APP.org.name)} · ${fd(start)} – ${fd(end)}</div></div>
-      <div class="act dashboard-header-controls" aria-hidden="true" hidden>
-        <select class="btn" id="per" aria-label="Date range">${opts(PERIODS, DASH.period)}</select>
-        ${DASH.period === 'custom' ? `<input class="btn" type="date" id="d1" aria-label="From" value="${esc(start)}"><input class="btn" type="date" id="d2" aria-label="To" value="${esc(end)}">` : ''}
-        <button class="btn" id="rf" type="button">Refresh</button><button class="btn" id="ex" type="button">Export</button><button class="btn" id="cu" type="button" aria-haspopup="true">Customize</button>
-        <div class="pop right dashboard-header-controls" id="cum" aria-hidden="true">${WID.map(w => `<label class="ck"><input type="checkbox" data-w="${w[0]}" ${DASH.hidden.includes(w[0]) ? '' : 'checked'}>${esc(w[1])}</label>`).join('')}</div>
+      <div class="act dashboard-header-controls">
+        <select class="btn dashboard-period-select" id="per" aria-label="Financial period">${opts(PERIODS, DASH.period)}</select>
+        <button class="btn dashboard-control-btn" id="rf" type="button" title="Refresh dashboard"><i class="fa-solid fa-rotate-right"></i><span>Refresh</span></button>
+        <div class="dashboard-control-wrap">
+          <button class="btn dashboard-control-btn" id="ex" type="button" aria-haspopup="menu" aria-expanded="false"><i class="fa-solid fa-download"></i><span>Export</span></button>
+          <div class="dashboard-export-menu" id="exm" role="menu" aria-hidden="true">
+            <button type="button" role="menuitem" data-dashboard-export="csv">Export as CSV</button>
+            <button type="button" role="menuitem" data-dashboard-export="pdf">Export as PDF</button>
+          </div>
+        </div>
+        <div class="dashboard-control-wrap">
+          <button class="btn dashboard-control-btn" id="cu" type="button" aria-haspopup="menu" aria-expanded="false">Customize</button>
+          <div class="dashboard-customize-menu" id="cum" role="menu" aria-hidden="true">
+            ${WID.map(w => `<label><input type="checkbox" data-w="${w[0]}" ${DASH.hidden.includes(w[0]) ? '' : 'checked'}><span>${esc(w[1])}</span></label>`).join('')}
+            <button type="button" data-dashboard-reset>Reset layout</button>
+          </div>
+        </div>
       </div>
     </div>
+    ${DASH.period === 'custom' ? `
+      <div class="dashboard-custom-range" id="dashboard-custom-range">
+        <label>From Date<input class="btn" type="date" id="d1" value="${esc(DASH.custom?.s || start)}"></label>
+        <label>To Date<input class="btn" type="date" id="d2" value="${esc(DASH.custom?.e || end)}"></label>
+        <div class="dashboard-custom-range-actions"><button class="btn p" type="button" id="custom-apply">Apply</button><button class="btn" type="button" id="custom-cancel">Cancel</button></div>
+      </div>` : ''}
     <div class="tabs"><a class="on" href="#/home/dashboard">Dashboard</a><a href="#/home/getting-started">Getting Started</a><a href="#/home/recent-updates">Recent Updates</a></div>
     <div id="dbody">${spinner}</div>`;
 
@@ -65,52 +161,132 @@ async function renderDashboard(root) {
     const reload = () => renderDashboard(root);
     const periodSelect = $('#per', root);
     if (periodSelect) periodSelect.onchange = event => {
+      if (event.target.value === 'custom' && DASH.period !== 'custom') DASH.previousPeriod = DASH.period;
       DASH.period = event.target.value;
-      pref.set('period', DASH.period);
       if (DASH.period === 'custom' && !DASH.custom) DASH.custom = { s: start, e: end };
+      if (DASH.period !== 'custom') {
+        DASH.custom = null;
+        DASH.previousPeriod = null;
+      }
+      saveDashboardPreferences();
       reload();
     };
-    ['d1', 'd2'].forEach(id => {
-      const input = $('#' + id, root);
-      if (input) input.onchange = () => {
-        const from = $('#d1', root)?.value;
-        const to = $('#d2', root)?.value;
-        if (from && to) {
-          DASH.custom = { s: from, e: to };
-          pref.set('custom', DASH.custom);
-          reload();
-        }
-      };
+    $('#custom-apply', root)?.addEventListener('click', () => {
+      const from = $('#d1', root)?.value;
+      const to = $('#d2', root)?.value;
+      if (!from || !to) {
+        toast('Select both From Date and To Date.', 'err');
+        return;
+      }
+      if (from > to) {
+        toast('From Date must not be after To Date.', 'err');
+        return;
+      }
+      DASH.custom = { s: from, e: to };
+      saveDashboardPreferences();
+      reload();
     });
-    $('#rf', root).onclick = () => { reload(); toast('Dashboard refreshed'); };
-    $('#ex', root).onclick = () => {
-      if (!exportedData) { toast('Nothing to export yet.', 'err'); return; }
-      exportDashboardCsv(exportedData, start, end);
+    $('#custom-cancel', root)?.addEventListener('click', () => {
+      DASH.period = DASH.previousPeriod && DASH.previousPeriod !== 'custom' ? DASH.previousPeriod : 'fy';
+      DASH.custom = null;
+      DASH.previousPeriod = null;
+      saveDashboardPreferences();
+      reload();
+    });
+    $('#rf', root).onclick = async () => {
+      if (DASH.refreshInFlight) return;
+      DASH.refreshInFlight = true;
+      const button = $('#rf', root);
+      if (button) {
+        button.disabled = true;
+        button.classList.add('dashboard-refreshing');
+      }
+      try {
+        if (await reload()) toast('Dashboard refreshed');
+      } finally {
+        DASH.refreshInFlight = false;
+        if (button?.isConnected) {
+          button.disabled = false;
+          button.classList.remove('dashboard-refreshing');
+        }
+      }
     };
+    const exportButton = $('#ex', root);
+    const exportMenu = $('#exm', root);
+    if (exportButton && exportMenu) exportButton.onclick = event => {
+      event.stopPropagation();
+      const open = exportMenu.classList.toggle('open');
+      exportButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+      exportMenu.setAttribute('aria-hidden', open ? 'false' : 'true');
+      closeDashboardMenu($('#cum', root), $('#cu', root));
+    };
+    exportMenu?.addEventListener('click', event => {
+      const action = event.target.closest('[data-dashboard-export]');
+      if (!action) return;
+      event.stopPropagation();
+      closeDashboardMenu(exportMenu, exportButton);
+      if (!exportedData) {
+        toast('Nothing to export yet.', 'err');
+        return;
+      }
+      if (action.dataset.dashboardExport === 'csv') exportDashboardCsv(root, exportedData, start, end);
+      else exportDashboardPdf(root, start, end);
+    });
     const customize = $('#cu', root);
     const customizeMenu = $('#cum', root);
     if (customize && customizeMenu) customize.onclick = event => {
       event.stopPropagation();
-      customizeMenu.classList.toggle('on');
+      const open = customizeMenu.classList.toggle('open');
+      customize.setAttribute('aria-expanded', open ? 'true' : 'false');
+      customizeMenu.setAttribute('aria-hidden', open ? 'false' : 'true');
+      closeDashboardMenu(exportMenu, exportButton);
     };
     if (customizeMenu) customizeMenu.onclick = event => {
-      event.stopPropagation();
-      const widget = event.target.dataset.w;
-      if (widget) {
-        DASH.hidden = event.target.checked ? DASH.hidden.filter(key => key !== widget) : [...DASH.hidden, widget];
-        pref.set('hidden', DASH.hidden);
+      const reset = event.target.closest('[data-dashboard-reset]');
+      if (reset) {
+        event.stopPropagation();
+        DASH.hidden = [];
+        customizeMenu.querySelectorAll('input[data-w]').forEach(input => { input.checked = true; });
+        saveDashboardPreferences();
+        applyHidden(root);
+        closeDashboardMenu(customizeMenu, customize);
+        return;
+      }
+      const checkbox = event.target.closest('input[data-w]');
+      if (checkbox) {
+        const widget = checkbox.dataset.w;
+        DASH.hidden = checkbox.checked ? DASH.hidden.filter(key => key !== widget) : [...DASH.hidden, widget];
+        saveDashboardPreferences();
         applyHidden(root);
       }
     };
+    const closeMenus = event => {
+      if (exportMenu && !exportMenu.contains(event.target) && !exportButton?.contains(event.target)) closeDashboardMenu(exportMenu, exportButton);
+      if (customizeMenu && !customizeMenu.contains(event.target) && !customize?.contains(event.target)) closeDashboardMenu(customizeMenu, customize);
+    };
+    const escapeMenus = event => {
+      if (event.key !== 'Escape') return;
+      closeDashboardMenu(exportMenu, exportButton);
+      closeDashboardMenu(customizeMenu, customize);
+      (exportMenu?.classList.contains('open') ? exportButton : customize)?.focus();
+    };
+    if (root._dashboardMenuCleanup) root._dashboardMenuCleanup();
+    root._dashboardMenuCleanup = () => {
+      document.removeEventListener('pointerdown', closeMenus, true);
+      document.removeEventListener('keydown', escapeMenus, true);
+    };
+    document.addEventListener('pointerdown', closeMenus, true);
+    document.addEventListener('keydown', escapeMenus, true);
 
   let data;
   try {
     data = await api('dashboard/?' + qs({ start, end }));
   } catch (error) {
+    if (requestId !== DASH.requestId) return;
     if (root.isConnected) $('#dbody', root).innerHTML = errBox(error.message, true);
-    return;
+    return false;
   }
-  if (!root.isConnected) return;
+  if (requestId !== DASH.requestId || !root.isConnected) return false;
   exportedData = data;
 
   chartDefaults();
@@ -146,7 +322,7 @@ async function renderDashboard(root) {
   $('#dbody', root).innerHTML = `
     ${APP.counts && APP.counts.customers + APP.counts.invoices + APP.counts.bills + APP.counts.items === 0
       ? '<div class="note">No records yet. Open <a href="#/home/getting-started">Getting Started</a> to add your customers, items and first invoice.</div>' : ''}
-    <section class="dashboard-reference-grid dashboard-kpi-grid" aria-label="Financial KPIs">
+    <section class="dashboard-reference-grid dashboard-kpi-grid" data-w="kpi" aria-label="Financial KPIs">
       ${[
         ['Total Revenue', revenue, 'KPI Revenue', 'sales/invoices', 'blue'],
         ['Total Expenses', expenses, 'KPI Expenses', 'purchases/bills', 'rose'],
@@ -281,6 +457,7 @@ async function renderDashboard(root) {
       </article>
     </section>`;
 
+  applyHidden(root);
   const labels = monthly.labels || [];
   const incoming = (data.cash?.in || []).map(num);
   const outgoing = (data.cash?.out || []).map(num);
@@ -303,29 +480,98 @@ async function renderDashboard(root) {
     DASH._ro = new ResizeObserver(() => Object.values(DASH.charts).forEach(chart => chart?.resize()));
     DASH._ro.observe($('#dbody', root));
   }
+  return true;
 }
 
 function applyHidden(root) {
   $$('[data-w]', root).forEach(element => {
     if (element.tagName !== 'INPUT') element.classList.toggle('hidden', DASH.hidden.includes(element.dataset.w));
   });
+  Object.values(DASH.charts).forEach(chart => chart?.resize());
 }
 
-function exportDashboardCsv(data, start, end) {
+function closeDashboardMenu(menu, trigger) {
+  if (!menu) return;
+  menu.classList.remove('open');
+  menu.setAttribute('aria-hidden', 'true');
+  if (trigger) trigger.setAttribute('aria-expanded', 'false');
+}
+
+function visibleDashboardRows(root, data, start, end) {
   const kpis = data.kpis || {};
-  const rows = [
-    ['Section','Metric','Value','Period'],
+  const rows = [['Section','Metric','Value','Period']];
+  if (!DASH.hidden.includes('kpi')) rows.push(
     ['KPI','Total Revenue',num(kpis.revenue?.value),`${start} to ${end}`],
     ['KPI','Total Expenses',num(kpis.expenses?.value),`${start} to ${end}`],
     ['KPI','Net Profit',num(kpis.profit?.value),`${start} to ${end}`],
     ['KPI','Sales Growth',kpis.sales_growth?.value == null ? '' : num(kpis.sales_growth?.value),`${start} to ${end}`],
-    ['KPI','Inventory Value',num(kpis.inventory_value?.value),`As of ${end}`],
+    ['KPI','Inventory Value',num(kpis.inventory_value?.value),`As of ${end}`]
+  );
+  if (!DASH.hidden.includes('receivables')) rows.push(
     ['Receivables','Total',num(data.receivables?.total),`As of ${end}`],
-    ['Receivables','Overdue',num(data.receivables?.overdue),`As of ${end}`],
+    ['Receivables','Overdue',num(data.receivables?.overdue),`As of ${end}`]
+  );
+  if (!DASH.hidden.includes('payables')) rows.push(
     ['Payables','Total',num(data.payables?.total),`As of ${end}`],
-    ['Payables','Overdue',num(data.payables?.overdue),`As of ${end}`],
-  ];
-  const quote = value => '"' + String(value).replace(/"/g, '""') + '"';
+    ['Payables','Overdue',num(data.payables?.overdue),`As of ${end}`]
+  );
+  if (!DASH.hidden.includes('cash') && data.cash) rows.push(
+    ['Cash Flow','Opening',num(data.cash.opening),`${start} to ${end}`],
+    ['Cash Flow','Incoming',num(data.cash.incoming),`${start} to ${end}`],
+    ['Cash Flow','Outgoing',num(data.cash.outgoing),`${start} to ${end}`],
+    ['Cash Flow','Closing',num(data.cash.closing),`${start} to ${end}`]
+  );
+  if (!DASH.hidden.includes('cash_bank')) rows.push(
+    ['Cash and Bank','Bank Account',num(data.cash_balance?.bank),`As of ${end}`],
+    ['Cash and Bank','Cash on Hand',num(data.cash_balance?.cash),`As of ${end}`]
+  );
+  if (!DASH.hidden.includes('gst') && data.gst) rows.push(
+    ['GST','CGST',num(data.gst.cgst),`As of ${end}`],
+    ['GST','SGST',num(data.gst.sgst),`As of ${end}`],
+    ['GST','IGST',num(data.gst.igst),`As of ${end}`],
+    ['GST','Payable',num(data.gst.payable),`As of ${end}`]
+  );
+  if (!DASH.hidden.includes('mix') && Array.isArray(data.mix)) data.mix.forEach(item => rows.push(['Revenue by Category',item.label,num(item.value),`${start} to ${end}`]));
+  if (!DASH.hidden.includes('revexp') && data.monthly) {
+    (data.monthly.labels || []).forEach((label, index) => {
+      rows.push(
+        ['Revenue vs Expenses',`${label} Revenue`,num(data.monthly.revenue?.[index]),`${start} to ${end}`],
+        ['Revenue vs Expenses',`${label} Expenses`,num(data.monthly.expenses?.[index]),`${start} to ${end}`]
+      );
+    });
+  }
+  if (!DASH.hidden.includes('aging') && data.aging) {
+    (data.aging.receivable || []).forEach((value, index) => rows.push(['Receivables Aging',['Current','1-30 days','31-60 days','61-90 days','90+ days'][index],num(value),`As of ${end}`]));
+    (data.aging.payable || []).forEach((value, index) => rows.push(['Payables Aging',['Current','1-30 days','31-60 days','61-90 days','90+ days'][index],num(value),`As of ${end}`]));
+  }
+  if (!DASH.hidden.includes('sales') && data.sales) {
+    rows.push(
+      ['Sales Performance','Invoice Count',num(data.sales.count),`${start} to ${end}`],
+      ['Sales Performance','Average Invoice',num(data.sales.average),`${start} to ${end}`],
+      ['Sales Performance','Paid Count',num(data.sales.paid),`${start} to ${end}`],
+      ['Sales Performance','Unpaid Count',num(data.sales.unpaid),`${start} to ${end}`]
+    );
+  }
+  if (!DASH.hidden.includes('inv') && data.inventory) {
+    rows.push(
+      ['Inventory','Stock Value',num(data.inventory.value),`As of ${end}`],
+      ['Inventory','Active Items',num(data.inventory.active_items),`As of ${end}`],
+      ['Inventory','Low Stock',num(data.inventory.low),`As of ${end}`],
+      ['Inventory','Out of Stock',num(data.inventory.out),`As of ${end}`]
+    );
+  }
+  if (!DASH.hidden.includes('top') && Array.isArray(data.top_customers)) data.top_customers.forEach(item => rows.push(['Top Customer',item.name,num(item.base ?? item.value),`${start} to ${end}`]));
+  if (!DASH.hidden.includes('act') && Array.isArray(data.activity)) data.activity.slice(0, 6).forEach(item => rows.push(['Recent Activity',item.title, num(item.amount),item.date]));
+  return rows;
+}
+
+function exportDashboardCsv(root, data, start, end) {
+  const rows = visibleDashboardRows(root, data, start, end);
+  const quote = value => {
+    let text = String(value);
+    if (/^[=+\-@\t\r]/.test(text) && isNaN(Number(text))) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
+  };
   const blob = new Blob(['\ufeff' + rows.map(row => row.map(quote).join(',')).join('\n')], { type:'text/csv;charset=utf-8' });
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
@@ -335,6 +581,73 @@ function exportDashboardCsv(data, start, end) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 500);
   toast('Dashboard exported');
+}
+
+function exportDashboardPdf(root, start, end) {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    toast('Allow pop-ups to export dashboard PDF.', 'err');
+    return;
+  }
+  const clone = $('#dbody', root)?.cloneNode(true);
+  if (!clone) {
+    printWindow.close();
+    toast('Nothing to export yet.', 'err');
+    return;
+  }
+  clone.querySelectorAll('[data-w].hidden').forEach(element => element.remove());
+  const canvases = Array.from(clone.querySelectorAll('canvas'));
+  canvases.forEach(clonedCanvas => {
+    const source = document.getElementById(clonedCanvas.id);
+    if (!source) {
+      clonedCanvas.remove();
+      return;
+    }
+    const image = document.createElement('img');
+    try {
+      image.src = source.toDataURL('image/png');
+    } catch (_) {
+      image.removeAttribute('src');
+    }
+    image.alt = clonedCanvas.getAttribute('aria-label') || clonedCanvas.id;
+    image.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;';
+    clonedCanvas.replaceWith(image);
+  });
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Dashboard ${esc(start)} - ${esc(end)}</title>
+    <style>
+      @page{size:landscape;margin:10mm}
+      body{margin:0;background:#fff;color:#172033;font-family:Inter,Arial,sans-serif;font-size:11px}
+      .print-title{padding:12px 18px 8px;border-bottom:1px solid #dbe2ea}
+      .print-title h1{font-size:18px;margin:0 0 4px}
+      .print-title p{margin:0;color:#64748b}
+      #print-dashboard{padding:10px 18px}
+      .dashboard-reference-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+      .dashboard-kpi-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+      .dashboard-reference-card{border:1px solid #e2e8f0;border-radius:10px;background:#fff;padding:12px;break-inside:avoid}
+      .dashboard-kpi-card{text-decoration:none;color:#172033}
+      .dashboard-kpi-label,.dashboard-muted{color:#64748b;font-size:10px}
+      .dashboard-kpi-value,.dashboard-card-value{font-size:18px;font-weight:700}
+      .dashboard-card-heading,.dashboard-card-footer,.dashboard-inventory-heading{display:flex;justify-content:space-between;gap:8px}
+      .dashboard-cash-grid{grid-template-columns:1.4fr 1fr}
+      .dashboard-cash-right{display:grid;gap:10px}
+      .dashboard-cash-metrics,.dashboard-sales-pills,.dashboard-inventory-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+      .dashboard-large-chart,.dashboard-medium-chart,.dashboard-sales-chart,.dashboard-top-chart{height:240px}
+      .dashboard-compact-chart{height:56px}
+      .dashboard-donut-layout{display:grid;grid-template-columns:210px 1fr;align-items:center}
+      .dashboard-donut-chart{height:210px;width:210px;position:relative}
+      .dashboard-category-legend{list-style:none;padding:0}
+      .dashboard-activity-table{overflow:hidden}
+      .dashboard-activity-table table{width:100%;border-collapse:collapse;font-size:9px}
+      .dashboard-activity-table th,.dashboard-activity-table td{border-bottom:1px solid #e2e8f0;padding:5px;text-align:left}
+      canvas,img{max-width:100%}
+      .hidden{display:none!important}
+    </style></head><body>
+      <header class="print-title"><h1>${esc(APP.org?.name || 'Organization')} - Financial Dashboard</h1><p>Reporting period: ${esc(fd(start))} - ${esc(fd(end))}</p></header>
+      <main id="print-dashboard">${clone.innerHTML}</main>
+      <script>window.onload=()=>window.print();<\\/script></body></html>`;
+  printWindow.document.open();
+  printWindow.document.write(html);
+  printWindow.document.close();
 }
 
 window.addEventListener('convosis:appearance', () => {
