@@ -453,7 +453,8 @@ body.modal-open {
 
 .split-view-container {
   display: flex;
-  height: calc(100vh - 48px);
+  height: calc(100vh - 50px);
+  height: calc(100dvh - 50px);
   margin: 0;
   min-width: 0;
   width: 100%;
@@ -595,6 +596,9 @@ body.modal-open {
 .master-list-scroll {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 #pg.reports-center-page {
@@ -652,9 +656,10 @@ body.modal-open {
 .reports-list-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
+  overflow: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
 }
 
 .reports-list-scroll table {
@@ -767,7 +772,10 @@ body.modal-open {
   height: 100%;
   background: var(--bg-alt, rgba(0, 0, 0, 0.02));
   position: relative;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .doc-detail-bar {
   padding: 8px 18px;

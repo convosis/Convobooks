@@ -428,7 +428,7 @@ function drawNav(cur) {
 }
 window.renderSidebar = () => drawNav();
 
-function route() {
+function route(restoreTop) {
   if (window.Modal && typeof Modal.guardRouteChange === 'function'
     && Modal.guardRouteChange({ type: 'route' })) return;
   if (typeof window.__customerDetailCleanup === 'function') window.__customerDetailCleanup();
@@ -546,7 +546,11 @@ function route() {
   }
   if (fn) { Promise.resolve().then(() => fn(root)).catch(e => { root.innerHTML = errBox(e.message); console.error(e); }); }
   else { const g = NAV.find(n => h.startsWith(n[1] + '/')), nm = g && g[2].find(c => slug(c) === h.split('/')[1]); plannedPage(root, g && g[0], nm); }
-  window.scrollTo(0, 0);
+  if (typeof restoreTop === 'number') {
+    requestAnimationFrame(() => window.scrollTo({ top: restoreTop, behavior: 'instant' }));
+  } else {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
 }
 async function refresh() { try { await loadMe(); } catch (e) { } if (PAGE.reload) PAGE.reload(); else route(); }
 
@@ -943,7 +947,18 @@ loadMe().then(() => {
     document.body.classList.add('col');
   }
   route();
-  addEventListener('hashchange', route);
+  const routeScrollPositions = new Map();
+  window._routeScrollPositions = routeScrollPositions;
+  addEventListener('hashchange', event => {
+    let oldHash = '';
+    let newHash = '';
+    try {
+      oldHash = new URL(event.oldURL).hash || '';
+      newHash = new URL(event.newURL).hash || '';
+    } catch (e) {}
+    if (oldHash) routeScrollPositions.set(oldHash, window.scrollY || window.pageYOffset || 0);
+    route(routeScrollPositions.has(newHash) ? routeScrollPositions.get(newHash) : 0);
+  });
   NotificationCenter.fetch();
   setInterval(() => NotificationCenter.fetch(), 45000);
 }).catch(err => {

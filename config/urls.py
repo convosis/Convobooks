@@ -20,6 +20,7 @@ urlpatterns = [
     path('accounts/signup/', views.login_view, {'tab': 'signup'}, name='signup'),
     path('signup/', views.login_view, {'tab': 'signup'}, name='signup_direct'),
     path('login/', views.login_view, name='login_direct'),
+    path('invitation/<str:token>/', views.accept_invitation_view, name='invitation_accept'),
     path('accounts/password_reset/', views.RateLimitedPasswordResetView.as_view(), name='password_reset'),
     path('accounts/password_reset/done/', auth_views.PasswordResetDoneView.as_view(
         template_name='registration/password_reset_done.html',

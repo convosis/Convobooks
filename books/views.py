@@ -1,6 +1,7 @@
 import re
 import hashlib
 import logging
+import secrets
 from smtplib import SMTPException
 from django.conf import settings
 from django.contrib.auth.views import PasswordResetView
@@ -8,13 +9,16 @@ from django.core.cache import cache
 from django.contrib.auth import authenticate, login as auth_login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError, OperationalError
+from django.db.models import Q
 from django.http import HttpResponseRedirect, JsonResponse, HttpResponseNotFound, HttpResponseServerError
 from django.shortcuts import redirect, render
 from django.urls import reverse_lazy
+from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
-from .models import Organization, UserProfile
+from .models import Organization, OrganizationMembership, UserInvitation, UserProfile
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +252,169 @@ def login_view(request, tab=None):
 @ensure_csrf_cookie
 def index(request):
     return render(request, 'index.html')
+
+
+def accept_invitation_view(request, token):
+    digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    invitation = UserInvitation.objects.filter(
+        Q(token=digest) | Q(token=token)
+    ).select_related('organization', 'role', 'invited_by').first()
+    if not invitation:
+        return render(request, 'registration/invitation_accept.html', {
+            'error': 'This invitation link is invalid or has already been used.',
+        }, status=404)
+    if invitation.status != 'invited':
+        return render(request, 'registration/invitation_accept.html', {
+            'error': 'This invitation is no longer available.',
+        }, status=410)
+    if invitation.expires_at and invitation.expires_at <= timezone.now():
+        invitation.status = 'expired'
+        invitation.save(update_fields=['status'])
+        return render(request, 'registration/invitation_accept.html', {
+            'error': 'This invitation has expired. Ask the organization administrator to send a new one.',
+        }, status=410)
+
+    account = get_user_model().objects.filter(email__iexact=invitation.email).first()
+    account_profile = UserProfile.objects.filter(user=account).first() if account else None
+    placeholder_account = bool(
+        account_profile
+        and account_profile.status == 'invited'
+        and account_profile.organization_id == invitation.organization_id
+    )
+    if account and not placeholder_account and not request.user.is_authenticated:
+        return redirect(f'/login/?next={request.path}')
+    if account and request.user.is_authenticated and request.user.pk != account.pk:
+        return render(request, 'registration/invitation_accept.html', {
+            'invitation': invitation,
+            'error': 'Sign in with the account invited at this email address to accept.',
+        }, status=403)
+    if request.user.is_authenticated and not account:
+        return render(request, 'registration/invitation_accept.html', {
+            'invitation': invitation,
+            'error': 'Sign out before accepting this invitation with a new account.',
+        }, status=403)
+
+    error = None
+    if request.method == 'POST':
+        if not request.POST.get('csrfmiddlewaretoken'):
+            error = 'Your session expired. Refresh the page and try again.'
+        else:
+            try:
+                with transaction.atomic():
+                    invitation = UserInvitation.objects.select_for_update().select_related(
+                        'organization', 'role', 'invited_by'
+                    ).get(pk=invitation.pk)
+                    if invitation.status != 'invited' or (
+                        invitation.expires_at and invitation.expires_at <= timezone.now()
+                    ):
+                        raise ValidationError('This invitation is no longer available.')
+
+                    User = get_user_model()
+                    account = User.objects.filter(email__iexact=invitation.email).first()
+                    account_profile = UserProfile.objects.filter(user=account).first() if account else None
+                    placeholder_account = bool(
+                        account_profile
+                        and account_profile.status == 'invited'
+                        and account_profile.organization_id == invitation.organization_id
+                    )
+                    if account and not placeholder_account:
+                        if not request.user.is_authenticated or request.user.pk != account.pk:
+                            raise ValidationError('Sign in with the account invited at this email address.')
+                        if not account.is_active:
+                            raise ValidationError('This account is inactive. Contact an administrator.')
+                    else:
+                        password = request.POST.get('password', '')
+                        confirm_password = request.POST.get('confirm_password', '')
+                        if not password or password != confirm_password:
+                            raise ValidationError('Enter matching passwords.')
+                        from .validators import validate_strong_password
+                        validate_strong_password(password, user=account)
+                        if account:
+                            account.set_password(password)
+                            account.is_active = True
+                            account.save(update_fields=['password', 'is_active'])
+                        else:
+                            name = (invitation.name or '').strip()
+                            parts = name.split(' ', 1)
+                            base_username = invitation.email.split('@', 1)[0]
+                            username = base_username
+                            while User.objects.filter(username__iexact=username).exists():
+                                username = f'{base_username}_{secrets.token_hex(3)}'
+                            account = User.objects.create_user(
+                                username=username,
+                                email=invitation.email,
+                                first_name=parts[0] if parts else '',
+                                last_name=parts[1] if len(parts) > 1 else '',
+                                password=password,
+                            )
+
+                    role = invitation.role
+                    if role and role.organization_id != invitation.organization_id:
+                        role = None
+                    role_name = role.name.lower() if role else 'staff'
+                    profile = UserProfile.objects.filter(user=account).first()
+                    if profile and profile.organization_id == invitation.organization_id:
+                        profile.role = role_name
+                        profile.custom_role = role
+                        profile.status = 'active'
+                        profile.normalized_email = invitation.email
+                        profile.save(update_fields=['role', 'custom_role', 'status', 'normalized_email'])
+                    elif profile and not profile.organization_id:
+                        profile.organization = invitation.organization
+                        profile.role = role_name
+                        profile.custom_role = role
+                        profile.status = 'active'
+                        profile.normalized_email = invitation.email
+                        profile.save(update_fields=['organization', 'role', 'custom_role', 'status', 'normalized_email'])
+                    elif not profile:
+                        UserProfile.objects.create(
+                            user=account,
+                            organization=invitation.organization,
+                            role=role_name,
+                            custom_role=role,
+                            status='active',
+                            normalized_email=invitation.email,
+                        )
+                    permissions = role.permissions if role else {}
+                    OrganizationMembership.objects.update_or_create(
+                        user=account,
+                        organization=invitation.organization,
+                        defaults={
+                            'role': role_name,
+                            'custom_role': role,
+                            'permissions': permissions,
+                            'status': 'active',
+                        },
+                    )
+                    invitation.status = 'active'
+                    invitation.token = secrets.token_hex(32)
+                    invitation.save(update_fields=['status', 'token'])
+                    from . import services
+                    services.log_audit(
+                        account, 'accept', 'UserInvitation', invitation.pk,
+                        f"Accepted invitation to {invitation.organization.name} as {invitation.role_name}",
+                        org=invitation.organization,
+                    )
+                if not request.user.is_authenticated:
+                    auth_login(request, account)
+                return redirect('/')
+            except (ValidationError, IntegrityError) as exc:
+                if isinstance(exc, ValidationError) and getattr(exc, 'messages', None):
+                    error = exc.messages[0]
+                else:
+                    logger.exception('Invitation acceptance failed due to a database conflict.')
+                    error = 'The invitation could not be accepted. Please try again or contact the administrator.'
+            except OperationalError:
+                logger.exception('Invitation acceptance failed due to a database error.')
+                error = 'The invitation could not be accepted right now. Please try again shortly.'
+
+    return render(request, 'registration/invitation_accept.html', {
+        'invitation': invitation,
+        'existing_account': bool(account and not placeholder_account),
+        'error': error,
+        'can_accept': True,
+    })
+
 
 def custom_404_view(request, exception=None):
     from django.http import JsonResponse, HttpResponseNotFound

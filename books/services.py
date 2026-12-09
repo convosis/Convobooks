@@ -9718,11 +9718,17 @@ def check_subscription_limits(org, limit_type='record'):
             )
 
     elif limit_type == 'user':
+        from .models import OrganizationMembership
+
         allowed = (
             sub.user_seat_limit + (sub.purchased_books_users or 0)
             if sub.user_seat_limit is not None else None
         )
         profiles = UserProfile.objects.filter(organization=org)
+        profile_user_ids = set(profiles.values_list('user_id', flat=True))
+        membership_user_ids = set(OrganizationMembership.objects.filter(
+            organization=org, status='active'
+        ).values_list('user_id', flat=True))
         profile_emails = {
             email.strip().lower()
             for email in profiles.exclude(normalized_email='').values_list('normalized_email', flat=True)
@@ -9736,7 +9742,7 @@ def check_subscription_limits(org, limit_type='record'):
             .values_list('email', flat=True)
             if email and email.strip()
         }
-        current_users = profiles.count() + len(pending_emails - profile_emails)
+        current_users = len(profile_user_ids | membership_user_ids) + len(pending_emails - profile_emails)
         if allowed is not None and current_users >= allowed:
             raise ApiError(
                 403,

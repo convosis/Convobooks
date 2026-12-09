@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import re
+import secrets
 import uuid
 import zipfile
 from types import SimpleNamespace
@@ -89,7 +90,7 @@ from .models import (
     PriceList, Project, ProjectMilestone, ProjectStaff, ProjectTask, ProjectTaskAssignment,
     PDFTemplate, PDFTemplateTheme, PurchaseOrder, PurchaseOrderLine, Quote, QuoteLine, ReceivedAllocation, RecurringInvoice,
     RetainerInvoice, RetainerInvoiceAllocation, RetainerInvoiceLine, RetainerPayment, SalesOrder,
-    SalesOrderLine, SecurityBackupRecord, Sequence, StockMovement, SubscriptionInvoice, TenantSubscription, TimeLog, UserInvitation, UserProfile, OTPVerification, Vendor, VendorCredit,
+    SalesOrderLine, SecurityBackupRecord, Sequence, StockMovement, SubscriptionInvoice, TenantSubscription, TimeLog, UserInvitation, UserProfile, OrganizationMembership, OTPVerification, Vendor, VendorCredit,
     VendorCreditLine, VendorPortalAccess, Warehouse, WebhookConfig, WorkflowRule,
     FixedAsset, DepreciationEntry, Budget, RecurringBill, RecurringExpense, ExchangeRate,
     MileageExpenseClaim, BalanceNetting, BillOfEntry, DirectTaxRuleSet
@@ -251,6 +252,25 @@ def get_user_org(user, request=None):
         base_org = Organization.objects.first()
 
     if not base_org:
+        target_val = None
+        if request:
+            target_val = request.headers.get('X-Organization-Id') or (
+                request.session.get('active_org_id') if hasattr(request, 'session') else None
+            )
+        membership_query = OrganizationMembership.objects.filter(user=user, status='active').select_related('organization')
+        membership = None
+        if target_val:
+            if str(target_val).isdigit():
+                membership = membership_query.filter(organization__id=int(target_val)).first()
+            else:
+                try:
+                    target_uuid = uuid.UUID(str(target_val))
+                except ValueError:
+                    membership_query = membership_query.none()
+                else:
+                    membership = membership_query.filter(organization__uuid=target_uuid).first()
+        if membership:
+            return membership.organization
         owned_org = Organization.objects.filter(status='active', owner=user).order_by('id').first()
         if owned_org:
             base_org = owned_org
@@ -286,8 +306,34 @@ def get_user_org(user, request=None):
                         sub_match = None
                 if sub_match:
                     return sub_match
+            membership_query = OrganizationMembership.objects.filter(
+                user=user, status='active', organization__status='active'
+            ).select_related('organization')
+            membership = None
+            if target_str.isdigit():
+                membership = membership_query.filter(organization_id=int(target_str)).first()
+            else:
+                try:
+                    uuid.UUID(target_str)
+                    membership = membership_query.filter(organization__uuid=target_str).first()
+                except ValueError:
+                    membership = None
+            if membership:
+                return membership.organization
             # If context switch is unauthorized, strictly clamp to base_org
     return base_org
+
+
+def _request_membership(request, org=None):
+    org = org or get_user_org(request.user, request)
+    if not org:
+        return None
+    profile = getattr(request.user, 'profile', None)
+    if profile and profile.organization_id == org.pk and profile.status == 'active':
+        return None
+    return OrganizationMembership.objects.filter(
+        user=request.user, organization=org, status='active'
+    ).select_related('custom_role').first()
 
 
 def _user_can_access_business_location(user, location):
@@ -330,7 +376,8 @@ def check_permission(request, allowed_roles=None, resource_name=None, action_nam
         return True
 
     profile = getattr(user, 'profile', None)
-    custom_role = getattr(profile, 'custom_role', None) if profile else None
+    membership = _request_membership(request)
+    custom_role = membership.custom_role if membership else (getattr(profile, 'custom_role', None) if profile else None)
 
     # Check segmented access control if custom_role is assigned
     if custom_role and custom_role.permissions:
@@ -402,7 +449,7 @@ def check_permission(request, allowed_roles=None, resource_name=None, action_nam
                 if not sub_perms:
                     raise ApiError(403, f'Permission denied: Role "{custom_role.name}" does not have access to {resource_name}.')
 
-    role = get_user_role(user)
+    role = membership.role if membership else get_user_role(user)
     if role == UserProfile.ADMIN or user.is_superuser:
         return True
 
@@ -434,7 +481,8 @@ def role_required(*allowed_roles):
         def wrapper(request, *args, **kwargs):
             if not request.user.is_authenticated:
                 return j({'error': 'Authentication required.', 'message': 'Authentication required.', 'errors': {}}, 401)
-            role = get_user_role(request.user)
+            membership = _request_membership(request)
+            role = membership.role if membership else get_user_role(request.user)
             if role != UserProfile.ADMIN and not request.user.is_superuser and role not in allowed_roles:
                 return j({'error': f'Permission denied: Role "{role}" is not authorized.',
                           'message': f'Permission denied: Role "{role}" is not authorized.', 'errors': {}}, 403)
@@ -459,6 +507,22 @@ def api_view(fn):
             return j({
                 'error': 'Account locked.',
                 'message': 'Your account has been locked by an administrator. Please contact support.',
+                'errors': {}
+            }, 403)
+        org = get_user_org(request.user, request)
+        active_membership = bool(org and OrganizationMembership.objects.filter(
+            user=request.user, organization=org, organization__status='active', status='active'
+        ).exists())
+        can_switch_to_membership = (
+            request.path == '/api/organization/switch/'
+            and OrganizationMembership.objects.filter(
+                user=request.user, organization__status='active', status='active'
+            ).exists()
+        )
+        if profile.status != 'active' and not active_membership and not can_switch_to_membership:
+            return j({
+                'error': 'Account inactive.',
+                'message': 'Your organization access is inactive. Contact an administrator.',
                 'errors': {}
             }, 403)
 
@@ -708,7 +772,7 @@ class Resource:
         if not rows:
             return JsonResponse({'error': 'No data available to export.'}, status=400)
         try:
-            user_org = get_user_org(request.user) if request else None
+            user_org = get_user_org(request.user, request) if request else None
             services.log_audit(
                 request.user if request else None, 'export', self.model.__name__ if self.model else self.name, '',
                 f"Exported {self.name} as CSV",
@@ -939,7 +1003,7 @@ class Resource:
                         request.user, 'export', self.model.__name__ if self.model else self.name, '',
                         f"Exported {self.name} as JSON",
                         ip_address=get_client_ip(request),
-                        org=get_user_org(request.user),
+                        org=get_user_org(request.user, request),
                         module=self.name
                     )
                 except Exception:
@@ -2196,7 +2260,7 @@ class ItemResource(Resource):
 
     def filter_qs(self, qs, request):
         self._request = request
-        self._current_org = get_user_org(request.user)
+        self._current_org = get_user_org(request.user, request)
         g = request.GET
         if g.get('type') in ('goods', 'service'):
             qs = qs.filter(item_type=g['type'])
@@ -2551,7 +2615,7 @@ class CompositeItemResource(ItemResource):
                 request.user if request else None, 'export', 'CompositeItem', '',
                 f"Exported {self.name} as {(request.GET.get('export') or 'csv').upper()}",
                 ip_address=get_client_ip(request) if request else '',
-                org=get_user_org(request.user) if request else None,
+                org=get_user_org(request.user, request) if request else None,
                 module=self.name,
             )
         except Exception:
@@ -12622,7 +12686,7 @@ class CreditNoteResource(Resource):
             notes = c.text('notes', max_len=2000)
             c.done()
 
-            user_org = obj.organization or get_user_org(request.user)
+            user_org = obj.organization or get_user_org(request.user, request)
             bank_acc = BankAccount.objects.filter(name=account, organization=user_org).first() if user_org else BankAccount.objects.filter(name=account).first()
             if not bank_acc and account:
                 bank_acc = BankAccount.objects.filter(bank_name__iexact=account, organization=user_org).first()
@@ -12672,7 +12736,7 @@ class CreditNoteResource(Resource):
             if total_req > remaining:
                 raise ApiError(400, f'Total amount to apply (₹{total_req}) exceeds available credit balance (₹{remaining}).')
             dt = Cleaner(b).date('date') or timezone.localdate()
-            user_org = obj.organization or get_user_org(request.user)
+            user_org = obj.organization or get_user_org(request.user, request)
 
             for item in raw_allocs:
                 inv_id = item.get('invoice') or item.get('invoice_id')
@@ -15820,7 +15884,7 @@ class SalespersonResource(Resource):
 
     def handle_collection(self, request):
         check_permission(request, resource_name=self.name)
-        user_org = get_user_org(request.user) or Organization.get()
+        user_org = get_user_org(request.user, request) or Organization.get()
         if request.method == 'GET':
             from .models import Salesperson
             sp_qs = Salesperson.objects.filter(is_active=True)
@@ -15873,7 +15937,7 @@ class SalespersonResource(Resource):
 
     def handle_item(self, request, pk):
         check_permission(request, resource_name=self.name)
-        user_org = get_user_org(request.user) or Organization.get()
+        user_org = get_user_org(request.user, request) or Organization.get()
         from .models import Salesperson
         sp = Salesperson.objects.filter(pk=pk, organization=user_org).first()
         if not sp:
@@ -15915,7 +15979,7 @@ class EmployeeResource(Resource):
         if request.method in ('POST', 'DELETE'):
             self.check_module_enabled(request)
         if request.method == 'GET':
-            user_org = get_user_org(request.user)
+            user_org = get_user_org(request.user, request)
             from django.contrib.auth import get_user_model
             User = get_user_model()
             qs = User.objects.filter(is_active=True, profile__organization=user_org) if user_org else User.objects.filter(is_active=True)
@@ -15923,7 +15987,7 @@ class EmployeeResource(Resource):
             return j({'count': len(results), 'page': 1, 'pages': 1, 'results': results})
 
         if request.method == 'POST':
-            user_org = get_user_org(request.user) or Organization.get()
+            user_org = get_user_org(request.user, request) or Organization.get()
             d = body(request)
             name = (d.get('name') or '').strip()
             if not name:
@@ -16710,7 +16774,7 @@ def personal_field_preferences(request):
 
 @api_view
 def organization(request):
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     org = user_org or Organization.get()
     if not org:
         raise ApiError(404, 'Organization not found.')
@@ -17604,7 +17668,7 @@ def retainer_sequence_view(request):
 
 
 def _document_sequence_view(request, document_type, default_prefix, organization_prefix_field=None):
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     if request.method == 'GET':
         return j(services.preview_document_number(document_type, org=org))
     if request.method != 'POST':
@@ -17761,7 +17825,7 @@ def _communication_document(request, kind, resource_id):
     model = COMMUNICATION_MODELS.get(str(kind))
     if not model:
         raise ApiError(400, 'Communication is not supported for this document type.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     return model.objects.filter(pk=resource_id, organization=org).first()
 
 def _communication_party(doc):
@@ -18902,7 +18966,7 @@ def communication_compose_view(request):
     doc = _communication_document(request, kind, resource_id)
     if not doc:
         raise ApiError(404, 'Document not found.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     party = _communication_party(doc)
     party_email = getattr(party, 'email', '') or (party.get('email', '') if isinstance(party, dict) else '')
     party_phone = getattr(party, 'phone', '') or (party.get('phone', '') if isinstance(party, dict) else '')
@@ -19037,7 +19101,7 @@ def communication_send_view(request):
     doc = _communication_document(request, kind, resource_id)
     if not doc:
         raise ApiError(404, 'Document not found.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     channel = str(data.get('channel') or 'email').strip().lower()
     if channel not in ('email', 'sms'):
         raise ApiError(400, 'Communication channel must be email or sms.')
@@ -19298,7 +19362,7 @@ def communication_send_view(request):
 def communication_schedule_view(request):
     if request.method not in ('POST', 'DELETE', 'GET'):
         raise ApiError(405, 'Method not allowed.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     if request.method == 'GET':
         rows = CommunicationEvent.objects.filter(organization=org, channel='scheduled_email').order_by('-created_at')
         return j({'results': [{
@@ -19497,7 +19561,7 @@ def health_view(request):
 
 @api_view
 def customer_detail_comments_view(request, pk):
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     customer = Customer.objects.filter(pk=pk, organization=user_org).first()
     if not customer:
         raise ApiError(404, 'Customer not found.')
@@ -19564,7 +19628,7 @@ def customer_detail_comments_view(request, pk):
 
 @api_view
 def customer_detail_mails_view(request, pk):
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     customer = Customer.objects.filter(pk=pk, organization=user_org).first()
     if not customer:
         raise ApiError(404, 'Customer not found.')
@@ -19614,7 +19678,7 @@ def customer_statement_email_view(request):
         raise ApiError(400, 'Invalid customer selection.')
 
     start, end = parse_range(request)
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     statement = services.customer_statement_report(customer_id, start, end, org=user_org)
     recipient = (data.get('email') or statement['customer'].get('email') or '').strip()
     if not recipient:
@@ -19725,9 +19789,9 @@ def reports_view(request, name):
     if request.method != 'GET':
         raise ApiError(405, 'Method not allowed.')
     if name == 'catalog':
-        return j({'categories': REPORT_CATEGORIES, 'reports': get_report_catalog(get_user_org(request.user))})
+        return j({'categories': REPORT_CATEGORIES, 'reports': get_report_catalog(get_user_org(request.user, request))})
     start, end = parse_range(request)
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     def report_business_location():
         location_id = request.GET.get('branch_id') or request.GET.get('business_location_id') or request.GET.get('location_id')
         location = Branch.objects.filter(
@@ -20094,7 +20158,7 @@ def opening_stock_preview_view(request):
     if not item_id or not item_id.isdigit():
         raise ApiError(400, 'Valid item_id parameter is required.')
     warehouse = request.GET.get('warehouse')
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     data = services.get_opening_stock_preview(user_org, int(item_id), warehouse=warehouse)
     return j(data)
 
@@ -20106,7 +20170,7 @@ def stock_in_hand_preview_view(request):
     if not item_id or not item_id.isdigit():
         raise ApiError(400, 'Valid item_id parameter is required.')
     warehouse = request.GET.get('warehouse')
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     data = services.get_stock_in_hand_preview(user_org, int(item_id), warehouse=warehouse)
     return j(data)
 
@@ -22838,7 +22902,7 @@ def notifications_mark_all_read_view(request):
 
 @api_view
 def subscription_summary_view(request):
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     res = services.get_tenant_subscription_summary(org=org)
     return j(res)
 
@@ -22847,7 +22911,7 @@ def subscription_summary_view(request):
 def subscription_update_view(request):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     d = body(request)
     tier = d.get('tier', 'professional')
     cycle = d.get('billing_cycle', 'annual')
@@ -22859,7 +22923,7 @@ def subscription_update_view(request):
 def subscription_trial_view(request):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     d = body(request)
     tier = d.get('tier', 'professional')
     res = services.start_subscription_trial(org=org, tier=tier, user=request.user)
@@ -22870,7 +22934,7 @@ def subscription_trial_view(request):
 def subscription_addon_view(request):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     d = body(request)
     addon_key = d.get('addon_key') or d.get('addon_id') or ''
     try:
@@ -22885,7 +22949,7 @@ def subscription_addon_view(request):
 def subscription_autorenew_view(request):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     d = body(request)
     auto_renew = d.get('auto_renew')
     res = services.toggle_subscription_autorenew(org=org, auto_renew=auto_renew, user=request.user)
@@ -22893,7 +22957,7 @@ def subscription_autorenew_view(request):
 
 @api_view
 def subscription_receipt_download_view(request, pk):
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     inv = SubscriptionInvoice.objects.filter(organization=org, pk=pk).first()
     if not inv:
         raise ApiError(404, 'Subscription invoice receipt not found.')
@@ -22929,7 +22993,7 @@ convosis.com | support@convosis.com
 @api_view
 @role_required(UserProfile.ADMIN)
 def tenant_admin_summary_view(request):
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     res = services.get_tenant_admin_summary(org=org)
     return j(res)
 
@@ -22939,7 +23003,7 @@ def tenant_admin_invite_user_view(request):
     if request.method != 'POST':
         raise ApiError(405, 'Method not allowed.')
     d = body(request)
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     res = services.invite_tenant_user(
         username=d.get('username'),
         email=d.get('email'),
@@ -23015,7 +23079,7 @@ def developer_webhook_test_view(request, pk):
 
 @api_view
 def assistant_accounting_context_view(request):
-    user_org = get_user_org(request.user)
+    user_org = get_user_org(request.user, request)
     res = services.get_live_accounting_context(org=user_org)
     return j(res)
 
@@ -23190,6 +23254,9 @@ def super_admin_toggle_company_view(request, pk):
 
 def serialize_role(r):
     user_count = r.assigned_profiles.count() if hasattr(r, 'assigned_profiles') else 0
+    user_count += r.organization_memberships.filter(status='active').exclude(
+        user__profile__custom_role=r
+    ).count()
     return {
         'id': r.pk,
         'uuid': str(r.uuid) if r.uuid else None,
@@ -23206,10 +23273,21 @@ def serialize_role(r):
     }
 
 def serialize_user_entry(u, org):
-    prof = getattr(u, 'profile', None)
-    c_role = getattr(prof, 'custom_role', None) if prof else None
-    role_name = c_role.name if c_role else (prof.role if prof else 'Staff')
+    prof = UserProfile.objects.filter(user=u).first()
+    membership = OrganizationMembership.objects.filter(
+        user=u, organization=org
+    ).select_related('custom_role').first()
+    c_role = membership.custom_role if membership else (
+        getattr(prof, 'custom_role', None) if prof and prof.organization_id == org.pk else None
+    )
+    role_name = c_role.name if c_role else (
+        membership.role if membership else (
+            prof.role if prof and prof.organization_id == org.pk else 'Staff'
+        )
+    )
     status = getattr(prof, 'status', 'active') if prof else ('active' if u.is_active else 'inactive')
+    if membership:
+        status = membership.status
     return {
         'id': u.pk,
         'user_id': prof.user_id_code if prof and prof.user_id_code else f"148995452501{u.pk:06d}",
@@ -23218,19 +23296,73 @@ def serialize_user_entry(u, org):
         'email': u.email,
         'role': role_name,
         'role_id': c_role.pk if c_role else None,
+        'membership_id': membership.pk if membership else None,
         'status': status,
-        'is_active': u.is_active and status != 'inactive',
+        'is_active': u.is_active and status not in ('inactive', 'invited'),
         'phone': prof.phone if prof else '',
         'last_login': u.last_login.strftime('%Y-%m-%d %H:%M') if u.last_login else 'Never',
         'date_joined': u.date_joined.strftime('%Y-%m-%d') if u.date_joined else ''
     }
 
+
+def _ensure_another_organization_admin(org, user):
+    profile = UserProfile.objects.filter(user=user).first()
+    is_admin = bool(
+        (profile and profile.organization_id == org.pk and profile.status == 'active'
+         and (profile.role == UserProfile.ADMIN or
+              (profile.custom_role_id and profile.custom_role.name.lower() == 'admin')))
+        or OrganizationMembership.objects.filter(
+            user=user, organization=org, status='active'
+        ).filter(Q(role=UserProfile.ADMIN) | Q(custom_role__name__iexact='Admin')).exists()
+    )
+    if not is_admin:
+        return
+    other_profile_admin = UserProfile.objects.filter(
+        organization=org,
+        status='active',
+        user__is_active=True,
+    ).filter(Q(role=UserProfile.ADMIN) | Q(custom_role__name__iexact='Admin')).exclude(user=user).exists()
+    other_membership_admin = OrganizationMembership.objects.filter(
+        organization=org,
+        status='active',
+        user__is_active=True,
+    ).filter(Q(role=UserProfile.ADMIN) | Q(custom_role__name__iexact='Admin')).exclude(user=user).exists()
+    if not other_profile_admin and not other_membership_admin:
+        raise ApiError(400, 'The last organization administrator cannot be deactivated or demoted.')
+
+
+def _send_invitation_email(invitation, raw_token, request):
+    if not (settings.PASSWORD_RESET_EMAIL_CONFIGURED or getattr(settings, 'BREVO_API_KEY', '')):
+        raise ApiError(503, 'Invitation email is not configured. Configure SMTP or Brevo before inviting users.')
+    invite_url = request.build_absolute_uri(f'/invitation/{raw_token}/')
+    subject = f"You've been invited to {invitation.organization.name} on CONVOSIS Books"
+    body = (
+        f"Hello {invitation.name or invitation.email},\n\n"
+        f"{invitation.invited_by.get_full_name() or invitation.invited_by.username} invited you to "
+        f"join {invitation.organization.name} as {invitation.role_name}.\n\n"
+        f"Accept your invitation within 7 days: {invite_url}\n\n"
+        "If you were not expecting this invitation, you can ignore this email."
+    )
+    try:
+        delivery = services.send_transactional_email(
+            subject=subject,
+            text_body=body,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[invitation.email],
+        )
+    except services.CommunicationDispatchError as exc:
+        logger.exception('Invitation email delivery failed for invitation %s.', invitation.pk)
+        raise ApiError(503, 'Invitation email could not be delivered. Check the email configuration and try again.') from exc
+    return delivery
+
+
 @api_view
 def settings_all_view(request):
     """Return aggregated settings dashboard data for the user's organization."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     services.ensure_default_settings(org)
+    services.ensure_default_roles(org)
     services.ensure_default_transaction_series(org)
 
     from django.contrib.auth import get_user_model
@@ -23487,8 +23619,9 @@ def settings_enterprise_preferences_view(request, group_key):
 def settings_roles_view(request, role_id=None):
     """Manage roles: list, create, retrieve, update, delete."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     services.ensure_default_settings(org)
+    services.ensure_default_roles(org)
 
     if request.method == 'GET':
         if role_id:
@@ -23570,6 +23703,11 @@ def settings_roles_view(request, role_id=None):
         # Reassign existing users to Staff
         staff_role = Role.objects.filter(organization=org, name='Staff').first()
         r.assigned_profiles.update(custom_role=staff_role, role='staff')
+        r.organization_memberships.filter(status='active').update(
+            custom_role=staff_role,
+            role='staff',
+            permissions=staff_role.permissions if staff_role else {},
+        )
 
         role_name = r.name
         r.delete()
@@ -23582,7 +23720,7 @@ def settings_roles_view(request, role_id=None):
 def settings_role_duplicate_view(request, role_id):
     """Duplicate an existing role into a new customizable role."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
 
     src = Role.objects.filter(organization=org, pk=role_id).first()
     if not src:
@@ -23609,38 +23747,85 @@ def settings_role_duplicate_view(request, role_id):
     return j(serialize_role(dup), 201)
 
 @api_view
+@transaction.atomic
 def settings_users_view(request, user_id=None):
     """User management: list, add, edit, deactivate, delete."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
     org = get_user_org(request.user, request)
     if not org:
         raise ApiError(403, 'Organization required.')
+    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        org = services.lock_user_seat_pool(org)
 
     from django.contrib.auth import get_user_model
     User = get_user_model()
 
     if request.method == 'GET':
         if user_id:
-            u = User.objects.filter(pk=user_id, profile__organization=org, is_superuser=False).first()
+            u = User.objects.filter(
+                Q(profile__organization=org) | Q(memberships__organization=org),
+                pk=user_id, is_superuser=False
+            ).distinct().first()
             if not u:
                 raise ApiError(404, 'User not found.')
             return j(serialize_user_entry(u, org))
 
-        qs = User.objects.filter(profile__organization=org, is_superuser=False).distinct().order_by('id')
+        invitation_emails = UserInvitation.objects.filter(
+            organization=org, status__in=('invited', 'expired', 'revoked')
+        ).values('email')
+        qs = User.objects.filter(
+            Q(profile__organization=org) | Q(memberships__organization=org),
+            is_superuser=False
+        ).exclude(profile__status='invited', email__in=invitation_emails).distinct().order_by('id')
         q = request.GET.get('q', '').strip()
         if q:
             qs = qs.filter(Q(username__icontains=q) | Q(email__icontains=q) | Q(first_name__icontains=q) | Q(last_name__icontains=q) | Q(profile__user_id_code__icontains=q))
 
         role_filter = request.GET.get('role', '').strip()
         if role_filter:
-            qs = qs.filter(Q(profile__custom_role__name__iexact=role_filter) | Q(profile__role__iexact=role_filter))
+            qs = qs.filter(
+                Q(profile__organization=org, profile__custom_role__name__iexact=role_filter)
+                | Q(profile__organization=org, profile__role__iexact=role_filter)
+                | Q(memberships__organization=org, memberships__custom_role__name__iexact=role_filter)
+                | Q(memberships__organization=org, memberships__role__iexact=role_filter)
+            )
 
         status_filter = request.GET.get('status', '').strip()
         if status_filter:
-            qs = qs.filter(profile__status__iexact=status_filter)
+            qs = qs.filter(
+                Q(profile__organization=org, profile__status__iexact=status_filter)
+                | Q(memberships__organization=org, memberships__status__iexact=status_filter)
+            )
 
         users = [serialize_user_entry(u, org) for u in qs]
-        return j({'users': users, 'total': len(users)})
+        now = timezone.now()
+        invitations = UserInvitation.objects.filter(
+            organization=org, status__in=('invited', 'expired', 'revoked')
+        ).order_by('-created_at')
+        for invitation in invitations:
+            if invitation.status == 'invited' and invitation.expires_at and invitation.expires_at <= now:
+                invitation.status = 'expired'
+                invitation.save(update_fields=['status'])
+            if role_filter and invitation.role_name.lower() != role_filter.lower():
+                continue
+            if status_filter and invitation.status.lower() != status_filter.lower():
+                continue
+            if q and q.lower() not in f'{invitation.name} {invitation.email} {invitation.role_name}'.lower():
+                continue
+            users.append({
+                'id': None,
+                'invitation_id': invitation.pk,
+                'name': invitation.name or invitation.email,
+                'username': invitation.email,
+                'email': invitation.email,
+                'role': invitation.role_name or 'Staff',
+                'role_id': invitation.role_id,
+                'status': invitation.status,
+                'is_active': False,
+                'is_invitation': True,
+            })
+        role_options = list(Role.objects.filter(organization=org).order_by('name').values_list('name', flat=True))
+        return j({'users': users, 'total': len(users), 'roles': role_options})
 
     data = body(request)
 
@@ -23693,13 +23878,16 @@ def settings_users_view(request, user_id=None):
             normalized_email=email,
             phone=str(data.get('phone', '')).strip()
         )
-        services.log_audit(request.user, 'create', 'User', u.pk, f"Added user {u.email} with role {r_obj.name if r_obj else 'Staff'}")
+        services.log_audit(request.user, 'create', 'User', u.pk, f"Added user {u.email} with role {r_obj.name if r_obj else 'Staff'}", org=org)
         return j(serialize_user_entry(u, org), 201)
 
     if request.method in ('PUT', 'PATCH'):
         if not user_id:
             raise ApiError(400, 'User ID required.')
-        u = User.objects.filter(pk=user_id, profile__organization=org, is_superuser=False).first()
+        u = User.objects.filter(
+            Q(profile__organization=org) | Q(memberships__organization=org),
+            pk=user_id, is_superuser=False
+        ).distinct().first()
         if not u:
             raise ApiError(404, 'User not found.')
 
@@ -23727,26 +23915,55 @@ def settings_users_view(request, user_id=None):
         u.save()
 
         prof = getattr(u, 'profile', None)
-        if not prof:
-            prof = UserProfile.objects.create(user=u, organization=org, normalized_email=u.email)
-        else:
+        prof = prof if prof and prof.organization_id == org.pk else None
+        membership = OrganizationMembership.objects.filter(
+            user=u, organization=org
+        ).first()
+        if prof:
             prof.normalized_email = u.email
             prof.save(update_fields=['normalized_email'])
 
         if 'role_id' in data:
             r_obj = Role.objects.filter(organization=org, pk=data['role_id']).first()
-            if r_obj:
+            if not r_obj:
+                raise ApiError(400, 'Role not found in this organization.')
+            if r_obj.name.lower() != 'admin':
+                _ensure_another_organization_admin(org, u)
+            if membership:
+                membership.custom_role = r_obj
+                membership.role = r_obj.name.lower()
+                membership.save(update_fields=['custom_role', 'role', 'updated_at'])
+            if prof:
                 prof.custom_role = r_obj
                 prof.role = r_obj.name.lower()
         if 'status' in data:
-            prof.status = data['status']
-            u.is_active = (data['status'] == 'active')
-            u.save(update_fields=['is_active'])
+            status = str(data['status']).lower()
+            if status not in ('active', 'inactive'):
+                raise ApiError(400, 'Status must be active or inactive.')
+            if status == 'inactive':
+                _ensure_another_organization_admin(org, u)
+            if membership:
+                membership.status = status
+                membership.save(update_fields=['status', 'updated_at'])
+            if prof:
+                prof.status = status
+            if status == 'inactive':
+                has_other_access = bool(prof and prof.organization_id != org.pk and prof.status == 'active') or OrganizationMembership.objects.filter(
+                    user=u, status='active'
+                ).exclude(organization=org).exists()
+                if not has_other_access:
+                    u.is_active = False
+                    u.save(update_fields=['is_active'])
+            else:
+                u.is_active = True
+                u.save(update_fields=['is_active'])
         if 'phone' in data:
-            prof.phone = str(data['phone']).strip()
+            if prof:
+                prof.phone = str(data['phone']).strip()
 
-        prof.save()
-        services.log_audit(request.user, 'update', 'User', u.pk, f"Updated user profile for {u.email}")
+        if prof:
+            prof.save()
+        services.log_audit(request.user, 'update', 'User', u.pk, f"Updated user profile for {u.email}", org=org)
         return j(serialize_user_entry(u, org))
 
     if request.method == 'DELETE':
@@ -23755,17 +23972,33 @@ def settings_users_view(request, user_id=None):
         if user_id == request.user.pk:
             raise ApiError(400, 'You cannot delete or deactivate your own account.')
 
-        u = User.objects.filter(pk=user_id, profile__organization=org, is_superuser=False).first()
+        u = User.objects.filter(
+            Q(profile__organization=org) | Q(memberships__organization=org),
+            pk=user_id, is_superuser=False
+        ).distinct().first()
         if not u:
             raise ApiError(404, 'User not found.')
 
         prof = getattr(u, 'profile', None)
+        prof = prof if prof and prof.organization_id == org.pk else None
+        membership = OrganizationMembership.objects.filter(
+            user=u, organization=org, status='active'
+        ).first()
+        if not membership or membership.role == UserProfile.ADMIN:
+            _ensure_another_organization_admin(org, u)
+        if membership:
+            membership.status = 'inactive'
+            membership.save(update_fields=['status', 'updated_at'])
         if prof:
             prof.status = 'inactive'
             prof.save(update_fields=['status'])
-        u.is_active = False
-        u.save(update_fields=['is_active'])
-        services.log_audit(request.user, 'delete', 'User', u.pk, f"Deactivated user {u.email}")
+        has_other_access = bool(prof and prof.organization_id != org.pk and prof.status == 'active') or OrganizationMembership.objects.filter(
+            user=u, status='active'
+        ).exclude(organization=org).exists()
+        if not has_other_access:
+            u.is_active = False
+            u.save(update_fields=['is_active'])
+        services.log_audit(request.user, 'delete', 'User', u.pk, f"Deactivated user {u.email}", org=org)
         return j({'status': 'ok', 'message': f"User {u.email} deactivated successfully."})
 
     raise ApiError(405, 'Method not allowed.')
@@ -23775,15 +24008,26 @@ def settings_users_view(request, user_id=None):
 def settings_invite_user_view(request):
     """Invite a new user or accountant with role assignment."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
 
     data = body(request)
     email = (data.get('email') or '').strip().lower()
     if not email:
         raise ApiError(400, 'Email address is required.', {'email': 'Email is required.'})
+    try:
+        validate_email(email)
+    except ValidationError:
+        raise ApiError(400, 'Enter a valid email address.', {'email': 'Enter a valid email address.'})
+    if len(email) > 254:
+        raise ApiError(400, 'Email address must be 254 characters or fewer.', {'email': 'Email address is too long.'})
 
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'Organization required.')
     if org:
         org = services.lock_user_seat_pool(org)
+        services.ensure_default_roles(org)
     now = timezone.now()
     pending = UserInvitation.objects.filter(
         organization=org,
@@ -23792,13 +24036,18 @@ def settings_invite_user_view(request):
     ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now)).first()
     if pending:
         raise ApiError(409, 'An active invitation already exists for this email address.')
+    existing_user = User.objects.filter(email__iexact=email).first()
     if UserProfile.objects.filter(organization=org).filter(
         Q(normalized_email__iexact=email) | Q(user__email__iexact=email)
+    ).exists() or OrganizationMembership.objects.filter(
+        organization=org, user=existing_user, status='active'
     ).exists():
         raise ApiError(409, 'This user already has access to the organization.')
 
     services.check_subscription_limits(org, 'user')
     name = (data.get('name') or '').strip()
+    if len(name) > 120:
+        raise ApiError(400, 'Name must be 120 characters or fewer.', {'name': 'Name is too long.'})
     is_acc = bool(data.get('is_accountant'))
     role_id = data.get('role_id')
 
@@ -23809,7 +24058,10 @@ def settings_invite_user_view(request):
     else:
         r_obj = Role.objects.filter(organization=org, name='Staff').first()
 
-    token = uuid.uuid4().hex
+    if not r_obj:
+        raise ApiError(400, 'Select a valid role for this organization.', {'role_id': 'A valid role is required.'})
+    raw_token = secrets.token_urlsafe(32)
+    token_digest = hashlib.sha256(raw_token.encode('utf-8')).hexdigest()
     inv = UserInvitation.objects.create(
         organization=org,
         email=email,
@@ -23817,72 +24069,90 @@ def settings_invite_user_view(request):
         role=r_obj,
         role_name=r_obj.name if r_obj else 'Staff',
         is_accountant=is_acc,
-        token=token,
+        token=token_digest,
         status='invited',
         invited_by=request.user,
         expires_at=timezone.now() + timedelta(days=7)
     )
 
-    from django.contrib.auth import get_user_model
-    User = get_user_model()
-    # Check if a user account already exists; if not, create placeholder invited user
-    user = User.objects.filter(email__iexact=email).first()
-    if not user:
-        uname = email.split('@')[0]
-        if User.objects.filter(username=uname).exists():
-            uname = f"{uname}_{uuid.uuid4().hex[:4]}"
-        parts = name.split(' ', 1)
-        user = User.objects.create_user(
-            username=uname,
-            email=email,
-            first_name=parts[0] if parts else '',
-            last_name=parts[1] if len(parts) > 1 else '',
-            password=uuid.uuid4().hex
-        )
-        UserProfile.objects.create(
-            user=user,
-            organization=org,
-            role=r_obj.name.lower() if r_obj else 'staff',
-            custom_role=r_obj,
-            status='invited'
-        )
-
-    services.log_audit(request.user, 'create', 'UserInvitation', inv.pk, f"Sent invitation to {email} as {inv.role_name}")
+    delivery = _send_invitation_email(inv, raw_token, request)
+    services.log_audit(
+        request.user, 'create', 'UserInvitation', inv.pk,
+        f"Sent invitation to {email} as {inv.role_name}", org=org,
+        details={
+            'delivery_status': delivery.get('status', 'accepted'),
+            'provider': delivery.get('provider', ''),
+            'provider_message_id': delivery.get('message_id', ''),
+        },
+    )
     return j({
         'status': 'ok',
-        'message': f"Invitation sent to {email}.",
+        'message': f"Invitation email accepted for delivery to {email}.",
+        'delivery_status': delivery.get('status', 'accepted'),
         'invitation_id': inv.pk,
-        'token': token,
-        'invitation_link': f"/#/invitation/{token}"
     }, 201)
 
 @api_view
+@transaction.atomic
 def settings_resend_invite_view(request, invite_id):
     """Resend a user invitation."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    org = get_user_org(request.user, request)
 
-    inv = UserInvitation.objects.filter(organization=org, pk=invite_id).first()
+    inv = UserInvitation.objects.select_for_update().filter(organization=org, pk=invite_id).first()
     if not inv:
         raise ApiError(404, 'Invitation not found.')
+    if inv.status in ('active', 'revoked'):
+        raise ApiError(409, 'This invitation is no longer pending.')
 
-    inv.token = uuid.uuid4().hex
+    raw_token = secrets.token_urlsafe(32)
+    inv.token = hashlib.sha256(raw_token.encode('utf-8')).hexdigest()
     inv.status = 'invited'
     inv.expires_at = timezone.now() + timedelta(days=7)
     inv.save()
+    delivery = _send_invitation_email(inv, raw_token, request)
 
-    services.log_audit(request.user, 'update', 'UserInvitation', inv.pk, f"Resent invitation to {inv.email}")
+    services.log_audit(
+        request.user, 'update', 'UserInvitation', inv.pk,
+        f"Resent invitation to {inv.email}", org=org,
+        details={
+            'delivery_status': delivery.get('status', 'accepted'),
+            'provider': delivery.get('provider', ''),
+            'provider_message_id': delivery.get('message_id', ''),
+        },
+    )
     return j({
         'status': 'ok',
-        'message': f"Invitation resent to {inv.email}.",
-        'token': inv.token,
-        'invitation_link': f"/#/invitation/{inv.token}"
+        'message': f"Invitation email accepted for delivery to {inv.email}.",
+        'delivery_status': delivery.get('status', 'accepted'),
     })
+
+
+@api_view
+@transaction.atomic
+def settings_revoke_invite_view(request, invite_id):
+    check_permission(request, allowed_roles=[UserProfile.ADMIN])
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    org = get_user_org(request.user, request)
+    inv = UserInvitation.objects.select_for_update().filter(organization=org, pk=invite_id).first()
+    if not inv:
+        raise ApiError(404, 'Invitation not found.')
+    if inv.status == 'active':
+        raise ApiError(409, 'An accepted invitation cannot be revoked.')
+    if inv.status != 'revoked':
+        inv.status = 'revoked'
+        inv.token = secrets.token_hex(32)
+        inv.save(update_fields=['status', 'token'])
+        services.log_audit(request.user, 'update', 'UserInvitation', inv.pk, f"Revoked invitation to {inv.email}", org=org)
+    return j({'status': 'ok', 'message': f"Invitation to {inv.email} revoked."})
 
 @api_view
 def settings_organization_view(request):
     """Get and update complete organization profile and settings."""
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     if request.method == 'GET':
         return j(org_json(org))
 
@@ -24150,7 +24420,7 @@ def _business_location_series_options(org):
 @api_view
 def settings_locations_view(request, location_id=None):
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user)
+    org = get_user_org(request.user, request)
     if not org:
         raise ApiError(403, 'An organization is required to manage business locations.')
 
@@ -24608,7 +24878,7 @@ def settings_locations_view(request, location_id=None):
 def settings_currencies_view(request, currency_id=None):
     """Manage currencies."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
 
     if request.method == 'GET':
         qs = CurrencySetting.objects.filter(organization=org).order_by('id')
@@ -24670,7 +24940,7 @@ def settings_currencies_view(request, currency_id=None):
 def settings_payment_terms_view(request, term_id=None):
     """Manage payment terms."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
 
     if request.method == 'GET':
         qs = PaymentTermSetting.objects.filter(organization=org).order_by('days')
@@ -24722,7 +24992,7 @@ def settings_payment_terms_view(request, term_id=None):
 def settings_number_series_view(request):
     """View and configure document numbering series for all modules."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     services.ensure_default_transaction_series(org)
     from .models import TransactionSeries, DocumentNumberSeries
     modules = [(item['pfx'], item['label']) for item in services.SUPPORTED_TRANSACTION_TYPES]
@@ -24816,7 +25086,7 @@ def settings_transaction_series_preview_view(request, series_id=None):
     """Preview an unsaved numbering configuration using the backend numbering engine."""
     from copy import copy
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     from .models import TransactionSeries, DocumentNumberSeries
 
     data = body(request) if request.method in ('POST', 'PUT', 'PATCH') else {}
@@ -24977,7 +25247,7 @@ def _transaction_series_boolean(data, key, default):
 def settings_transaction_series_view(request, series_id=None):
     """Centralized Transaction Number Series Management."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     from .models import DocumentNumberPreference, TransactionSeries, DocumentNumberSeries, DocumentNumberSeriesCounter
     supported_type_keys = {item['key'] for item in services.SUPPORTED_TRANSACTION_TYPES}
 
@@ -25673,7 +25943,7 @@ def _number_series_payload(series):
 @api_view
 def settings_document_number_series_view(request, series_id=None, retainer_only=False):
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     document_types = {
         'invoices', 'retainer_invoices', 'recurring_invoices', 'quotes',
         'sales_orders', 'credit_notes', 'delivery_challans', 'bills',
@@ -25880,7 +26150,7 @@ def doc_number_preferences_view(request):
     Supports auto-generate vs manual mode, custom prefixes with placeholders (${YEAR}, ${FYS_YY}, etc.),
     next sequence number, and fiscal year restarting.
     """
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     from .models import DocumentNumberPreference, Sequence
 
     if request.method != 'GET':
@@ -26015,7 +26285,7 @@ def doc_number_preferences_view(request):
 def settings_templates_view(request):
     """View and update PDF and invoice templates."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
 
     if request.method == 'GET':
         return j({
@@ -26043,7 +26313,7 @@ def settings_templates_view(request):
 def settings_digital_signature_view(request):
     """View and upload digital signature."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
 
     if request.method == 'GET':
         return j({
@@ -26075,7 +26345,7 @@ def settings_digital_signature_view(request):
 def settings_taxes_view(request):
     """View and update tax settings, tax groups, and direct tax (TDS/TCS) configurations."""
     check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     if not org:
         raise ApiError(400, 'An organization must be selected for tax settings.')
     rule_set = ensure_pending_rule_set(org)
@@ -26436,7 +26706,7 @@ def settings_direct_tax_rules_view(request):
     check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
     if request.method != 'GET':
         raise ApiError(405, 'Direct-tax rule versions are read-only until CA review is available.')
-    org = get_user_org(request.user) or Organization.get()
+    org = get_user_org(request.user, request) or Organization.get()
     if not org:
         raise ApiError(400, 'An organization must be selected for tax settings.')
     ensure_pending_rule_set(org)
@@ -26596,6 +26866,22 @@ def organization_switch_view(request):
                 'active_org_id': sub_org.id,
                 'message': f'Switched to sub-organization {sub_org.name}.'
             })
+
+    member_org = OrganizationMembership.objects.filter(
+        user=request.user, organization__status='active', status='active'
+    ).filter(
+        Q(organization__id=target_str) if target_str.isdigit()
+        else Q(organization__uuid=target_str)
+    ).select_related('organization').first()
+    if member_org:
+        if hasattr(request, 'session'):
+            request.session['active_org_id'] = member_org.organization_id
+        return j({
+            'status': 'switched',
+            'organization': org_json(member_org.organization),
+            'active_org_id': member_org.organization_id,
+            'message': f'Switched to {member_org.organization.name}.'
+        })
 
     # 3. Any other switch is strictly forbidden (sub-org user switching, or switching to unrelated org)
     raise ApiError(403, 'Access denied: You do not have permission to access the requested organization.')

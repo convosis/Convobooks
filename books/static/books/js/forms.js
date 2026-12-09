@@ -303,6 +303,24 @@ function selectedNumberingSeriesId(form, selector) {
 
 const Modal = (() => {
   const stack = [];
+  let modalScrollY = 0;
+
+  function lockModalBody() {
+    if (!document.body.classList.contains('modal-open')) {
+      modalScrollY = window.scrollY || window.pageYOffset || 0;
+      document.body.classList.add('modal-open');
+    }
+  }
+
+  function unlockModalBody() {
+    if (!stack.some(item => !item.onScreen)) {
+      document.body.classList.remove('modal-open');
+      if (modalScrollY) {
+        window.scrollTo({ top: modalScrollY, behavior: 'instant' });
+      }
+      modalScrollY = 0;
+    }
+  }
 
   function open({ title, body, footer = '', wide = false, onClose, dialog = false, onScreen = null, headerActions = '' }) {
     const pg = $('#pg');
@@ -428,7 +446,7 @@ const Modal = (() => {
       m.closed = true;
       const i = stack.indexOf(m); if (i >= 0) stack.splice(i, 1);
       el.remove();
-      if (!stack.some(x => !x.onScreen)) document.body.classList.remove('modal-open');
+      unlockModalBody();
       if (onClose) onClose();
       if (m.prev && m.prev.isConnected && m.prev.focus) m.prev.focus();
     };
@@ -450,7 +468,7 @@ const Modal = (() => {
       }
     });
     stack.push(m);
-    document.body.classList.add('modal-open');
+    lockModalBody();
     const f = el.querySelector('input:not([type=hidden]):not([disabled]),select,textarea') || el.querySelector('.mf .p');
     if (f) f.focus();
     return m;

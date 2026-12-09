@@ -176,6 +176,7 @@ urlpatterns = [
     path('settings/users/<int:user_id>/', api.settings_users_view),
     path('settings/users/invite/', api.settings_invite_user_view),
     path('settings/users/invite/<int:invite_id>/resend/', api.settings_resend_invite_view),
+    path('settings/users/invite/<int:invite_id>/revoke/', api.settings_revoke_invite_view),
     path('settings/organization/', api.settings_organization_view),
     path('settings/currencies/', api.settings_currencies_view),
     path('settings/currencies/<int:currency_id>/', api.settings_currencies_view),

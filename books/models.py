@@ -2480,6 +2480,7 @@ class OrganizationMembership(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='user_memberships')
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='memberships')
     role = models.CharField(max_length=30, choices=UserProfile.ROLES, default='admin')
+    custom_role = models.ForeignKey(Role, null=True, blank=True, on_delete=models.SET_NULL, related_name='organization_memberships')
     permissions = models.JSONField(default=dict, blank=True)
     status = models.CharField(max_length=20, choices=[('active', 'Active'), ('inactive', 'Inactive')], default='active')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -2506,6 +2507,7 @@ class UserInvitation(models.Model):
         ('active', 'Active'),
         ('inactive', 'Inactive'),
         ('expired', 'Expired'),
+        ('revoked', 'Revoked'),
     ])
     invited_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='sent_invitations')
     created_at = models.DateTimeField(auto_now_add=True)

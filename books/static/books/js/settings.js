@@ -832,17 +832,28 @@ function toggleSettingsNavGroup(btn) {
 // 3. USERS MANAGEMENT PAGE
 // =========================================================================
 
-async function renderSettingsUsersPage(container) {
-  const data = await api('/settings/users/');
+async function renderSettingsUsersPage(container, filters = {}) {
+  const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
+  const queryString = query.toString();
+  const data = await api(`/settings/users/${queryString ? `?${queryString}` : ''}`);
   const users = data.users || [];
+  const roles = data.roles || [...new Set(users.map(user => user.role).filter(Boolean))].sort();
 
   container.innerHTML = `
     <div class="settings-page-header">
-      <div class="settings-page-header-left">
+      <div class="settings-page-header-left" style="flex-wrap:wrap;">
         <div class="settings-view-dropdown">
           <h1>All Users</h1>
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
         </div>
+        <input type="search" class="form-control" data-user-search placeholder="Search users" aria-label="Search users" value="${esc(filters.q || '')}" style="width:180px;">
+        <select class="form-control" data-user-status-filter aria-label="Filter users by status">
+          ${['', 'active', 'invited', 'inactive', 'expired', 'revoked'].map(status => `<option value="${status}" ${filters.status === status ? 'selected' : ''}>${status ? status[0].toUpperCase() + status.slice(1) : 'All statuses'}</option>`).join('')}
+        </select>
+        <select class="form-control" data-user-role-filter aria-label="Filter users by role">
+          <option value="">All roles</option>
+          ${roles.map(role => `<option value="${esc(role)}" ${filters.role === role ? 'selected' : ''}>${esc(role)}</option>`).join('')}
+        </select>
       </div>
 
       <div class="settings-page-header-right">
@@ -872,9 +883,9 @@ async function renderSettingsUsersPage(container) {
             const initial = (u.name || u.username || 'U')[0].toUpperCase();
             const isSuper = u.is_superuser;
             const statusClass = u.status === 'active' ? 'chip-emerald' : (u.status === 'invited' ? 'chip-sky' : 'chip-rose');
-            const statusLabel = u.status === 'active' ? 'Active' : (u.status === 'invited' ? 'Invited' : 'Inactive');
+            const statusLabel = u.status === 'active' ? 'Active' : (u.status === 'invited' ? 'Invited' : u.status === 'expired' ? 'Expired' : u.status === 'revoked' ? 'Revoked' : 'Inactive');
             return `
-              <tr class="settings-user-row" data-user-id="${u.id}">
+              <tr class="settings-user-row" data-user-id="${u.id || ''}">
                 <td>
                   <div class="user-cell-wrap">
                     <div class="user-avatar-circle">${esc(initial)}</div>
@@ -897,14 +908,19 @@ async function renderSettingsUsersPage(container) {
                   <span class="pastel-chip ${statusClass}">${esc(statusLabel)}</span>
                 </td>
                 <td style="text-align:right;">
-                  <button type="button" class="btn-table-action" onclick="openEditUserModal(${u.id}, '${esc(u.name)}', '${esc(u.email)}', ${u.role_id || 'null'}, '${u.status}')" title="Edit User">
-                    Edit
-                  </button>
-                  ${!isSuper ? `
-                    <button type="button" class="btn-table-action action-danger" onclick="deactivateUser(${u.id}, '${esc(u.name || u.username)}')" title="Deactivate">
-                      Deactivate
-                    </button>
-                  ` : ''}
+                  ${u.is_invitation ? `
+                    ${u.status !== 'revoked' ? `
+                      <button type="button" class="btn-table-action" onclick="resendUserInvitation(${u.invitation_id})" title="Resend invitation">Resend</button>
+                      <button type="button" class="btn-table-action action-danger" onclick="revokeUserInvitation(${u.invitation_id})" title="Revoke invitation">Revoke</button>
+                    ` : ''}
+                  ` : `
+                    <button type="button" class="btn-table-action" onclick="openEditUserModal(${u.id}, '${esc(u.name)}', '${esc(u.email)}', ${u.role_id || 'null'}, '${u.status}')" title="Edit User">Edit</button>
+                    ${!isSuper ? `
+                      <button type="button" class="btn-table-action ${u.status === 'inactive' ? '' : 'action-danger'}" onclick="${u.status === 'inactive' ? `reactivateUser(${u.id})` : `deactivateUser(${u.id}, '${esc(u.name || u.username)}')`}" title="${u.status === 'inactive' ? 'Reactivate' : 'Deactivate'}">
+                        ${u.status === 'inactive' ? 'Reactivate' : 'Deactivate'}
+                      </button>
+                    ` : ''}
+                  `}
                 </td>
               </tr>
             `;
@@ -913,6 +929,18 @@ async function renderSettingsUsersPage(container) {
       </table>
     </div>
   `;
+  const refresh = () => renderSettingsUsersPage(container, {
+    q: container.querySelector('[data-user-search]').value.trim(),
+    status: container.querySelector('[data-user-status-filter]').value,
+    role: container.querySelector('[data-user-role-filter]').value,
+  });
+  let searchTimer;
+  container.querySelector('[data-user-search]').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(refresh, 250);
+  });
+  container.querySelector('[data-user-status-filter]').addEventListener('change', refresh);
+  container.querySelector('[data-user-role-filter]').addEventListener('change', refresh);
 }
 
 async function openInviteUserModal(isAccountant = false) {
@@ -924,15 +952,13 @@ async function openInviteUserModal(isAccountant = false) {
       if (!cachedSettingsData) cachedSettingsData = {};
       cachedSettingsData.roles = roles;
     } catch(e) {
-      roles = [];
+      toast(e.message || 'Unable to load organization roles.', 'error');
+      return;
     }
   }
   if (!roles.length) {
-    roles = [
-      { id: '1', name: 'Admin' },
-      { id: '2', name: 'Staff' },
-      { id: '3', name: 'Accountant' }
-    ];
+    toast('Create an organization role before inviting a user.', 'error');
+    return;
   }
   const modal = document.createElement('div');
   modal.className = 'modal-backdrop';
@@ -994,20 +1020,21 @@ async function openInviteUserModal(isAccountant = false) {
     const email = modal.querySelector('#inviteUserEmail').value.trim();
     const roleId = isAccountant ? null : (modal.querySelector('#inviteUserRole') ? modal.querySelector('#inviteUserRole').value : null);
 
-    if (!email) {
+    const emailInput = modal.querySelector('#inviteUserEmail');
+    if (!email || !emailInput.checkValidity()) {
       showInviteError('Please provide a valid email address.');
-      modal.querySelector('#inviteUserEmail').focus();
+      emailInput.focus();
       return;
     }
 
     submitButton.disabled = true;
     submitButton.textContent = 'Sending…';
     try {
-      await api('/settings/users/invite/', {
+      const result = await api('/settings/users/invite/', {
         method: 'POST',
         body: JSON.stringify({ name, email, role_id: roleId, is_accountant: isAccountant })
       });
-      toast(`Invitation sent successfully to ${email}.`, 'success');
+      toast(result.message || `Invitation email accepted for delivery to ${email}.`, 'success');
       modal.remove();
       renderSettingsUsersPage($('#settingsMainPane'));
     } catch (err) {
@@ -1022,6 +1049,37 @@ async function openInviteUserModal(isAccountant = false) {
       }
     }
   });
+}
+
+async function resendUserInvitation(invitationId) {
+  try {
+    const result = await api(`/settings/users/invite/${invitationId}/resend/`, { method: 'POST', body: '{}' });
+    toast(result.message || 'Invitation resent.', 'success');
+    await renderSettingsUsersPage($('#settingsMainPane'));
+  } catch (error) {
+    toast(error.message || 'Failed to resend invitation.', 'error');
+  }
+}
+
+async function revokeUserInvitation(invitationId) {
+  if (!confirm('Revoke this pending invitation?')) return;
+  try {
+    const result = await api(`/settings/users/invite/${invitationId}/revoke/`, { method: 'POST', body: '{}' });
+    toast(result.message || 'Invitation revoked.', 'success');
+    await renderSettingsUsersPage($('#settingsMainPane'));
+  } catch (error) {
+    toast(error.message || 'Failed to revoke invitation.', 'error');
+  }
+}
+
+async function reactivateUser(userId) {
+  try {
+    await api(`/settings/users/${userId}/`, { method: 'PATCH', body: JSON.stringify({ status: 'active' }) });
+    toast('User reactivated.', 'success');
+    await renderSettingsUsersPage($('#settingsMainPane'));
+  } catch (error) {
+    toast(error.message || 'Failed to reactivate user.', 'error');
+  }
 }
 
 function openEditUserModal(userId, name, email, currentRoleId, currentStatus) {

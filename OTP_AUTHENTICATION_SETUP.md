@@ -84,6 +84,17 @@ Email dispatch fails explicitly when neither the Brevo API nor complete SMTP cre
 - **Step 2 (Verify)**: `{"type": "email"|"mobile", "step": "verify", "new_value": "...", "otp": "..."}`
   - Updates contact info on User / UserProfile and marks verified only upon successful OTP verification.
 
+### 3.4. Organization User Invitations
+- **Create**: `POST /api/settings/users/invite/` (organization administrator only).
+  - Sends the expiring acceptance link through the configured Brevo or SMTP transactional-email provider.
+  - Returns an invitation ID and provider acceptance status, not the bearer token.
+- **Accept**: `GET/POST /invitation/<token>/`.
+  - New invitees create a password; registered invitees must sign in with the invited account.
+  - Successful acceptance activates organization membership and consumes the token. Links expire after seven days.
+- **Resend / revoke**: `POST /api/settings/users/invite/<id>/resend/` and `POST /api/settings/users/invite/<id>/revoke/`.
+  - Resending rotates the token and expiry; revocation invalidates the outstanding link.
+- Invitation email delivery requires either a configured Brevo API key or complete SMTP credentials. Missing configuration or provider rejection returns an error and does not report success.
+
 ---
 
 ## 4. Security Highlights

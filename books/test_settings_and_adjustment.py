@@ -1,6 +1,7 @@
 from decimal import Decimal
 import json
 import datetime
+from unittest.mock import patch
 from django.test import TestCase
 from django.contrib.auth.models import User
 from books.models import (
@@ -41,11 +42,12 @@ class SettingsAndAdjustmentTests(TestCase):
         self.assertTrue(Role.objects.filter(name__icontains='Copy').exists())
 
     def test_user_invitation(self):
-        resp = self.client.post('/api/settings/users/invite/', data=json.dumps({
-            'name': 'John Doe',
-            'email': 'john@example.com',
-            'role': 'Staff'
-        }), content_type='application/json')
+        with patch('books.api._send_invitation_email', return_value={'provider': 'test'}):
+            resp = self.client.post('/api/settings/users/invite/', data=json.dumps({
+                'name': 'John Doe',
+                'email': 'john@example.com',
+                'role': 'Staff'
+            }), content_type='application/json')
         self.assertEqual(resp.status_code, 201, msg=resp.content.decode('utf-8'))
         self.assertTrue(UserInvitation.objects.filter(email='john@example.com').exists())
 

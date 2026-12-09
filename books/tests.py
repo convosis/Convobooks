@@ -3987,7 +3987,20 @@ class TestQABugReportFixes(BaseAccountingTestCase):
         self.assertIn('selling_price', res.json().get('errors', {}))
 
 
+@override_settings(
+    PASSWORD_RESET_EMAIL_CONFIGURED=True,
+    BREVO_API_KEY='',
+)
 class TestSettingsModuleAndPermissions(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.invitation_email_delivery_patch = patch(
+            'books.services.send_transactional_email',
+            return_value={'provider': 'test', 'message_id': 'invitation-test'},
+        )
+        self.invitation_email_delivery = self.invitation_email_delivery_patch.start()
+        self.addCleanup(self.invitation_email_delivery_patch.stop)
+
     def login_as_tenant_admin(self, username='settings_tenant_admin'):
         tenant_admin = User.objects.create_user(username=username, password='TestPassword123!')
         UserProfile.objects.create(
@@ -4325,6 +4338,283 @@ class TestSettingsModuleAndPermissions(BaseAccountingTestCase):
         res_inv = self.client.post('/api/settings/users/invite/', data=json.dumps(invite_payload), content_type='application/json')
         self.assertIn(res_inv.status_code, (200, 201))
         self.assertEqual(res_inv.json().get('status'), 'ok')
+        self.assertEqual(res_inv.json().get('delivery_status'), 'accepted')
+        self.assertNotIn('token', res_inv.json())
+        self.assertNotIn('invitation_link', res_inv.json())
+        users_after_invite = self.client.get('/api/settings/users/').json()['users']
+        self.assertTrue(any(user.get('invitation_id') == res_inv.json()['invitation_id'] for user in users_after_invite))
+        filtered = self.client.get('/api/settings/users/?status=invited&role=Staff').json()['users']
+        self.assertTrue(any(user.get('invitation_id') == res_inv.json()['invitation_id'] for user in filtered))
+
+    def test_accountant_invitation_uses_organization_accountant_role(self):
+        from books.models import UserInvitation
+
+        services.ensure_default_roles(self.org)
+        self.client.force_login(self.admin_user)
+        response = self.client.post(
+            '/api/settings/users/invite/',
+            data=json.dumps({'email': 'new-accountant@example.com', 'is_accountant': True}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        invitation = UserInvitation.objects.get(pk=response.json()['invitation_id'])
+        self.assertEqual(invitation.role_name, 'Accountant')
+        self.assertTrue(invitation.is_accountant)
+
+    def test_user_role_change_and_deactivate_reactivate(self):
+        from books.models import Role
+
+        roles = services.ensure_default_roles(self.org)
+        user = User.objects.create_user(username='managed-user', email='managed-user@example.com', password='TestPassword123!')
+        profile = UserProfile.objects.create(
+            user=user,
+            organization=self.org,
+            role='staff',
+            custom_role=next(role for role in roles if role.name == 'Staff'),
+        )
+        self.client.force_login(self.admin_user)
+        changed = self.client.patch(
+            f'/api/settings/users/{user.pk}/',
+            data=json.dumps({'role_id': Role.objects.get(organization=self.org, name='Accountant').pk}),
+            content_type='application/json',
+        )
+        self.assertEqual(changed.status_code, 200, changed.content)
+        profile.refresh_from_db()
+        self.assertEqual(profile.custom_role.name, 'Accountant')
+
+        deactivated = self.client.patch(
+            f'/api/settings/users/{user.pk}/',
+            data=json.dumps({'status': 'inactive'}),
+            content_type='application/json',
+        )
+        self.assertEqual(deactivated.status_code, 200, deactivated.content)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        reactivated = self.client.patch(
+            f'/api/settings/users/{user.pk}/',
+            data=json.dumps({'status': 'active'}),
+            content_type='application/json',
+        )
+        self.assertEqual(reactivated.status_code, 200, reactivated.content)
+        user.refresh_from_db()
+        profile.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertEqual(profile.status, 'active')
+
+    def test_invitation_acceptance_creates_active_account_and_rejects_reuse(self):
+        from books.models import UserInvitation
+
+        self.client.force_login(self.admin_user)
+        response = self.client.post(
+            '/api/settings/users/invite/',
+            data=json.dumps({'name': 'New Invitee', 'email': 'new-invitee@example.com'}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        invitation = UserInvitation.objects.get(pk=response.json()['invitation_id'])
+        email_body = self.invitation_email_delivery.call_args_list[-1].kwargs['text_body']
+        token = email_body.split('/invitation/', 1)[1].split('/', 1)[0]
+        self.assertNotEqual(invitation.token, token)
+
+        self.client.logout()
+        accept_url = f'/invitation/{token}/'
+        self.assertEqual(self.client.get(accept_url).status_code, 200)
+        accepted = self.client.post(
+            accept_url,
+            {'csrfmiddlewaretoken': 'test-token', 'password': 'Welcome123!', 'confirm_password': 'Welcome123!'},
+        )
+        self.assertEqual(accepted.status_code, 302)
+        user = User.objects.get(email='new-invitee@example.com')
+        self.assertTrue(user.is_active)
+        self.assertEqual(user.profile.status, 'active')
+        self.assertEqual(user.profile.organization, self.org)
+        self.assertEqual(str(self.client.session['_auth_user_id']), str(user.pk))
+        self.assertEqual(
+            self.invitation_email_delivery.call_args.kwargs['to'],
+            ['new-invitee@example.com'],
+        )
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, 'active')
+        self.assertEqual(self.client.get(accept_url).status_code, 404)
+
+    def test_existing_user_invitation_grants_only_organization_membership(self):
+        from books.models import OrganizationMembership
+
+        services.ensure_default_roles(self.org)
+        other_org = Organization.objects.create(name='Existing User Home')
+        existing = User.objects.create_user(username='existing-invitee', email='existing@example.com', password='TestPassword123!')
+        UserProfile.objects.create(user=existing, organization=other_org, role=UserProfile.ADMIN)
+        self.client.force_login(self.admin_user)
+        response = self.client.post(
+            '/api/settings/users/invite/',
+            data=json.dumps({
+                'name': 'Existing Invitee',
+                'email': existing.email,
+                'role_id': self.org.custom_roles.get(name='Admin').pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        email_body = self.invitation_email_delivery.call_args_list[-1].kwargs['text_body']
+        token = email_body.split('/invitation/', 1)[1].split('/', 1)[0]
+
+        self.client.force_login(existing)
+        accept_url = f'/invitation/{token}/'
+        self.assertEqual(self.client.get(accept_url).status_code, 200)
+        accepted = self.client.post(accept_url, {'csrfmiddlewaretoken': 'test-token'})
+        self.assertEqual(accepted.status_code, 302)
+        existing.refresh_from_db()
+        self.assertEqual(existing.profile.organization, other_org)
+        self.assertTrue(OrganizationMembership.objects.filter(
+            user=existing, organization=self.org, role=UserProfile.ADMIN, status='active'
+        ).exists())
+        org_users = self.client.get(
+            '/api/settings/users/', HTTP_X_ORGANIZATION_ID=str(self.org.pk)
+        )
+        self.assertEqual(org_users.status_code, 200, org_users.content)
+        self.assertIn(existing.email, [user['email'] for user in org_users.json()['users']])
+        target_org = self.client.get(
+            '/api/settings/organization/', HTTP_X_ORGANIZATION_ID=str(self.org.pk)
+        )
+        home_org = self.client.get('/api/settings/organization/')
+        self.assertEqual(target_org.json()['name'], self.org.name)
+        self.assertEqual(home_org.json()['name'], other_org.name)
+        existing.profile.status = 'inactive'
+        existing.profile.save(update_fields=['status'])
+        switched = self.client.post(
+            '/api/organization/switch/',
+            data=json.dumps({'organization_id': self.org.pk}),
+            content_type='application/json',
+        )
+        self.assertEqual(switched.status_code, 200, switched.content)
+        self.assertEqual(self.client.get('/api/settings/organization/').json()['name'], self.org.name)
+
+    def test_legacy_invited_placeholder_can_set_password_from_token(self):
+        from books.models import UserInvitation
+
+        services.ensure_default_roles(self.org)
+        invitation = UserInvitation.objects.create(
+            organization=self.org,
+            email='legacy-placeholder@example.com',
+            token='legacy-placeholder-token',
+            role=self.org.custom_roles.get(name='Staff'),
+            role_name='Staff',
+            status='invited',
+            expires_at=timezone.now() + timedelta(days=1),
+        )
+        placeholder = User.objects.create_user(
+            username='legacy-placeholder',
+            email=invitation.email,
+            password='UnknownRandomPassword123!',
+        )
+        UserProfile.objects.create(
+            user=placeholder,
+            organization=self.org,
+            role='staff',
+            custom_role=invitation.role,
+            status='invited',
+        )
+        self.client.logout()
+        accept_url = '/invitation/legacy-placeholder-token/'
+        self.assertEqual(self.client.get(accept_url).status_code, 200)
+        accepted = self.client.post(
+            accept_url,
+            {'csrfmiddlewaretoken': 'test-token', 'password': 'Welcome123!', 'confirm_password': 'Welcome123!'},
+        )
+        self.assertEqual(accepted.status_code, 302)
+        placeholder.refresh_from_db()
+        self.assertTrue(placeholder.check_password('Welcome123!'))
+        self.assertEqual(placeholder.profile.status, 'active')
+
+    @override_settings(PASSWORD_RESET_EMAIL_CONFIGURED=False, BREVO_API_KEY='')
+    def test_email_configuration_failure_does_not_create_invitation(self):
+        from books.models import UserInvitation
+
+        self.client.force_login(self.admin_user)
+        response = self.client.post(
+            '/api/settings/users/invite/',
+            data=json.dumps({'email': 'delivery-failure@example.com'}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(UserInvitation.objects.filter(email='delivery-failure@example.com').exists())
+
+    def test_email_provider_rejection_rolls_back_invitation(self):
+        from books.models import UserInvitation
+        from books.services import CommunicationDispatchError
+
+        self.client.force_login(self.admin_user)
+        with patch(
+            'books.services.send_transactional_email',
+            side_effect=CommunicationDispatchError('Provider rejected invitation email.'),
+        ):
+            response = self.client.post(
+                '/api/settings/users/invite/',
+                data=json.dumps({'email': 'provider-failure@example.com'}),
+                content_type='application/json',
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(UserInvitation.objects.filter(email='provider-failure@example.com').exists())
+
+    def test_resend_rotates_token_and_revoke_invalidates_it(self):
+        from books.models import UserInvitation
+
+        self.client.force_login(self.admin_user)
+        created = self.client.post(
+            '/api/settings/users/invite/',
+            data=json.dumps({'email': 'resend-invite@example.com'}),
+            content_type='application/json',
+        )
+        invitation_id = created.json()['invitation_id']
+        first_token = self.invitation_email_delivery.call_args_list[-1].kwargs['text_body'].split('/invitation/', 1)[1].split('/', 1)[0]
+
+        resent = self.client.post(f'/api/settings/users/invite/{invitation_id}/resend/')
+        self.assertEqual(resent.status_code, 200, resent.content)
+        second_token = self.invitation_email_delivery.call_args_list[-1].kwargs['text_body'].split('/invitation/', 1)[1].split('/', 1)[0]
+        self.assertNotEqual(first_token, second_token)
+        self.assertEqual(self.client.get(f'/invitation/{first_token}/').status_code, 404)
+
+        revoked = self.client.post(f'/api/settings/users/invite/{invitation_id}/revoke/')
+        self.assertEqual(revoked.status_code, 200, revoked.content)
+        self.assertEqual(self.client.get(f'/invitation/{second_token}/').status_code, 404)
+        invitation = UserInvitation.objects.get(pk=invitation_id)
+        self.assertEqual(invitation.status, 'revoked')
+
+    def test_expired_invitation_is_marked_and_cannot_be_accepted(self):
+        from books.models import UserInvitation
+
+        invitation = UserInvitation.objects.create(
+            organization=self.org,
+            email='expired-invite@example.com',
+            token='expired-legacy-token',
+            status='invited',
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        response = self.client.get('/invitation/expired-legacy-token/')
+        self.assertEqual(response.status_code, 410)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, 'expired')
+
+    def test_last_organization_admin_cannot_be_deactivated(self):
+        tenant_admin = self.login_as_tenant_admin()
+        self.admin_profile.role = 'staff'
+        self.admin_profile.save(update_fields=['role'])
+        response = self.client.patch(
+            f'/api/settings/users/{tenant_admin.pk}/',
+            data=json.dumps({'status': 'inactive'}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(tenant_admin.is_active)
+
+    def test_non_admin_cannot_manage_organization_invitations(self):
+        self.client.force_login(self.auditor_user)
+        response = self.client.post(
+            '/api/settings/users/invite/',
+            data=json.dumps({'email': 'unauthorized-invite@example.com'}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 403)
 
     def test_roles_crud_and_duplicate(self):
         self.client.force_login(self.admin_user)
@@ -6663,12 +6953,13 @@ class TestBooksSubscriptionAndBilling(TestCase):
         sub.save()
 
         payload = {'email': 'duplicate-invite@example.com', 'name': 'Duplicate Invite'}
-        first = self.client.post(
-            '/api/settings/users/invite/', data=json.dumps(payload), content_type='application/json'
-        )
-        second = self.client.post(
-            '/api/settings/users/invite/', data=json.dumps(payload), content_type='application/json'
-        )
+        with patch('books.api._send_invitation_email', return_value={'provider': 'test'}):
+            first = self.client.post(
+                '/api/settings/users/invite/', data=json.dumps(payload), content_type='application/json'
+            )
+            second = self.client.post(
+                '/api/settings/users/invite/', data=json.dumps(payload), content_type='application/json'
+            )
 
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 409)
