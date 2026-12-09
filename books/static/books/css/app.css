@@ -6942,3 +6942,120 @@ body.in-settings .pg {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Authoritative Customer scrolling containment. */
+#pg:has(.customer-full-table-body),
+#pg:has(.customer-detail-page),
+#pg:has(.customer-split-page),
+#pg:has(.split-view-container.has-selection) {
+  height: calc(100vh - 50px);
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+#pg:has(.customer-full-table-body) > .card,
+#pg:has(.customer-detail-page) > .card,
+#pg:has(.split-view-container.has-selection) > .card {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+#pg:has(.customer-full-table-body) > .card > #lt,
+#pg:has(.customer-detail-page) > .card > #lt,
+#pg:has(.split-view-container.has-selection) > .card > #lt {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+#pg:has(.split-view-container) .split-view-container {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+#pg:has(.split-view-container) .customer-master-col {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+#pg:has(.customer-detail-page) .detail-col,
+#pg:has(.customer-detail-page) .customer-detail-page {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+#pg:has(.customer-detail-page) .customer-detail-sticky {
+  flex: 0 0 auto;
+  position: relative;
+  top: auto;
+}
+#pg:has(.customer-detail-page) .customer-detail-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+#pg:has(.master-list-scroll) .master-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+#pg:has(.customer-full-table-body) .customer-full-table-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+@supports (height: 100dvh) {
+  #pg:has(.customer-full-table-body),
+  #pg:has(.customer-detail-page),
+  #pg:has(.split-view-container.has-selection) {
+    height: calc(100dvh - 50px);
+  }
+}
+
+main:has(.customer-full-table-body),
+main:has(.customer-detail-page),
+main:has(.split-view-container.has-selection) {
+  overflow: hidden !important;
+}
+#pg:has(.customer-full-table-body) > #lt,
+#pg:has(.customer-detail-page) > #lt,
+#pg:has(.split-view-container.has-selection) > #lt {
+  height: calc(100vh - 50px);
+  min-height: 0;
+  overflow: hidden;
+}
+#pg:has(.customer-detail-page) .split-view-container,
+#pg:has(.customer-detail-page) .detail-col,
+#pg:has(.customer-detail-page) .customer-detail-page,
+#pg:has(.customer-full-table-body) .split-view-container,
+#pg:has(.customer-full-table-body) .customer-full-table {
+  height: calc(100vh - 50px);
+  min-height: 0;
+  max-height: calc(100vh - 50px);
+}
+@supports (height: 100dvh) {
+  #pg:has(.customer-full-table-body) > #lt,
+  #pg:has(.customer-detail-page) > #lt,
+  #pg:has(.split-view-container.has-selection) > #lt,
+  #pg:has(.customer-detail-page) .split-view-container,
+  #pg:has(.customer-detail-page) .detail-col,
+  #pg:has(.customer-detail-page) .customer-detail-page,
+  #pg:has(.customer-full-table-body) .split-view-container,
+  #pg:has(.customer-full-table-body) .customer-full-table {
+    height: calc(100dvh - 50px);
+    max-height: calc(100dvh - 50px);
+  }
+}

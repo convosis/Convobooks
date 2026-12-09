@@ -30,6 +30,9 @@ for (const asset of assets) {
     assert.match(css, /\.customer-split-page \.customer-detail-content\s*\{[\s\S]*overflow-y:\s*auto/);
     assert.match(css, /\.customer-split-page \.customer-full-table-body\s*\{[\s\S]*overflow-y:\s*auto/);
     assert.match(css, /\.customer-split-page \.customer-full-table-body thead th\s*\{[\s\S]*position:\s*sticky/);
+    assert.match(css, /#pg:has\(\.customer-detail-page\)\s+\.customer-detail-content\s*\{[\s\S]*overflow-y:\s*auto/);
+    assert.match(css, /#pg:has\(\.customer-full-table-body\)\s+\.customer-full-table-body\s*\{[\s\S]*overflow-y:\s*auto/);
+    assert.match(css, /#pg:has\(\.customer-detail-page\)\s+>?\s*#lt[\s\S]*height:\s*calc\(100dvh - 50px\)/);
     assert.match(glass, /#side, aside\.sidebar\s*\{[\s\S]*overflow-y:\s*auto[\s\S]*overscroll-behavior:\s*contain/);
     assert.match(pages, /content\.scrollTop\s*=\s*0;/);
   });
