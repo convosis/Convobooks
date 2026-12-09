@@ -115,14 +115,31 @@ class TestTcCb168To177(TestCase):
         self.assertIn("gap: 7px;", app_css)
 
     def test_tc_cb_174_quote_row_action_dropdown_positioning(self):
-        """TC_CB_174: Row action dropdown fixed viewport positioning & boundary check."""
+        """TC_CB_174: Quote row menus use the shared fixed, viewport-clamped positioning helper."""
         with open(self.pages_js_path, 'r', encoding='utf-8') as f:
             pages_js = f.read()
 
-        self.assertIn("pop.style.position = 'fixed';", pages_js)
-        self.assertIn("pop.style.zIndex = '99999';", pages_js)
-        self.assertIn("moreBtn.getBoundingClientRect()", pages_js)
-        self.assertIn("rect.top - popHeight", pages_js)  # flips upward when near bottom
+        helper_start = pages_js.index('function openToolbarMenu(menu, trigger)')
+        helper_end = pages_js.index('function handleToolbarMenuKeydown(', helper_start)
+        menu_positioning = pages_js[helper_start:helper_end]
+        row_action_handler = pages_js[pages_js.index("const moreBtn = e.target.closest('[data-rowa-more]');"):helper_start]
+
+        self.assertIn('class="rowa-menu-pop tb-pop-menu"', pages_js)
+        self.assertIn('if (pop && !isOpen) openToolbarMenu(pop, moreBtn);', row_action_handler)
+        self.assertIn("menu.style.position = 'fixed';", menu_positioning)
+        self.assertIn('const triggerRect = trigger.getBoundingClientRect();', menu_positioning)
+        self.assertIn('document.documentElement.clientWidth', menu_positioning)
+        self.assertIn('window.innerHeight', menu_positioning)
+        self.assertIn(
+            'Math.max(8, Math.min(triggerRect.right - menuRect.width, viewportWidth - menuRect.width - 8))',
+            menu_positioning,
+        )
+        self.assertIn('const below = Math.max(0, viewportHeight - triggerRect.bottom - 8);', menu_positioning)
+        self.assertIn('const above = Math.max(0, triggerRect.top - 8);', menu_positioning)
+        self.assertIn('const openBelow = menuRect.height <= below || below >= above;', menu_positioning)
+        self.assertIn('triggerRect.top - fittedMenuRect.height - 4', menu_positioning)
+        self.assertIn('menu.style.left = `${left}px`;', menu_positioning)
+        self.assertIn('menu.style.top = `${top}px`;', menu_positioning)
 
     @override_settings(
         EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',

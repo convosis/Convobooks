@@ -6787,6 +6787,7 @@ class PaymentReceivedResource(PaymentResource):
         ).first() if bank_account_id else None
         if not bank_account:
             c.err('bank_account_id', 'Select an active bank or cash account in your organization.')
+        account = bank_account.name if bank_account else ''
 
         place_of_supply = re.sub(
             r'^\[\d+\]\s*', '',
@@ -6858,7 +6859,8 @@ class PaymentReceivedResource(PaymentResource):
             'organization': org, 'customer': customer, 'payment_type': payment_type,
             'status': status, 'date': date, 'amount': q2(amount),
             'bank_charges': q2(bank_charges), 'mode': mode,
-            'bank_account': bank_account, 'reference': reference, 'notes': notes,
+            'bank_account': bank_account, 'account': account,
+            'reference': reference, 'notes': notes,
             'place_of_supply': place_of_supply, 'branch': branch,
             'description_of_supply': description_of_supply,
             'business_location': business_location, 'income_tds': income_tds,
@@ -7088,7 +7090,7 @@ class PaymentReceivedResource(PaymentResource):
                 customer=parsed['customer'], organization=parsed['organization'],
                 payment_type=parsed['payment_type'], status=parsed['status'],
                 date=parsed['date'], amount=parsed['amount'], mode=parsed['mode'],
-                account=parsed['bank_account'].name, bank_account=parsed['bank_account'],
+                account=parsed['account'], bank_account=parsed['bank_account'],
                 reference=parsed['reference'], notes=parsed['notes'],
                 bank_charges=parsed['bank_charges'], income_tds=parsed['income_tds'],
                 tds_amount=tds_amount, tax_name=parsed['tax_name'],
@@ -7204,7 +7206,7 @@ class PaymentReceivedResource(PaymentResource):
             pay.date = parsed['date']
             pay.amount = parsed['amount']
             pay.mode = parsed['mode']
-            pay.account = parsed['bank_account'].name
+            pay.account = parsed['account']
             pay.bank_account = parsed['bank_account']
             pay.bank_charges = parsed['bank_charges']
             pay.income_tds = parsed['income_tds']
@@ -7747,34 +7749,48 @@ class StockAdjustmentResource(StockMovementResource):
         if not user_org:
             raise ApiError(403, 'An active organization is required to create a stock adjustment.')
         account_value = data.get('account_id') or data.get('account')
-        if not account_value or not str(account_value).strip():
-            raise ApiError(400, 'Select an active expense account from your organization.', {
-                'account': 'An adjustment account is required.'
-            })
-        if user_org:
-            services.ensure_default_accounts(user_org)
-        account_value = str(account_value).strip()
         account_qs = Account.objects.filter(
             organization=user_org,
             active=True,
             account_type=Account.EXPENSE,
             children__isnull=True,
         )
-        if account_value.isdigit():
-            account_qs = account_qs.filter(pk=int(account_value))
+        account_name = str(account_value or '').strip().lower()
+        default_account_names = {
+            'cost of goods sold',
+            'inventory stock adjustment',
+            'stock adjustment',
+            'inventory adjustment',
+        }
+        if account_name in default_account_names or (
+            not account_value and Account.objects.filter(organization=user_org).exists()
+        ):
+            services.ensure_default_accounts(user_org)
+        if not account_value or not str(account_value).strip():
+            account = account_qs.filter(
+                code='6080', name__iexact='Inventory Stock Adjustment'
+            ).first()
+            if not account:
+                raise ApiError(400, 'Select an active expense account from your organization.', {
+                    'account': 'An adjustment account is required.'
+                })
         else:
-            aliases = {
-                'inventory adjustment': ('Inventory Stock Adjustment', '6080'),
-                'stock adjustment': ('Inventory Stock Adjustment', '6080'),
-            }
-            alias_name, alias_code = aliases.get(account_value.lower(), (account_value, account_value))
-            account_qs = account_qs.filter(
-                Q(name__iexact=alias_name)
-                | Q(name__iexact=account_value)
-                | Q(code__iexact=alias_code)
-                | Q(code__iexact=account_value)
-            )
-        account = account_qs.first()
+            account_value = str(account_value).strip()
+            if account_value.isdigit():
+                account_qs = account_qs.filter(pk=int(account_value))
+            else:
+                aliases = {
+                    'inventory adjustment': ('Inventory Stock Adjustment', '6080'),
+                    'stock adjustment': ('Inventory Stock Adjustment', '6080'),
+                }
+                alias_name, alias_code = aliases.get(account_value.lower(), (account_value, account_value))
+                account_qs = account_qs.filter(
+                    Q(name__iexact=alias_name)
+                    | Q(name__iexact=account_value)
+                    | Q(code__iexact=alias_code)
+                    | Q(code__iexact=account_value)
+                )
+            account = account_qs.first()
         if not account:
             raise ApiError(400, 'Select an active expense account from your organization.', {
                 'account': 'Choose an active expense account in your organization.'
@@ -15602,19 +15618,25 @@ class WarehouseResource(Resource):
         return 'Manage warehouses in Settings > Branches > Add Branch > Warehouse Only Location.'
 
     def handle_collection(self, request):
-        if request.method in ('POST', 'DELETE'):
+        if request.method == 'POST' and not request.user.is_superuser:
+            check_permission(request, resource_name=self.name)
+            raise ApiError(403, self._managed_in_settings_message())
+        if request.method == 'DELETE':
             check_permission(request, resource_name=self.name)
             raise ApiError(403, self._managed_in_settings_message())
         return super().handle_collection(request)
 
     def handle_item(self, request, pk):
-        if request.method != 'GET':
+        if request.method not in ('GET', 'PUT', 'PATCH') or (
+            request.method in ('PUT', 'PATCH') and not request.user.is_superuser
+        ):
             check_permission(request, resource_name=self.name)
             raise ApiError(403, self._managed_in_settings_message())
         return super().handle_item(request, pk)
 
-    def clean(self, data, instance=None, user=None):
+    def clean(self, data, instance=None, user=None, organization=None):
         c = Cleaner(data)
+        organization = organization or (get_user_org(user) if user else None)
         name = c.text('name', required=True, max_len=100)
         code_message = 'Warehouse Code can contain only letters, numbers, hyphens and underscores.'
         raw_code = data.get('code')
@@ -15625,7 +15647,10 @@ class WarehouseResource(Resource):
         pid = c.integer('parent_id', required=False)
         if pid is None:
             pid = c.integer('parent', required=False)
-        parent = Warehouse.objects.filter(pk=pid).first() if pid else None
+        parent_qs = Warehouse.objects.filter(organization=organization) if organization else Warehouse.objects.none()
+        parent = parent_qs.filter(pk=pid).first() if pid else None
+        if pid and not parent:
+            c.err('parent_id', 'Select a parent warehouse in your organization.')
         if instance and parent and parent.pk == instance.pk:
             c.err('parent_id', 'Warehouse cannot be a sub-warehouse of itself.')
         addr = c.text('address', max_len=500)
@@ -15634,14 +15659,16 @@ class WarehouseResource(Resource):
         is_prim = c.boolean('is_primary', default=False)
         shared_db = c.boolean('shared_database', default=True)
         if code:
-            dup = Warehouse.objects.filter(code__iexact=code)
+            dup = Warehouse.objects.filter(organization=organization, code__iexact=code)
             if instance:
                 dup = dup.exclude(pk=instance.pk)
             if dup.exists():
                 c.err('code', 'This warehouse code is already in use.')
         c.done()
         if is_prim:
-            qs = Warehouse.objects.filter(is_primary=True)
+            qs = Warehouse.objects.filter(
+                organization=organization, is_primary=True
+            )
             if instance:
                 qs = qs.exclude(pk=instance.pk)
             qs.update(is_primary=False)
@@ -15651,10 +15678,33 @@ class WarehouseResource(Resource):
         }
 
     def create(self, data, user):
-        raise ApiError(403, self._managed_in_settings_message())
+        if not user.is_superuser:
+            raise ApiError(403, self._managed_in_settings_message())
+        return self._create_for_organization(data, user, get_user_org(user))
+
+    def create_for_request(self, data, user, request):
+        if not user.is_superuser:
+            raise ApiError(403, self._managed_in_settings_message())
+        return self._create_for_organization(data, user, get_user_org(user, request))
+
+    def _create_for_organization(self, data, user, organization):
+        if not organization:
+            raise ApiError(403, 'An active organization is required to create a warehouse.')
+        return Warehouse.objects.create(
+            organization=organization,
+            **self.clean(data, user=user, organization=organization),
+        )
 
     def update(self, obj, data, user):
-        raise ApiError(403, self._managed_in_settings_message())
+        if not user.is_superuser:
+            raise ApiError(403, self._managed_in_settings_message())
+        cleaned = self.clean(
+            data, instance=obj, user=user, organization=obj.organization
+        )
+        for field, value in cleaned.items():
+            setattr(obj, field, value)
+        obj.save()
+        return obj
 
     def destroy(self, obj):
         raise ApiError(403, self._managed_in_settings_message())
@@ -20296,7 +20346,10 @@ def _bank_statement_table_from_file(original_content, extension, encoding='utf-8
             matrix = list(sheet.iter_rows(values_only=True))
             workbook.close()
         except Exception as exc:
-            raise ApiError(400, 'The Excel statement could not be read. Upload an XLSX file with a transaction table.') from exc
+            raise ApiError(
+                400,
+                'Unsupported statement format. The Excel statement could not be read as a valid XLSX file.',
+            ) from exc
         if not matrix:
             raise ApiError(400, 'The Excel statement contains no rows.')
         return list(matrix[0]), [list(row) for row in matrix[1:]]
@@ -20487,8 +20540,10 @@ def banking_import_view(request):
         if file_obj.size > 25 * 1024 * 1024:
             raise ApiError(400, 'Bank statement files must be 25 MB or smaller.')
         original_content = file_obj.read()
-        if extension not in ('.csv', '.tsv', '.txt', '.xlsx', '.xlsm', '.pdf'):
-            raise ApiError(400, 'Unsupported statement format. Upload CSV, TSV, TXT, XLSX/XLSM, or PDF.')
+        if extension == '.pdf' or original_content.lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'%PDF-'):
+            raise ApiError(400, 'PDF files are not supported. Upload a CSV statement instead.')
+        if extension not in ('.csv', '.tsv', '.txt', '.xlsx', '.xlsm'):
+            raise ApiError(400, 'Unsupported statement format. Upload CSV, TSV, TXT, XLSX, or XLSM.')
     else:
         try:
             d = body(request)
@@ -27754,9 +27809,10 @@ def api_register_with_otp_view(request):
                            {'username': 'Username can contain only letters, numbers and underscores.'})
         if len(username) < 3:
             raise ApiError(400, 'Username must be at least 3 characters long.')
-        if not mobile:
-            raise ApiError(400, 'Mobile Number is required.', {'mobile': 'Mobile Number is required.'})
-        if len(re.sub(r'\D', '', mobile)) < 7 or len(re.sub(r'\D', '', mobile)) > 15:
+        if mobile and (
+            len(re.sub(r'\D', '', mobile)) < 7
+            or len(re.sub(r'\D', '', mobile)) > 15
+        ):
             raise ApiError(400, 'Please enter a valid mobile number.', {'mobile': 'Please enter a valid mobile number.'})
 
         if ('confirm_password' in data or 'signup_confirm_password' in data) and password != confirm_password:
@@ -27835,15 +27891,20 @@ def api_register_with_otp_view(request):
             raise ApiError(400, 'An account with this email already exists. Please sign in or use another email.',
                            {'email': 'An account with this email already exists. Please sign in or use another email.'})
 
+        if User.objects.filter(username__iexact=username).exists():
+            raise ApiError(400, 'This username is already taken. Please choose another.',
+                           {'username': 'This username is already taken. Please choose another.'})
+
+        if not mobile and (
+            'confirm_password' in data or 'signup_confirm_password' in data
+        ):
+            raise ApiError(400, 'Mobile Number is required.', {'mobile': 'Mobile Number is required.'})
+
         if mobile:
             if len(re.sub(r'\D', '', mobile)) < 7:
                 raise ApiError(400, 'Please enter a valid mobile number.', {'mobile': 'Please enter a valid mobile number.'})
             if UserProfile.objects.filter(phone=mobile).exists():
                 raise ApiError(400, 'An account with this mobile number already exists. Please log in instead.', {'mobile': 'An account with this mobile number already exists. Please log in instead.'})
-
-        if User.objects.filter(username__iexact=username).exists():
-            raise ApiError(400, 'This username is already taken. Please choose another.',
-                           {'username': 'This username is already taken. Please choose another.'})
 
         # Commit the pending account first so provider outages remain recoverable.
         with transaction.atomic():

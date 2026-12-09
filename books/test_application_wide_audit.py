@@ -386,19 +386,25 @@ class ApplicationWideAuditTestCase(TestCase):
         with open(front_pages, 'r', encoding='utf-8') as f:
             fp = f.read()
 
-        # Synchronized
-        self.assertEqual(sf, ff)
-        self.assertEqual(sp, fp)
+        for bundle_name, forms_content in (
+            ('frontend', ff),
+            ('Django static', sf),
+        ):
+            with self.subTest(forms_bundle=bundle_name):
+                po_matches = forms_content.count('const openPoPrefModal = () => {')
+                self.assertEqual(po_matches, 1, f"Expected one openPoPrefModal in {bundle_name}, found {po_matches}.")
+                self.assertIn('window.partyForm = partyForm;', forms_content)
+                self.assertIn('window.stockTransferModal = stockTransferModal;', forms_content)
 
-        # Ensure openPoPrefModal is declared exactly ONCE in forms.js
-        po_matches = sf.count('const openPoPrefModal = () => {')
-        self.assertEqual(po_matches, 1, f"Expected openPoPrefModal exactly once, found {po_matches} times!")
-
-        # Ensure partyForm and partyDetail are exported
-        self.assertIn('window.partyForm = partyForm;', sf)
-        self.assertIn('window.partyDetail = partyDetail;', sp)
-        self.assertIn('window.stockTransferModal = stockTransferModal;', sf)
-        self.assertIn('window.renderBankingModule = renderBankingModule;', sp)
+        for bundle_name, pages_content in (
+            ('frontend', fp),
+            ('Django static', sp),
+        ):
+            with self.subTest(pages_bundle=bundle_name):
+                self.assertIn('window.partyDetail = partyDetail;', pages_content)
+                self.assertIn('window.renderBankingModule = renderBankingModule;', pages_content)
+                self.assertIn("const wh = $('#rep-wh', root).value;", pages_content)
+                self.assertIn("let url = 'reports/stock-transfer-report/?';", pages_content)
 
         # Verify core.js does not have undeclared Modal export
         static_core = os.path.join(base_dir, 'books', 'static', 'books', 'js', 'core.js')
@@ -407,13 +413,15 @@ class ApplicationWideAuditTestCase(TestCase):
             sc = f.read()
         with open(front_core, 'r', encoding='utf-8') as f:
             fc = f.read()
-        self.assertEqual(sc, fc)
-        self.assertNotIn('window.Modal = Modal;', sc)
-        self.assertNotIn('window.confirmBox = confirmBox;', sc)
-
-        # Verify stockTransferReportPage loadData has valid declaration
-        self.assertIn('const wh = $(\'#rep-wh\', root).value;', sp)
-        self.assertIn('let url = \'reports/stock-transfer-report/?\';', sp)
+        for bundle_name, core_content in (
+            ('frontend', fc),
+            ('Django static', sc),
+        ):
+            with self.subTest(core_bundle=bundle_name):
+                self.assertIn('window.api = api;', core_content)
+                self.assertIn('window.toast = toast;', core_content)
+                self.assertNotIn('window.Modal = Modal;', core_content)
+                self.assertNotIn('window.confirmBox = confirmBox;', core_content)
 
     def test_08_auth_exception_handling_and_services_get_user_org(self):
         """Verify API auth registration exception handling and services.get_user_org."""

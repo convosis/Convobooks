@@ -232,7 +232,7 @@ class StandardizedModulesTestCase(TestCase):
         self.assertEqual(so_data.get('place_of_supply'), 'Tamil Nadu')
 
     def test_js_forms_standardized_three_card_layouts(self):
-        """Verify Delivery Challan and Payments Received implement the Three-Card layout and Customer Name outside."""
+        """Verify the challan card layout and Payment Received tabs/customer field."""
         from pathlib import Path
         js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
         content = js_path.read_text(encoding='utf-8')
@@ -251,12 +251,22 @@ class StandardizedModulesTestCase(TestCase):
         self.assertLess(challan_form.index('for="dc-business-location"'), challan_form.index('for="dc-type"'))
         self.assertLess(challan_form.index('for="dc-source-wh"'), challan_form.index('for="dc-reference"'))
 
-        # Payment Received: customer name outside & three card layout
-        self.assertIn('.pay-three-cards-grid', content)
-        self.assertIn('for="pay-customer">Customer Name*</label>', content)
-        self.assertIn('1. Customer Details</h3>', content)
-        self.assertIn('2. Account Details</h3>', content)
-        self.assertIn('3. Payment Details</h3>', content)
+        # Payment Received uses accessible Invoice Payment / Customer Advance
+        # tabs, with the customer field outside the tab controls.
+        payment_start = content.index('async function paymentReceivedForm(')
+        payment_end = content.index('async function paymentForm(', payment_start)
+        payment_form = content[payment_start:payment_end]
+        self.assertIn("['invoice_payment', 'Invoice Payment']", payment_form)
+        self.assertIn("['customer_advance', 'Customer Advance']", payment_form)
+        self.assertIn('<nav class="pr-form-tabs" aria-label="Payment type">', payment_form)
+        self.assertIn('class="pr-form-tab" aria-pressed=', payment_form)
+        self.assertIn('name="payment_type" value="${val}"', payment_form)
+        self.assertIn('for="pay-customer">Customer Name*</label>', payment_form)
+        self.assertIn('id="pay-customer" name="customer" required', payment_form)
+        self.assertIn('const toggleType = () => {', payment_form)
+        self.assertIn("typeInputs.forEach(input => input.closest('.pr-form-tab').setAttribute('aria-pressed', String(input.checked)));", payment_form)
+        self.assertIn("typeInputs.forEach(input => input.addEventListener('change', toggleType));", payment_form)
+        self.assertIn("$('#payment-invoice-section', form).style.display = advance ? 'none' : '';", payment_form)
 
         # Quotes: customer type and location removed from visible user inputs
         self.assertIn('id="q-customer-type" name="customer_type"', content)

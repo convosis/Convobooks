@@ -5,7 +5,7 @@ from django.test import TestCase, Client
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from books.models import (
-    Organization, UserProfile, Customer, Vendor, Item,
+    Organization, UserProfile, Customer, Vendor, BankAccount, Item,
     Invoice, Bill, Quote, SalesOrder, PurchaseOrder,
     DeliveryChallan, Expense, PaymentReceived, PaymentMade,
     Journal, JournalItem, Account, Warehouse, StockMovement
@@ -76,7 +76,8 @@ class DocumentNumberingAndUUIDTests(TestCase):
         for i in range(1, 11):
             res = self.client.post('/api/vendors/', data=json.dumps({
                 'name': f'Vendor {i}',
-                'state': 'Kerala'
+                'state': 'Kerala',
+                'gst_treatment': 'unregistered',
             }), content_type='application/json')
             self.assertEqual(res.status_code, 201, res.content)
             data = res.json()
@@ -157,13 +158,21 @@ class DocumentNumberingAndUUIDTests(TestCase):
         """Payment Received gets ABC/PR/26-27/00001 and Payment Made gets ABC/PM/26-27/00001."""
         cust = Customer.objects.create(organization=self.org1, name="Payee Cust", state="Kerala")
         vend = Vendor.objects.create(organization=self.org1, name="Payee Vend", state="Kerala")
+        bank_account = BankAccount.objects.create(
+            organization=self.org1,
+            name='Primary Test Bank',
+            bank_name='Test Bank',
+            account_number='1234567890',
+            gl_account=self.acc_cash,
+        )
         fy = services.get_financial_year()
 
         res_pr = self.client.post('/api/payments-received/', data=json.dumps({
             'customer': cust.id,
             'amount': '500.00',
             'date': '2026-10-15',
-            'mode': 'bank_transfer'
+            'mode': 'bank_transfer',
+            'bank_account_id': bank_account.pk,
         }), content_type='application/json')
         self.assertEqual(res_pr.status_code, 201, res_pr.content)
         self.assertEqual(res_pr.json()['number'], f"ABC/PR/{fy}/00001")
@@ -172,7 +181,8 @@ class DocumentNumberingAndUUIDTests(TestCase):
             'vendor': vend.id,
             'amount': '300.00',
             'date': '2026-10-15',
-            'mode': 'bank_transfer'
+            'mode': 'bank_transfer',
+            'bank_account_id': bank_account.pk,
         }), content_type='application/json')
         self.assertEqual(res_pm.status_code, 201, res_pm.content)
         self.assertEqual(res_pm.json()['number'], f"ABC/PM/{fy}/00001")

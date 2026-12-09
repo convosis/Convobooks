@@ -105,6 +105,16 @@ class BaseAccountingTestCase(TestCase):
             gl_account=self.gl_cash
         )
 
+
+def enable_timesheets_for_test(organization):
+    general_settings = organization.general_settings or {}
+    enterprise = general_settings.setdefault('enterprise_preferences', {})
+    modules = enterprise.setdefault('generalModules', {})
+    modules['enableTimesheets'] = True
+    organization.general_settings = general_settings
+    organization.save(update_fields=['general_settings'])
+
+
 class CashFlowReportFilteringTests(BaseAccountingTestCase):
     def setUp(self):
         super().setUp()
@@ -5328,6 +5338,7 @@ class TestRetainerAndRecurringInvoiceModules(BaseAccountingTestCase):
         self.assertIsNone(optional_retainer.project_id)
 
     def test_timesheet_project_associations_are_organization_scoped(self):
+        enable_timesheets_for_test(self.org)
         own_project = Project.objects.create(
             organization=self.org,
             customer=self.customer,
@@ -8077,6 +8088,7 @@ class TestPasswordResetWorkflow(BaseAccountingTestCase):
 class TestTimeTrackingWorkflows(BaseAccountingTestCase):
     def setUp(self):
         super().setUp()
+        enable_timesheets_for_test(self.org)
         self.admin_user.is_superuser = False
         self.admin_user.save(update_fields=['is_superuser'])
         self.client.force_login(self.admin_user)

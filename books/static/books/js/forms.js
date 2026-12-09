@@ -4675,11 +4675,11 @@ async function itemForm(id, onDone, onCancel) {
           <div class="convosis-radio-group convo-radio-group" style="height:35px;">
             <label class="radio-label">
               <input type="radio" name="item_type" value="goods" ${isGoods ? 'checked' : ''}>
-              <span>📦 Goods</span>
+              <span><i class="fa-solid fa-box" aria-hidden="true"></i> Goods</span>
             </label>
             <label class="radio-label">
               <input type="radio" name="item_type" value="service" ${!isGoods ? 'checked' : ''}>
-              <span>⚙️ Service</span>
+              <span><i class="fa-solid fa-gears" aria-hidden="true"></i> Service</span>
             </label>
           </div>
           <div class="er" data-err="item_type" role="alert"></div>
@@ -5092,6 +5092,9 @@ async function itemForm(id, onDone, onCancel) {
       });
 
       const fileInput = $('#itemImageFileInput', form);
+      const browseButton = $('#btnBrowseImage', form);
+      const changeButton = $('#btnChangeImage', form);
+      const removeButton = $('#btnRemoveImage', form);
       const dataInput = $('#itemImageDataInput', form);
       const emptyState = $('#dropzoneEmpty', form);
       const previewState = $('#dropzonePreview', form);
@@ -5131,9 +5134,9 @@ async function itemForm(id, onDone, onCancel) {
         reader.readAsDataURL(file);
       };
 
-      $('#btnBrowseImage', form).onclick = e => { e.preventDefault(); e.stopPropagation(); fileInput.click(); };
-      $('#btnChangeImage', form).onclick = e => { e.preventDefault(); e.stopPropagation(); fileInput.click(); };
-      $('#btnRemoveImage', form).onclick = e => {
+      if (browseButton && fileInput) browseButton.onclick = e => { e.preventDefault(); e.stopPropagation(); fileInput.click(); };
+      if (changeButton && fileInput) changeButton.onclick = e => { e.preventDefault(); e.stopPropagation(); fileInput.click(); };
+      if (removeButton && fileInput && dataInput && previewImg && previewState && emptyState) removeButton.onclick = e => {
         e.preventDefault();
         e.stopPropagation();
         dataInput.value = '';
@@ -5143,22 +5146,24 @@ async function itemForm(id, onDone, onCancel) {
         fileInput.value = '';
         m.markDirty();
       };
-      dropzone.onclick = e => {
+      if (dropzone && fileInput && previewState && emptyState) dropzone.onclick = e => {
         if (!previewState.style.display && emptyState.style.display !== 'none') {
           fileInput.click();
         }
       };
-      fileInput.onchange = () => {
+      if (fileInput && dataInput && emptyState && previewState && previewImg) fileInput.onchange = () => {
         if (fileInput.files && fileInput.files[0]) processFile(fileInput.files[0]);
       };
 
-      ['dragenter', 'dragover'].forEach(evt => {
-        dropzone.addEventListener(evt, e => { e.preventDefault(); e.stopPropagation(); dropzone.classList.add('dragover'); });
-      });
-      ['dragleave', 'drop'].forEach(evt => {
-        dropzone.addEventListener(evt, e => { e.preventDefault(); e.stopPropagation(); dropzone.classList.remove('dragover'); });
-      });
-      dropzone.addEventListener('drop', e => {
+      if (dropzone && fileInput && dataInput && emptyState && previewState && previewImg) {
+        ['dragenter', 'dragover'].forEach(evt => {
+          dropzone.addEventListener(evt, e => { e.preventDefault(); e.stopPropagation(); dropzone.classList.add('dragover'); });
+        });
+        ['dragleave', 'drop'].forEach(evt => {
+          dropzone.addEventListener(evt, e => { e.preventDefault(); e.stopPropagation(); dropzone.classList.remove('dragover'); });
+        });
+      }
+      if (dropzone && fileInput && dataInput && emptyState && previewState && previewImg) dropzone.addEventListener('drop', e => {
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
           processFile(e.dataTransfer.files[0]);
         }
@@ -5257,7 +5262,7 @@ async function itemForm(id, onDone, onCancel) {
 
         hsnInput.addEventListener('focus', () => renderHsnMenu(hsnInput.value));
         hsnInput.addEventListener('input', e => renderHsnMenu(e.target.value));
-        document.addEventListener('click', e => {
+        m.el.addEventListener('click', e => {
           if (hsnWrap && !hsnWrap.contains(e.target)) {
             if (hsnMenu) hsnMenu.style.display = 'none';
           }
@@ -5266,41 +5271,44 @@ async function itemForm(id, onDone, onCancel) {
 
       const unitSelect = $('#item_unit_select', form);
       const unitInput = $('#item_unit', form);
-      unitSelect.addEventListener('change', () => {
-        if (unitSelect.value && unitSelect.value !== '__add_new__') {
-          unitInput.value = unitSelect.value;
-          unitInput.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-      });
-      unitInput.addEventListener('input', () => {
-        const val = unitInput.value.trim().toLowerCase();
-        const opt = Array.from(unitSelect.options).find(o => o.value.toLowerCase() === val || o.text.toLowerCase().startsWith(val));
-        if (opt && opt.value !== '__add_new__') {
-          unitSelect.value = opt.value;
-        } else {
-          unitSelect.value = '';
-        }
-      });
-      setupAddNew(unitSelect, {
-        promptText: 'Enter new unit of measurement (e.g. roll, bundle, set):',
-        onAdd: val => {
-          unitInput.value = val;
-          return { value: val, text: val };
-        }
-      });
+      if (unitSelect && unitInput) {
+        unitSelect.addEventListener('change', () => {
+          if (unitSelect.value && unitSelect.value !== '__add_new__') {
+            unitInput.value = unitSelect.value;
+            unitInput.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        });
+        unitInput.addEventListener('input', () => {
+          const val = unitInput.value.trim().toLowerCase();
+          const opt = Array.from(unitSelect.options).find(o => o.value.toLowerCase() === val || o.text.toLowerCase().startsWith(val));
+          if (opt && opt.value !== '__add_new__') {
+            unitSelect.value = opt.value;
+          } else {
+            unitSelect.value = '';
+          }
+        });
+        setupAddNew(unitSelect, {
+          promptText: 'Enter new unit of measurement (e.g. roll, bundle, set):',
+          onAdd: val => {
+            unitInput.value = val;
+            return { value: val, text: val };
+          }
+        });
+      }
 
       const intra = $('#item_gst_intra', form);
       const inter = $('#item_gst_inter', form);
       const taxPref = $('#item_tax_pref', form);
 
-      intra.addEventListener('change', () => {
-        if (intra.value !== '__add_new__') inter.value = intra.value;
-      });
-      inter.addEventListener('change', () => {
-        if (inter.value !== '__add_new__') intra.value = inter.value;
-      });
+      if (intra && inter) {
+        intra.addEventListener('change', () => {
+          if (intra.value !== '__add_new__') inter.value = intra.value;
+        });
+        inter.addEventListener('change', () => {
+          if (inter.value !== '__add_new__') intra.value = inter.value;
+        });
 
-      const handleNewTaxRate = async val => {
+        const handleNewTaxRate = async val => {
         const numVal = parseFloat(val);
         if (isNaN(numVal) || numVal < 0 || numVal > 100) {
           toast('Please enter a valid tax percentage between 0% and 100%', 'err');
@@ -5329,28 +5337,31 @@ async function itemForm(id, onDone, onCancel) {
         inter.value = rateStr;
         toast(`Tax rate ${numVal}% added`);
         return { value: rateStr, text: intraText };
-      };
+        };
 
-      setupAddNew(intra, {
-        promptText: 'Enter new GST tax rate percentage (e.g. 6 or 10):',
-        onAdd: handleNewTaxRate
-      });
-      setupAddNew(inter, {
-        promptText: 'Enter new GST tax rate percentage (e.g. 6 or 10):',
-        onAdd: handleNewTaxRate
-      });
+        setupAddNew(intra, {
+          promptText: 'Enter new GST tax rate percentage (e.g. 6 or 10):',
+          onAdd: handleNewTaxRate
+        });
+        setupAddNew(inter, {
+          promptText: 'Enter new GST tax rate percentage (e.g. 6 or 10):',
+          onAdd: handleNewTaxRate
+        });
 
-      const syncTaxPref = () => {
-        const isTaxable = taxPref.value === 'taxable';
-        intra.disabled = !isTaxable;
-        inter.disabled = !isTaxable;
-        if (!isTaxable) {
-          intra.value = '0';
-          inter.value = '0';
+        if (taxPref) {
+          const syncTaxPref = () => {
+            const isTaxable = taxPref.value === 'taxable';
+            intra.disabled = !isTaxable;
+            inter.disabled = !isTaxable;
+            if (!isTaxable) {
+              intra.value = '0';
+              inter.value = '0';
+            }
+          };
+          taxPref.addEventListener('change', syncTaxPref);
+          syncTaxPref();
         }
-      };
-      taxPref.addEventListener('change', syncTaxPref);
-      syncTaxPref();
+      }
 
       const salesAcctSelect = $('#item_sales_account', form);
       setupAddNew(salesAcctSelect, {
@@ -5376,6 +5387,7 @@ async function itemForm(id, onDone, onCancel) {
       const pvClear = $('#item_preferred_vendor_clear', form);
       const pvMenu = $('#item_preferred_vendor_menu', form);
 
+      if (pvWrap && pvHidden && pvSearch && pvClear && pvMenu) {
       let vendorRecords = Array.isArray(vendors) ? [...vendors] : null;
       let selectedVendorId = curVendorId;
       let selectedVendorName = curVendorName;
@@ -5533,12 +5545,10 @@ async function itemForm(id, onDone, onCancel) {
         pvSearch.focus();
       });
 
-      const onDocClickPv = e => {
-        if (pvWrap && !pvWrap.contains(e.target)) {
-          if (isPvMenuOpen) closePvMenu();
-        }
-      };
-      document.addEventListener('click', onDocClickPv);
+      m.el.addEventListener('click', e => {
+        if (!pvWrap.contains(e.target) && isPvMenuOpen) closePvMenu();
+      });
+      }
 
       const invAcctSelect = $('#item_inventory_account', form);
       setupAddNew(invAcctSelect, {
@@ -5553,18 +5563,20 @@ async function itemForm(id, onDone, onCancel) {
       const trackInvCheck = $('#chkTrackInventory', form);
       const syncType = () => {
         const isSvc = form.elements.item_type.value === 'service';
-        invSec.style.display = isSvc ? 'none' : '';
-        trackInvCheck.disabled = isSvc;
-        if (isSvc) trackInvCheck.checked = false;
+        if (invSec) invSec.style.display = isSvc ? 'none' : '';
+        if (trackInvCheck) {
+          trackInvCheck.disabled = isSvc;
+          if (isSvc) trackInvCheck.checked = false;
+        }
         syncTrackInv();
       };
       $$('input[name="item_type"]', form).forEach(r => r.addEventListener('change', syncType));
 
       const invBody = $('#inventoryBody', form);
       const syncTrackInv = () => {
-        invBody.style.display = trackInvCheck.checked ? 'grid' : 'none';
+        if (invBody && trackInvCheck) invBody.style.display = trackInvCheck.checked ? 'grid' : 'none';
       };
-      trackInvCheck.addEventListener('change', syncTrackInv);
+      if (trackInvCheck) trackInvCheck.addEventListener('change', syncTrackInv);
 
       const chkPurch = $('#chkPurchaseInfo', form);
       const wrapPurch = $('#purchaseFieldsWrap', form);

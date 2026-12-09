@@ -84,9 +84,7 @@ def login_view(request, tab=None):
                 signup_error = 'Username can contain only letters, numbers and underscores.'
             elif len(username) < 3:
                 signup_error = 'Username must be at least 3 characters long.'
-            elif not mobile:
-                signup_error = 'Mobile Number is required.'
-            elif len(re.sub(r'\D', '', mobile)) < 7:
+            elif mobile and len(re.sub(r'\D', '', mobile)) < 7:
                 signup_error = 'Please enter a valid mobile number.'
             elif not normalized_email:
                 signup_error = 'Email address is required.'

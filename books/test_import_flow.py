@@ -733,7 +733,12 @@ class TestUniversalImport(TestCase):
         self.assertEqual(ri.total, Decimal('15000.00'))
 
     def test_bank_transaction_import(self):
-        ba = BankAccount.objects.create(name='Federal Bank Current', bank_name='Federal Bank', account_number='123456789012')
+        ba = BankAccount.objects.create(
+            organization=Organization.get(),
+            name='Federal Bank Current',
+            bank_name='Federal Bank',
+            account_number='123456789012',
+        )
         records = [{
             'bank_account': str(ba.pk),
             'date': '2026-11-01',
@@ -755,8 +760,15 @@ class TestUniversalImport(TestCase):
         self.assertEqual(bt.deposit, Decimal('45000.00'))
 
     def test_timelogs_alias_import(self):
+        organization = Organization.get()
+        settings = organization.general_settings or {}
+        enterprise = settings.setdefault('enterprise_preferences', {})
+        modules = enterprise.setdefault('generalModules', {})
+        modules['enableTimesheets'] = True
+        organization.general_settings = settings
+        organization.save(update_fields=['general_settings'])
         Project.objects.create(
-            organization=Organization.get(),
+            organization=organization,
             name='Project Phoenix',
         )
         records = [{
