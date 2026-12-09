@@ -14419,7 +14419,7 @@ async function trialBalancePage(root) {
       </div>
     </div>
     <div class="card" style="margin-top:14px;">
-      <div class="tb">
+      <div class="tb financial-report-filter-trial-balance">
         <span style="font-weight:600;">As of Date:</span>
         <input class="in" type="date" id="tb-date" value="${APP.today}" style="max-width:180px;">
         <label for="tb-business-location" style="font-weight:600;">Branch:</label>
@@ -14496,18 +14496,24 @@ async function profitAndLossPage(root) {
         <button class="btn" id="pl-print-btn" type="button">Print / PDF</button>
       </div>
     </div>
-    <div class="card" style="margin-top:14px;">
-      <div class="tb">
-        <label for="pl-start" style="font-weight:600;">From</label><input class="in" type="date" id="pl-start" value="${periodStart}">
-        <label for="pl-end" style="font-weight:600;">To</label><input class="in" type="date" id="pl-end" value="${APP.today}">
-        <label for="pl-business-location" style="font-weight:600;">Branch</label>
-        <select class="in" id="pl-business-location" style="max-width:240px;"><option value="">All branches</option></select>
-        <label for="pl-format" style="font-weight:600;">Format</label>
-        <select class="in" id="pl-format" style="max-width:170px;">
+    <div class="card financial-report-filter-card">
+      <div class="financial-report-filter-row">
+        <label class="financial-report-filter-field" for="pl-start">From
+          <input class="in" type="date" id="pl-start" value="${periodStart}">
+        </label>
+        <label class="financial-report-filter-field" for="pl-end">To
+          <input class="in" type="date" id="pl-end" value="${APP.today}">
+        </label>
+        <label class="financial-report-filter-field" for="pl-business-location">Branch
+          <select class="in" id="pl-business-location"><option value="">All branches</option></select>
+        </label>
+        <label class="financial-report-filter-field" for="pl-format">Format
+          <select class="in" id="pl-format">
           <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
           <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
-        </select>
-        <button class="btn p" id="pl-run-btn" type="button">Run Report</button>
+          </select>
+        </label>
+        <button class="btn p financial-report-filter-run" id="pl-run-btn" type="button">Run Report</button>
       </div>
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="pl-container">${spinner}</div>
@@ -14522,8 +14528,8 @@ async function profitAndLossPage(root) {
     : '';
   async function loadProfitAndLoss() {
     const currentGeneration = ++generation;
-    if (startInput.value && endInput.value && startInput.value > endInput.value) {
-      $('#pl-container', root).innerHTML = errBox('Start date must not be after end date.', true);
+    if (!startInput.value || !endInput.value || startInput.value > endInput.value) {
+      $('#pl-container', root).innerHTML = errBox('Enter a valid date range with From on or before To.', true);
       return;
     }
     $('#pl-container', root).innerHTML = spinner;
@@ -14647,17 +14653,21 @@ async function balanceSheetPage(root) {
         <button class="btn" id="bs-print-btn" type="button">Print / PDF</button>
       </div>
     </div>
-    <div class="card" style="margin-top:14px;">
-      <div class="tb">
-        <label for="bs-date" style="font-weight:600;">As of</label><input class="in" type="date" id="bs-date" value="${APP.today}">
-        <label for="bs-business-location" style="font-weight:600;">Branch</label>
-        <select class="in" id="bs-business-location" style="max-width:240px;"><option value="">All branches</option></select>
-        <label for="bs-format" style="font-weight:600;">Format</label>
-        <select class="in" id="bs-format" style="max-width:170px;">
+    <div class="card financial-report-filter-card">
+      <div class="financial-report-filter-row financial-report-filter-row--balance">
+        <label class="financial-report-filter-field" for="bs-date">As of
+          <input class="in" type="date" id="bs-date" value="${APP.today}">
+        </label>
+        <label class="financial-report-filter-field" for="bs-business-location">Branch
+          <select class="in" id="bs-business-location"><option value="">All branches</option></select>
+        </label>
+        <label class="financial-report-filter-field" for="bs-format">Format
+          <select class="in" id="bs-format">
           <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
           <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
-        </select>
-        <button class="btn p" id="bs-run-btn" type="button">Run Report</button>
+          </select>
+        </label>
+        <button class="btn p financial-report-filter-run" id="bs-run-btn" type="button">Run Report</button>
       </div>
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="bs-container">${spinner}</div>
@@ -14668,6 +14678,10 @@ async function balanceSheetPage(root) {
   bindFinancialExcelExportMenu(root, formatInput.value === 'horizontal' ? 'balance-sheet-horizontal' : 'balance-sheet', () => new URLSearchParams({ as_of: dateInput.value, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: formatInput.value }));
   async function loadBalanceSheet() {
     const currentGeneration = ++generation;
+    if (!dateInput.value) {
+      $('#bs-container', root).innerHTML = errBox('Select an As of date.', true);
+      return;
+    }
     $('#bs-container', root).innerHTML = spinner;
     const params = new URLSearchParams({ as_of: dateInput.value });
     const locationId = APP.reportBusinessLocationFilters?.['balance-sheet'];

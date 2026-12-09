@@ -10762,7 +10762,7 @@ async function trialBalancePage(root) {
       </div>
     </div>
     <div class="card" style="margin-top:14px;">
-      <div class="tb">
+      <div class="tb financial-report-filter-trial-balance">
         <span style="font-weight:600;">As of Date:</span>
         <input class="in" type="date" id="tb-date" value="${APP.today}" style="max-width:180px;">
         <label for="tb-business-location" style="font-weight:600;">Branch:</label>
@@ -10819,6 +10819,9 @@ async function trialBalancePage(root) {
 
 async function profitAndLossPage(root) {
   PAGE.reload = () => profitAndLossPage(root);
+  const savedFormat = pref.get('report-profit-loss-format', 'vertical');
+  const fiscalStartYear = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+  const periodStart = `${fiscalStartYear}-04-01`;
   root.innerHTML = `
     <div class="bc">Home / Reports / Business Overview</div>
     <div class="hd">
@@ -10829,33 +10832,56 @@ async function profitAndLossPage(root) {
       <div class="act">
         <button class="btn" id="pl-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
         ${renderFinancialExcelExportMenu('profit-loss', () => new URLSearchParams({ start: $('#pl-start', root)?.value || '', end: $('#pl-end', root)?.value || '', branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: $('#pl-format', root)?.value || 'vertical' }))}
-        <button class="btn" id="rt-print-btn" type="button">Print / PDF</button>
+        <button class="btn" id="pl-print-btn" type="button">Print / PDF</button>
       </div>
     </div>
-    <div class="card" style="margin-top:14px;padding:12px 16px;">
-      <label for="pl-business-location" style="font-weight:600;">Branch:</label>
-      <select class="in" id="pl-business-location" style="max-width:260px;margin-left:8px;"><option value="">All branches</option></select>
-      <label for="pl-format" style="font-weight:600;margin-left:12px;">Format:</label>
-      <select class="in" id="pl-format" style="max-width:170px;margin-left:8px;">
-        <option value="vertical">Vertical</option>
-        <option value="horizontal">Horizontal</option>
-      </select>
+    <div class="card financial-report-filter-card">
+      <div class="financial-report-filter-row">
+        <label class="financial-report-filter-field" for="pl-start">From
+          <input class="in" type="date" id="pl-start" value="${periodStart}">
+        </label>
+        <label class="financial-report-filter-field" for="pl-end">To
+          <input class="in" type="date" id="pl-end" value="${APP.today}">
+        </label>
+        <label class="financial-report-filter-field" for="pl-business-location">Branch
+          <select class="in" id="pl-business-location"><option value="">All branches</option></select>
+        </label>
+        <label class="financial-report-filter-field" for="pl-format">Format
+          <select class="in" id="pl-format">
+            <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
+            <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
+          </select>
+        </label>
+        <button class="btn p financial-report-filter-run" id="pl-run-btn" type="button">Run Report</button>
+      </div>
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="pl-container">${spinner}</div>
   `;
+  const startInput = $('#pl-start', root);
+  const endInput = $('#pl-end', root);
+  const formatInput = $('#pl-format', root);
   const plExp = $('#pl-export-csv', root);
-  if (plExp) plExp.addEventListener('click', () => exportTableToCsv($('#pl-container', root), `profit_and_loss_${iso(new Date())}.csv`));
-  bindFinancialExcelExportMenu(root, 'profit-loss', () => new URLSearchParams({ start: $('#pl-start', root)?.value || '', end: $('#pl-end', root)?.value || '', branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: $('#pl-format', root)?.value || 'vertical' }));
-  $('#pl-format', root)?.addEventListener('change', () => PAGE.reload());
-
-  try {
-    await populateReportBusinessLocationFilter(
-      $('#pl-business-location', root), 'profit-loss', () => PAGE.reload()
-    );
-    const locationQuery = reportBusinessLocationQuery('profit-loss');
-    const res = await api(`reports/profit-loss/${locationQuery ? `?${locationQuery}` : ''}`);
-    if (!root.isConnected) return;
-    const format = $('#pl-format', root)?.value || 'vertical';
+  if (plExp) plExp.addEventListener('click', () => exportTableToCsv($('#pl-container', root), `profit_and_loss_${startInput.value}_${endInput.value}.csv`));
+  bindFinancialExcelExportMenu(root, 'profit-loss', () => new URLSearchParams({ start: startInput.value, end: endInput.value, branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: formatInput.value }));
+  $('#pl-print-btn', root).addEventListener('click', () => window.print());
+  let generation = 0;
+  async function loadProfitAndLoss() {
+    const currentGeneration = ++generation;
+    const start = startInput.value;
+    const end = endInput.value;
+    if (!start || !end || start > end) {
+      $('#pl-container', root).innerHTML = errBox('Enter a valid date range with From on or before To.', true);
+      return;
+    }
+    $('#pl-container', root).innerHTML = spinner;
+    const params = new URLSearchParams({ start, end });
+    const branchId = APP.reportBusinessLocationFilters?.['profit-loss'];
+    if (branchId) params.set('branch_id', branchId);
+    try {
+      const res = await api(`reports/profit-loss/?${params.toString()}`);
+      if (!root.isConnected || currentGeneration !== generation) return;
+      const format = formatInput.value;
+      pref.set('report-profit-loss-format', format);
     const revenueRows = (res.revenue_from_operations || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
     const otherIncomeRows = (res.other_income || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
     const cogsRows = (res.cogs || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
@@ -10905,16 +10931,28 @@ async function profitAndLossPage(root) {
       </table>`;
     $('#pl-container', root).innerHTML = `
       <div style="display:flex;justify-content:space-between;margin-bottom:20px;border-bottom:1px solid var(--bd);padding-bottom:12px;">
-        <div><b>${esc(APP.org.name)}</b><div class="sub">Financial Year Performance</div></div>
+        <div><b>${esc(APP.org.name)}</b><div class="sub">${esc(start)} to ${esc(end)}</div></div>
         <div class="r"><b>Net Profit: <span style="color:var(--up);font-size:18px;">${inr(res.net_profit || 0)}</span></b></div>
       </div>
       ${format === 'horizontal' ? horizontal : vertical}
     `;
-  } catch (e) { $('#pl-container', root).innerHTML = errBox(e.message, true); }
+    } catch (error) {
+      if (currentGeneration === generation) $('#pl-container', root).innerHTML = errBox(error.message, true);
+    }
+  }
+  $('#pl-run-btn', root).addEventListener('click', loadProfitAndLoss);
+  formatInput.addEventListener('change', loadProfitAndLoss);
+  try {
+    await populateReportBusinessLocationFilter($('#pl-business-location', root), 'profit-loss', loadProfitAndLoss);
+    if (root.isConnected) await loadProfitAndLoss();
+  } catch (error) {
+    if (root.isConnected) $('#pl-container', root).innerHTML = errBox(error.message, true);
+  }
 }
 
 async function balanceSheetPage(root) {
   PAGE.reload = () => balanceSheetPage(root);
+  const savedFormat = pref.get('report-balance-sheet-format', 'vertical');
   root.innerHTML = `
     <div class="bc">Home / Reports / Accounting</div>
     <div class="hd">
@@ -10925,30 +10963,46 @@ async function balanceSheetPage(root) {
         <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
       </div>
     </div>
-    <div class="card" style="margin-top:14px;padding:12px 16px;">
-      <label for="bs-business-location" style="font-weight:600;">Branch:</label>
-      <select class="in" id="bs-business-location" style="max-width:260px;margin-left:8px;"><option value="">All branches</option></select>
-      <label for="bs-format" style="font-weight:600;margin-left:12px;">Format:</label>
-      <select class="in" id="bs-format" style="max-width:170px;margin-left:8px;">
-        <option value="vertical">Vertical</option>
-        <option value="horizontal">Horizontal</option>
-      </select>
+    <div class="card financial-report-filter-card">
+      <div class="financial-report-filter-row financial-report-filter-row--balance">
+        <label class="financial-report-filter-field" for="bs-date">As of
+          <input class="in" type="date" id="bs-date" value="${APP.today}">
+        </label>
+        <label class="financial-report-filter-field" for="bs-business-location">Branch
+          <select class="in" id="bs-business-location"><option value="">All branches</option></select>
+        </label>
+        <label class="financial-report-filter-field" for="bs-format">Format
+          <select class="in" id="bs-format">
+            <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
+            <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
+          </select>
+        </label>
+        <button class="btn p financial-report-filter-run" id="bs-run-btn" type="button">Run Report</button>
+      </div>
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="bs-container">${spinner}</div>
   `;
+  const dateInput = $('#bs-date', root);
+  const formatInput = $('#bs-format', root);
   const bsExp = $('#bs-export-csv', root);
-  if (bsExp) bsExp.addEventListener('click', () => exportTableToCsv($('#bs-container', root), `balance_sheet_${iso(new Date())}.csv`));
-  bindFinancialExcelExportMenu(root, 'balance-sheet', () => new URLSearchParams({ as_of: $('#bs-date', root)?.value || APP.today, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: $('#bs-format', root)?.value || 'vertical' }));
-  $('#bs-format', root)?.addEventListener('change', () => PAGE.reload());
-
-  try {
-    await populateReportBusinessLocationFilter(
-      $('#bs-business-location', root), 'balance-sheet', () => PAGE.reload()
-    );
-    const locationQuery = reportBusinessLocationQuery('balance-sheet');
-    const res = await api(`reports/balance-sheet/${locationQuery ? `?${locationQuery}` : ''}`);
-    if (!root.isConnected) return;
-    const format = $('#bs-format', root)?.value || 'vertical';
+  if (bsExp) bsExp.addEventListener('click', () => exportTableToCsv($('#bs-container', root), `balance_sheet_${dateInput.value}_${formatInput.value}.csv`));
+  bindFinancialExcelExportMenu(root, 'balance-sheet', () => new URLSearchParams({ as_of: dateInput.value, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: formatInput.value }));
+  let generation = 0;
+  async function loadBalanceSheet() {
+    const currentGeneration = ++generation;
+    if (!dateInput.value) {
+      $('#bs-container', root).innerHTML = errBox('Select an As of date.', true);
+      return;
+    }
+    $('#bs-container', root).innerHTML = spinner;
+    const params = new URLSearchParams({ as_of: dateInput.value });
+    const branchId = APP.reportBusinessLocationFilters?.['balance-sheet'];
+    if (branchId) params.set('branch_id', branchId);
+    try {
+      const res = await api(`reports/balance-sheet/?${params.toString()}`);
+      if (!root.isConnected || currentGeneration !== generation) return;
+      const format = formatInput.value;
+      pref.set('report-balance-sheet-format', format);
     const equityRows = (res.equity || []).filter(a => a.name !== 'Current Period Net Earnings');
     const earnings = (res.equity || []).filter(a => a.name === 'Current Period Net Earnings');
     const liabilities = res.liabilities || [];
@@ -10993,7 +11047,18 @@ async function balanceSheetPage(root) {
       ${format === 'horizontal' ? horizontal : vertical}
       <div class="${Math.abs(Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0)) < 0.005 ? 'note' : 'error-msg-card'}" style="margin-top:12px;">Check: Total Assets − Total Equity and Liabilities = ${inr(Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0))}</div>
     `;
-  } catch (e) { $('#bs-container', root).innerHTML = errBox(e.message, true); }
+    } catch (error) {
+      if (currentGeneration === generation) $('#bs-container', root).innerHTML = errBox(error.message, true);
+    }
+  }
+  $('#bs-run-btn', root).addEventListener('click', loadBalanceSheet);
+  formatInput.addEventListener('change', loadBalanceSheet);
+  try {
+    await populateReportBusinessLocationFilter($('#bs-business-location', root), 'balance-sheet', loadBalanceSheet);
+    if (root.isConnected) await loadBalanceSheet();
+  } catch (error) {
+    if (root.isConnected) $('#bs-container', root).innerHTML = errBox(error.message, true);
+  }
 }
 
 async function cashFlowPage(root) {
