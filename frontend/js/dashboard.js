@@ -1,18 +1,8 @@
 'use strict';
 
-const DASH = { period: pref.get('period', 'fy'), hidden: pref.get('hidden', []), custom: pref.get('custom', null), branch: pref.get('branch', ''), charts: {} };
-const WID = [['kpi', 'KPI cards'], ['receivables', 'Receivables'], ['payables', 'Payables'], ['cash', 'Cash flow'], ['cashbank', 'Cash and bank balance'], ['gst', 'GST payable'], ['mix', 'Revenue by category'], ['revexp', 'Revenue vs expenses'], ['aging', 'Aging'], ['sales', 'Sales performance'], ['inv', 'Inventory overview'], ['top', 'Top customers'], ['act', 'Recent activity']];
+const DASH = { period: pref.get('period', 'fy'), hidden: pref.get('hidden', []), custom: pref.get('custom', null), charts: {} };
+const WID = [['kpi', 'KPI cards'], ['receivables', 'Receivables'], ['payables', 'Payables'], ['cash', 'Cash flow'], ['cash_bank', 'Cash and bank'], ['gst', 'GST payable'], ['mix', 'Revenue by category'], ['revexp', 'Revenue vs expenses'], ['aging', 'Aging'], ['sales', 'Sales performance'], ['inv', 'Inventory overview'], ['top', 'Top customers'], ['act', 'Recent activity']];
 const PERIODS = [['today', 'Today'], ['week', 'This Week'], ['month', 'This Month'], ['lastm', 'Last Month'], ['quarter', 'This Quarter'], ['fy', 'This Financial Year'], ['pfy', 'Previous Financial Year'], ['custom', 'Custom Range']];
-const KP = [
-  ['revenue', 'Total Revenue', inr, 'sales/invoices', 'Taxable value of sent invoices dated in the period (excl. GST)', 0, 1],
-  ['expenses', 'Total Expenses', inr, 'purchases/bills', 'Taxable value of approved bills dated in the period (excl. GST)', 1, 1],
-  ['profit', 'Net Profit', inr, 'purchases/bills', 'Revenue minus expenses for the period', 0, 1],
-  ['cash', 'Cash and Bank Balance', inr, 'sales/payments-received', 'Opening balance + payments received − payments made', 0, 0],
-  ['sales_growth', 'Sales Growth', v => v == null ? '—' : v.toFixed(1) + '%', 'sales/invoices', 'Revenue change vs the previous period of equal length', 0, 0],
-  ['inventory_value', 'Inventory Value', inr, 'inventory/inventory-summary', 'Stock on hand × purchase price for tracked goods', 0, 0],
-  ['gst_payable', 'GST Payable (est.)', inr, 'filing/gst-filing', 'Output GST on invoices less input GST on bills in the period. Estimate only.', 1, 1],
-];
-const pct = (c, p) => (p == null || num(p) === 0) ? null : (num(c) - num(p)) / Math.abs(num(p)) * 100;
 
 function rangeFor(k) {
   const t = APP.today, [y, m, d] = t.split('-').map(Number), D = (yy, mm, dd) => iso(new Date(yy, mm, dd)), fy = m >= 4 ? y : y - 1;
@@ -27,196 +17,327 @@ function rangeFor(k) {
     default: return [D(fy, 3, 1), t];
   }
 }
+
 function destroyCharts() {
-  try {
-    if (DASH._ro) {
-      DASH._ro.disconnect();
-      DASH._ro = null;
-    }
-    Object.values(DASH.charts).forEach(c => { if (c && c.destroy) c.destroy(); });
-  } catch(e) {}
+  if (DASH._ro) { DASH._ro.disconnect(); DASH._ro = null; }
+  Object.values(DASH.charts).forEach(chart => { if (chart?.destroy) chart.destroy(); });
   DASH.charts = {};
 }
 
-function mkChart(root, id, cfg, has) {
-  const cv = $('#' + id, root);
-  if (!cv) return;
-  if (!has) { cv.parentElement.innerHTML = '<div class="empty">No data for the selected period</div>'; return; }
-  if (typeof Chart === 'undefined') {
-    cv.parentElement.innerHTML = '<div class="empty" style="font-size:12px;color:var(--tx-muted);padding:20px 0;">Visual chart unavailable offline</div>';
-    return;
-  }
-  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-  const textColor = isDark ? '#cbd5e1' : '#bdc4cdff';
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
-  const ticks = v => '₹' + (Math.abs(v) >= 1e5 ? (v / 1e5).toFixed(1) + 'L' : Math.abs(v) >= 1e3 ? (v / 1e3) + 'K' : v);
-  try {
-    const chart = new Chart(cv, {
-      ...cfg,
-      options: {
-        ...(cfg.options || {}),
-        responsive: true, maintainAspectRatio: false, resizeDelay: 0, interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { position: 'bottom', labels: { boxWidth: 10, color: textColor } },
-          tooltip: { callbacks: { label: c => ' ' + (c.dataset.label || c.label) + ': ' + inr(c.parsed.y != null ? c.parsed.y : c.parsed) } }
-        },
-        scales: cfg.type === 'doughnut' ? {} : {
-          y: { ticks: { callback: ticks, color: textColor }, grid: { color: gridColor } },
-          x: { ticks: { color: textColor }, grid: { display: false } }
-        },
-      },
-    });
-    DASH.charts[id] = chart;
-    if (window.ResizeObserver && cv.parentElement) {
-      if (!DASH._ro) {
-        DASH._ro = new ResizeObserver(() => {
-          Object.values(DASH.charts).forEach(c => { if (c && c.resize) c.resize(); });
-        });
-      }
-      DASH._ro.observe(cv.parentElement);
-    }
-  } catch(err) {
-    if (cv.parentElement) cv.parentElement.innerHTML = '<div class="empty" style="font-size:12px;color:var(--tx-muted);padding:20px 0;">Chart rendering error</div>';
-  }
+function chartDefaults() {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.font.family = "'Inter', system-ui, -apple-system, sans-serif";
+  Chart.defaults.color = '#64748b';
+  Chart.defaults.plugins.tooltip.backgroundColor = '#0f172a';
+  Chart.defaults.plugins.tooltip.titleColor = '#f8fafc';
+  Chart.defaults.plugins.tooltip.bodyColor = '#e2e8f0';
+  Chart.defaults.plugins.tooltip.padding = 10;
+  Chart.defaults.plugins.tooltip.cornerRadius = 8;
+  Chart.defaults.plugins.tooltip.displayColors = true;
+}
+
+function makeChart(id, config, mount) {
+  if (typeof Chart === 'undefined') return;
+  const canvas = document.getElementById(id);
+  if (!canvas) return;
+  if (typeof mount === 'boolean' && !mount) return;
+  const chart = new Chart(canvas, config);
+  DASH.charts[id] = chart;
 }
 
 async function renderDashboard(root) {
   destroyCharts();
-  const load = () => renderDashboard(root);
-  PAGE.reload = load;
-  const [s, e] = rangeFor(DASH.period);
-  const head = `<div class="hd"><div><h1>Hello, ${esc(APP.user.name || 'admin')}</h1><div class="sub">${esc(APP.org.name)} · ${fd(s)} – ${fd(e)}</div></div></div>
-<div class="tabs"><a class="on" href="#/home/dashboard">Dashboard</a><a href="#/home/getting-started">Getting Started</a><a href="#/home/recent-updates">Recent Updates</a></div>
-<div class="dashboard-control-bar" aria-label="Dashboard controls">
-  <select class="btn" id="per" aria-label="Date range">${(typeof opts === "function" ? opts : (list, sel) => (list || []).map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}"${String(v) === String(sel == null ? '' : sel) ? ' selected' : ''}>${esc(l)}</option>`; }).join(''))(PERIODS, DASH.period)}</select>
-  <select class="btn" id="dashboard-branch" aria-label="Branch"><option value="">All branches</option></select>
-  ${DASH.period === 'custom' ? `<input class="btn" type="date" id="d1" aria-label="From" value="${esc(s)}"><input class="btn" type="date" id="d2" aria-label="To" value="${esc(e)}">` : ''}
-  <button class="btn" id="rf" type="button">Refresh</button><button class="btn" id="ex" type="button">Export</button><button class="btn" id="cu" type="button" aria-haspopup="true" aria-expanded="false">Customize</button>
-  <div class="pop right" id="cum">${WID.map(w => `<label class="ck" style="padding:6px 10px"><input type="checkbox" data-w="${w[0]}" ${DASH.hidden.includes(w[0]) ? '' : 'checked'}> ${esc(w[1])}</label>`).join('')}<button class="mi" data-rl type="button">Reset layout</button></div>
-</div>
-<div id="dbody">${spinner}</div>`;
-  root.innerHTML = head;
-  const wire = D => {
-    $('#per', root).onchange = ev => { DASH.period = ev.target.value; pref.set('period', DASH.period); if (DASH.period === 'custom' && !DASH.custom) DASH.custom = { s, e }; load(); };
-    ['d1', 'd2'].forEach(i => { const el = $('#' + i, root); if (el) el.onchange = () => { const a = $('#d1', root).value, b = $('#d2', root).value; if (a && b) { DASH.custom = { s: a, e: b }; pref.set('custom', DASH.custom); load(); } }; });
-    const branchSelect = $('#dashboard-branch', root);
-    if (branchSelect) {
-      branchSelect.value = DASH.branch || '';
-      branchSelect.onchange = ev => { DASH.branch = ev.target.value; pref.set('branch', DASH.branch); load(); };
-      api('lookup/branches/').then(branches => {
-        if (!root.isConnected) return;
-        branchSelect.innerHTML = '<option value="">All branches</option>' + (branches || []).map(branch =>
-          `<option value="${esc(branch.id)}" ${String(DASH.branch) === String(branch.id) ? 'selected' : ''}>${esc(branch.name)}</option>`
-        ).join('');
-      }).catch(() => {});
-    }
-    $('#rf', root).onclick = () => { load(); toast('Dashboard refreshed'); };
-    $('#cu', root).onclick = ev => { ev.stopPropagation(); const open = $('#cum', root).classList.toggle('on'); ev.currentTarget.setAttribute('aria-expanded', open ? 'true' : 'false'); };
-    $('#cum', root).onclick = ev => {
-      ev.stopPropagation();
-      const w = ev.target.dataset.w;
-      if (w) { DASH.hidden = ev.target.checked ? DASH.hidden.filter(x => x !== w) : [...DASH.hidden, w]; pref.set('hidden', DASH.hidden); applyHidden(root); }
-      if (ev.target.hasAttribute('data-rl')) { DASH.hidden = []; pref.set('hidden', []); load(); }
-    };
-    $('#ex', root).onclick = () => { if (!D) { toast('Nothing to export yet.', 'err'); return; } exportCsv('dashboard-kpis', ['Metric', 'Value', 'Previous period'], KP.map(k => [k[1], D.kpis[k[0]].value == null ? '' : D.kpis[k[0]].value, D.kpis[k[0]].prev == null ? '' : D.kpis[k[0]].prev])); };
-  };
-  wire(null);
-  let D;
-  try {
-    const dashboardParams = { start: s, end: e };
-    if (DASH.branch) dashboardParams.branch_id = DASH.branch;
-    D = await api('dashboard/?' + qs(dashboardParams));
-  }
-  catch (err) { if (!root.isConnected) return; $('#dbody', root).innerHTML = errBox(err.message, true); wire(null); return; }
-  if (!root.isConnected) return;
-  wire(D);
-  const H = id => DASH.hidden.includes(id) ? ' hidden' : '';
-  const total = APP.counts.customers + APP.counts.invoices + APP.counts.bills + APP.counts.items;
-  const dl = (k, c) => {
-    if (k[0] === 'sales_growth') return '<span class="nu">vs previous period</span>';
-    if (!k[6]) return '<span class="nu">as of today</span>';
-    const p = pct(c.value, c.prev);
-    if (p == null) return num(c.value) === 0 ? '<span class="nu">no change</span>' : '<span class="nu">no previous data</span>';
-    const good = (p >= 0) !== !!k[5];
-    return `<span class="${good ? 'up' : 'dn'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(1)}%</span> <span class="nu">vs previous period</span>`;
-  };
-  const topMax = D.top_customers.length ? Math.max(...D.top_customers.map(c => num(c.value) + num(c.gst))) : 0;
-  const AB = ['Current', '1–30 days', '31–60 days', '61–90 days', '90+ days'];
-  const kpiIds = new Set(['revenue', 'expenses', 'profit', 'sales_growth', 'inventory_value']);
-  const inventoryPct = D.inventory.percent || {};
-  $('#dbody', root).innerHTML = `${total === 0 ? '<div class="note">No records yet. Open <a href="#/home/getting-started">Getting Started</a> to add your customers, items and first invoice.</div>' : ''}
-<div class="financial-dashboard-grid">
-  <section class="financial-kpi-row${H('kpi')}" data-w="kpi">
-    ${KP.filter(k => kpiIds.has(k[0])).map(k => { const c = D.kpis[k[0]]; return `<a class="financial-kpi-card" href="#/${k[3]}" title="${esc(k[4])}"><div class="financial-kpi-label">${esc(k[1])}</div><div class="financial-kpi-value">${k[0] === 'sales_growth' ? k[2](c.value) : k[2](k[2] === inr ? c.value : num(c.value))}</div><div class="financial-kpi-detail">${dl(k, c)}</div></a>`; }).join('')}
-  </section>
-  <section class="financial-two-col" aria-label="Outstanding balances">
-    <article class="financial-dashboard-card${H('receivables')}" data-w="receivables"><div class="financial-card-head"><div><h3>Total Receivables</h3><p>Outstanding customer balances</p></div><span class="financial-chip">${D.receivables.count} unpaid invoices</span></div><div class="financial-card-total">${inr(D.receivables.total)}</div><div class="financial-chart-sm"><canvas id="c5"></canvas></div><div class="financial-chart-legend"><span><i class="dot blue"></i>Current: <b>${inr(D.receivables.current)}</b></span><span><i class="dot amber"></i>Overdue: <b>${inr(D.receivables.overdue)}</b></span></div></article>
-    <article class="financial-dashboard-card${H('payables')}" data-w="payables"><div class="financial-card-head"><div><h3>Total Payables</h3><p>Outstanding vendor balances</p></div><span class="financial-chip">${D.payables.count} unpaid bills</span></div><div class="financial-card-total">${inr(D.payables.total)}</div><div class="financial-chart-sm"><canvas id="c6"></canvas></div><div class="financial-chart-legend"><span><i class="dot blue"></i>Current: <b>${inr(D.payables.current)}</b></span><span><i class="dot amber"></i>Overdue: <b>${inr(D.payables.overdue)}</b></span></div></article>
-  </section>
-  <section class="financial-cash-grid" aria-label="Cash flow and balances">
-    <article class="financial-dashboard-card${H('cash')}" data-w="cash"><div class="financial-card-head"><div><h3>Cash Flow</h3></div><p>${fd(s)} – ${fd(e)}</p></div><div class="financial-cash-metrics"><div><span>Opening</span><b>${inr(D.cash.opening)}</b></div><div><span>Incoming</span><b class="up">${inr(D.cash.incoming)}</b></div><div><span>Outgoing</span><b class="dn">${inr(D.cash.outgoing)}</b></div><div><span>Closing</span><b>${inr(D.cash.closing)}</b></div></div><div class="financial-chart-lg"><canvas id="c1"></canvas></div></article>
-    <div class="financial-right-stack">
-      <article class="financial-dashboard-card${H('cashbank')}" data-w="cashbank"><div class="financial-card-head"><div><h3>Cash and Bank Balance</h3></div><p>As of ${fd(e)}</p></div><div class="financial-card-total">${inr(D.cash_and_bank.total)}</div><div class="financial-chart-sm"><canvas id="c7"></canvas></div><div class="financial-chart-legend"><span><i class="dot rose"></i>Bank: <b>${inr(D.cash_and_bank.bank)}</b></span><span><i class="dot sky"></i>Cash: <b>${inr(D.cash_and_bank.cash)}</b></span></div></article>
-      <article class="financial-dashboard-card${H('gst')}" data-w="gst"><div class="financial-card-head"><div><h3>GST Payable (est.)</h3></div><p>CGST, SGST and IGST</p></div><div class="financial-card-total">${inr(D.gst.net)}</div><div class="financial-chart-sm"><canvas id="c8"></canvas></div><div class="financial-chart-legend"><span><i class="dot indigo"></i>CGST: <b>${inr(D.gst.cgst)}</b></span><span><i class="dot violet"></i>SGST: <b>${inr(D.gst.sgst)}</b></span><span><i class="dot sky"></i>IGST: <b>${inr(D.gst.igst)}</b></span></div></article>
+  const [start, end] = rangeFor(DASH.period);
+  root.innerHTML = `
+    <div class="hd dashboard-reference-header">
+      <div><h1>Hello, ${esc(APP.user.name || 'admin')}</h1><div class="sub">${esc(APP.org.name)} · ${fd(start)} – ${fd(end)}</div></div>
+      <div class="act dashboard-header-controls" aria-hidden="true" hidden>
+        <select class="btn" id="per" aria-label="Date range">${opts(PERIODS, DASH.period)}</select>
+        ${DASH.period === 'custom' ? `<input class="btn" type="date" id="d1" aria-label="From" value="${esc(start)}"><input class="btn" type="date" id="d2" aria-label="To" value="${esc(end)}">` : ''}
+        <button class="btn" id="rf" type="button">Refresh</button><button class="btn" id="ex" type="button">Export</button><button class="btn" id="cu" type="button" aria-haspopup="true">Customize</button>
+        <div class="pop right dashboard-header-controls" id="cum" aria-hidden="true">${WID.map(w => `<label class="ck"><input type="checkbox" data-w="${w[0]}" ${DASH.hidden.includes(w[0]) ? '' : 'checked'}>${esc(w[1])}</label>`).join('')}</div>
+      </div>
     </div>
-  </section>
-  <section class="financial-two-col" aria-label="Revenue analysis">
-    <article class="financial-dashboard-card${H('mix')}" data-w="mix"><div class="financial-card-head"><div><h3>Revenue by Category</h3><p>Share of recognised revenue</p></div></div><div class="financial-donut-wrap"><div class="financial-donut"><canvas id="c3"></canvas><div class="financial-donut-center"><span>Total Revenue</span><b>${inr(D.kpis.revenue.value)}</b></div></div><div class="financial-category-list">${D.mix.length ? D.mix.map((m, i) => { const colors=['#2563eb','#7c3aed','#10b981','#f59e0b','#64748b','#ef4444','#6366f1']; const pctVal=D.kpis.revenue.value ? num(m.value)/num(D.kpis.revenue.value)*100 : 0; return `<div><i style="background:${colors[i%colors.length]}"></i><span>${esc(m.label)}</span><b>${inr(m.value)} <small>${pctVal.toFixed(1)}%</small></b></div>`; }).join('') : '<div class="empty">No category data</div>'}</div></div></article>
-    <article class="financial-dashboard-card${H('revexp')}" data-w="revexp"><div class="financial-card-head"><div><h3>Revenue vs Expenses</h3><p>Monthly comparison</p></div><span class="financial-chip green">Net: ${inr(D.kpis.profit.value)}</span></div><div class="financial-chart-lg"><canvas id="c2"></canvas></div></article>
-  </section>
-  <section class="financial-two-col" aria-label="Aging and sales analysis">
-    <article class="financial-dashboard-card${H('aging')}" data-w="aging"><div class="financial-card-head"><div><h3>Receivables &amp; Payables Aging</h3><p>Bucket distribution as of ${fd(e)}</p></div></div><div class="financial-chart-lg"><canvas id="c4"></canvas></div><div class="financial-chart-legend"><span><i class="dot blue"></i>Receivables: <b>${inr(D.receivables.total)}</b></span><span><i class="dot amber"></i>Payables: <b>${inr(D.payables.total)}</b></span></div></article>
-    <article class="financial-dashboard-card${H('sales')}" data-w="sales"><div class="financial-card-head"><div><h3>Sales Performance</h3><p>Monthly invoiced and revenue trend</p></div></div><div class="financial-sales-pills"><div><span>Invoices</span><b>${D.sales.count}</b></div><div><span>Average invoice</span><b>${inr(D.sales.average)}</b></div><div><span>Paid</span><b class="up">${D.sales.paid}</b></div><div><span>Unpaid</span><b class="dn">${D.sales.unpaid}</b></div></div><div class="financial-chart-md"><canvas id="c9"></canvas></div></article>
-  </section>
-  <section class="financial-dashboard-card financial-inventory${H('inv')}" data-w="inv"><div class="financial-card-head"><div><h3>Inventory Overview</h3><p>Catalog health and valuation summary</p></div></div><div class="financial-inventory-grid">
-    <div><span>Stock Value</span><b>${inr(D.inventory.value)}</b><div class="financial-progress"><i style="width:${D.inventory.value ? 100 : 0}%"></i></div></div>
-    <div><span>Active Items</span><b>${D.inventory.active_items}</b><div class="financial-progress blue"><i style="width:${inventoryPct.active || 0}%"></i></div><small>${inventoryPct.active || 0}% catalog</small></div>
-    <div><span>Low Stock</span><b>${D.inventory.low}</b><div class="financial-progress amber"><i style="width:${inventoryPct.low || 0}%"></i></div><small>${inventoryPct.low || 0}% of active items</small></div>
-    <div><span>Out of Stock</span><b class="dn">${D.inventory.out}</b><div class="financial-progress rose"><i style="width:${inventoryPct.out || 0}%"></i></div><small>${inventoryPct.out || 0}% of active items</small></div>
-  </div></section>
-  <section class="financial-two-col" aria-label="Customers and activity">
-    <article class="financial-dashboard-card${H('top')}" data-w="top"><div class="financial-card-head"><div><h3>Top Customers</h3><p>Taxable revenue and actual GST</p></div></div><div class="financial-chart-md"><canvas id="c10"></canvas></div></article>
-    <article class="financial-dashboard-card${H('act')}" data-w="act"><div class="financial-card-head"><div><h3>Recent Activity</h3><p>Latest authorised transactions</p></div></div><div class="financial-activity-table">${activityList(D.activity)}</div></article>
-  </section>
-</div>`;
-  const col = { b: '#2563eb', g: '#16865C', r: '#ef4444', o: '#f59e0b', sky: '#38bdf8', indigo: '#4f46e5', violet: '#a78bfa' }, N = a => a.map(num);
-  const cin = N(D.cash.in), cout = N(D.cash.out), rv = N(D.monthly.revenue), ex = N(D.monthly.expenses), ar = N(D.aging.receivable), ap = N(D.aging.payable), mix = D.mix;
-  let running = num(D.cash.opening);
-  const cumulative = cin.map((v, i) => { running += v - cout[i]; return running; });
-  mkChart(root, 'c1', { type: 'bar', data: { labels: D.cash.labels, datasets: [{ type: 'bar', label: 'Incoming', data: cin, backgroundColor: 'rgba(37,99,235,.92)', borderRadius: 5 }, { type: 'bar', label: 'Outgoing', data: cout, backgroundColor: 'rgba(239,68,68,.88)', borderRadius: 5 }, { type: 'line', label: 'Net Cash Position', data: cumulative, borderColor: '#f4772b', backgroundColor: '#f4772b', tension: .35, pointRadius: 3 }] } }, cin.concat(cout).some(Boolean));
-  mkChart(root, 'c2', { type: 'line', data: { labels: D.monthly.labels, datasets: [{ label: 'Revenue', data: rv, borderColor: col.b, backgroundColor: 'rgba(37,99,235,.18)', fill: true, tension: .35 }, { label: 'Expenses', data: ex, borderColor: col.o, backgroundColor: 'rgba(245,158,11,.16)', fill: true, tension: .35 }, { label: 'Net Profit', data: rv.map((v,i) => v-ex[i]), borderColor: '#7c3aed', fill: false, tension: .35 }] } }, D.monthly.has_data);
-  mkChart(root, 'c3', { type: 'doughnut', data: { labels: mix.map(m => m.label), datasets: [{ data: mix.map(m => num(m.value)), backgroundColor: ['#2563eb','#7c3aed','#10b981','#f59e0b','#64748b','#ef4444','#6366f1'], borderWidth: 3, borderColor: 'var(--surface-glass-solid, #fff)' }] } }, mix.length > 0);
-  mkChart(root, 'c4', { type: 'bar', data: { labels: AB, datasets: [{ label: 'Receivables', data: ar, backgroundColor: col.b, borderRadius: 5 }, { label: 'Payables', data: ap, backgroundColor: col.o, borderRadius: 5 }] } }, ar.concat(ap).some(Boolean));
-  mkChart(root, 'c5', { type: 'bar', options: { indexAxis: 'y' }, data: { labels: ['Receivables'], datasets: [{ label: 'Current', data: [num(D.receivables.current)], backgroundColor: col.b, borderRadius: 6, stack: 'receivables' }, { label: 'Overdue', data: [num(D.receivables.overdue)], backgroundColor: col.o, borderRadius: 6, stack: 'receivables' }] } }, num(D.receivables.total) > 0);
-  mkChart(root, 'c6', { type: 'bar', options: { indexAxis: 'y' }, data: { labels: ['Payables'], datasets: [{ label: 'Current', data: [num(D.payables.current)], backgroundColor: col.b, borderRadius: 6, stack: 'payables' }, { label: 'Overdue', data: [num(D.payables.overdue)], backgroundColor: col.o, borderRadius: 6, stack: 'payables' }] } }, num(D.payables.total) > 0);
-  mkChart(root, 'c7', { type: 'bar', options: { indexAxis: 'y' }, data: { labels: ['Balance'], datasets: [{ label: 'Bank Account', data: [num(D.cash_and_bank.bank)], backgroundColor: '#e11d48', borderRadius: 5 }, { label: 'Cash on Hand', data: [num(D.cash_and_bank.cash)], backgroundColor: col.sky, borderRadius: 5 }] } }, num(D.cash_and_bank.bank) !== 0 || num(D.cash_and_bank.cash) !== 0);
-  mkChart(root, 'c8', { type: 'bar', options: { indexAxis: 'y' }, data: { labels: ['GST'], datasets: [{ label: 'CGST', data: [num(D.gst.cgst)], backgroundColor: col.indigo, borderRadius: 5 }, { label: 'SGST', data: [num(D.gst.sgst)], backgroundColor: col.violet, borderRadius: 5 }, { label: 'IGST', data: [num(D.gst.igst)], backgroundColor: col.sky, borderRadius: 5 }] } }, num(D.gst.net) > 0);
-  const salesGross = N(D.sales.monthly_gross || []), salesCounts = (D.sales.monthly_counts || []);
-  mkChart(root, 'c9', { type: 'line', data: { labels: D.monthly.labels, datasets: [{ label: 'Net Sales Revenue', data: rv, borderColor: col.b, backgroundColor: 'rgba(37,99,235,.22)', fill: true, tension: .35, pointRadius: 3 }, { label: 'Gross Invoiced', data: salesGross, borderColor: col.sky, borderDash: [4,4], fill: false, tension: .35, pointRadius: 3 }] } }, D.monthly.has_data || salesCounts.some(Boolean));
-  const topCustomers = D.top_customers || [];
-  mkChart(root, 'c10', { type: 'bar', options: { indexAxis: 'y' }, data: { labels: topCustomers.map(c => c.name), datasets: [{ label: 'Taxable Revenue', data: topCustomers.map(c => num(c.value)), backgroundColor: col.b, borderRadius: { topLeft: 5, bottomLeft: 5 } }, { label: 'Actual GST', data: topCustomers.map(c => num(c.gst)), backgroundColor: '#93c5fd', borderRadius: { topRight: 5, bottomRight: 5 } }] } }, topCustomers.length > 0);
+    <div class="tabs"><a class="on" href="#/home/dashboard">Dashboard</a><a href="#/home/getting-started">Getting Started</a><a href="#/home/recent-updates">Recent Updates</a></div>
+    <div id="dbody">${spinner}</div>`;
+
+    let exportedData = null;
+    const reload = () => renderDashboard(root);
+    const periodSelect = $('#per', root);
+    if (periodSelect) periodSelect.onchange = event => {
+      DASH.period = event.target.value;
+      pref.set('period', DASH.period);
+      if (DASH.period === 'custom' && !DASH.custom) DASH.custom = { s: start, e: end };
+      reload();
+    };
+    ['d1', 'd2'].forEach(id => {
+      const input = $('#' + id, root);
+      if (input) input.onchange = () => {
+        const from = $('#d1', root)?.value;
+        const to = $('#d2', root)?.value;
+        if (from && to) {
+          DASH.custom = { s: from, e: to };
+          pref.set('custom', DASH.custom);
+          reload();
+        }
+      };
+    });
+    $('#rf', root).onclick = () => { reload(); toast('Dashboard refreshed'); };
+    $('#ex', root).onclick = () => {
+      if (!exportedData) { toast('Nothing to export yet.', 'err'); return; }
+      exportDashboardCsv(exportedData, start, end);
+    };
+    const customize = $('#cu', root);
+    const customizeMenu = $('#cum', root);
+    if (customize && customizeMenu) customize.onclick = event => {
+      event.stopPropagation();
+      customizeMenu.classList.toggle('on');
+    };
+    if (customizeMenu) customizeMenu.onclick = event => {
+      event.stopPropagation();
+      const widget = event.target.dataset.w;
+      if (widget) {
+        DASH.hidden = event.target.checked ? DASH.hidden.filter(key => key !== widget) : [...DASH.hidden, widget];
+        pref.set('hidden', DASH.hidden);
+        applyHidden(root);
+      }
+    };
+
+  let data;
+  try {
+    data = await api('dashboard/?' + qs({ start, end }));
+  } catch (error) {
+    if (root.isConnected) $('#dbody', root).innerHTML = errBox(error.message, true);
+    return;
+  }
+  if (!root.isConnected) return;
+  exportedData = data;
+
+  chartDefaults();
+  const kpis = data.kpis || {};
+  const revenue = num(kpis.revenue?.value);
+  const expenses = num(kpis.expenses?.value);
+  const profit = num(kpis.profit?.value);
+  const inventoryValue = num(kpis.inventory_value?.value);
+  const growth = kpis.sales_growth?.value;
+  const receivable = data.receivables?.total != null ? num(data.receivables.total) : num(kpis.receivables?.value);
+  const receivableOverdue = data.receivables?.overdue != null ? num(data.receivables.overdue) : num(kpis.overdue_receivables?.value);
+  const payable = data.payables?.total != null ? num(data.payables.total) : num(kpis.payables?.value);
+  const payableOverdue = data.payables?.overdue != null ? num(data.payables.overdue) : 0;
+  const receivableCurrent = Math.max(0, receivable - receivableOverdue);
+  const payableCurrent = Math.max(0, payable - payableOverdue);
+  const bank = data.cash_balance?.bank != null ? num(data.cash_balance.bank) : num(kpis.cash?.value);
+  const cashOnHand = num(data.cash_balance?.cash);
+  const netCashBalance = bank + cashOnHand;
+  const gst = data.gst || { cgst: 0, sgst: 0, igst: 0, payable: num(kpis.gst_payable?.value) };
+  const monthly = data.monthly || { labels: [], revenue: [], expenses: [], gross: [] };
+  const mix = Array.isArray(data.mix) ? data.mix : [];
+  const aging = data.aging || { receivable: [receivableCurrent, receivableOverdue, 0, 0, 0], payable: [payableCurrent, payableOverdue, 0, 0, 0] };
+  const topCustomers = Array.isArray(data.top_customers) ? data.top_customers : [];
+  const inventory = data.inventory || { value: inventoryValue, active_items: 0, low: 0, out: 0 };
+  const sales = data.sales || { count: 0, average: 0, paid: 0, unpaid: 0 };
+  const activity = Array.isArray(data.activity) ? data.activity : [];
+
+  const growthText = growth == null ? '—%' : `${Number(growth).toFixed(1)}%`;
+  const netMargin = revenue !== 0 ? profit / revenue * 100 : 0;
+  const inventoryCatalog = num(inventory.active_items);
+  const stockHealth = inventoryCatalog ? ((inventoryCatalog - num(inventory.out)) / inventoryCatalog * 100) : 0;
+
+  $('#dbody', root).innerHTML = `
+    ${APP.counts && APP.counts.customers + APP.counts.invoices + APP.counts.bills + APP.counts.items === 0
+      ? '<div class="note">No records yet. Open <a href="#/home/getting-started">Getting Started</a> to add your customers, items and first invoice.</div>' : ''}
+    <section class="dashboard-reference-grid dashboard-kpi-grid" aria-label="Financial KPIs">
+      ${[
+        ['Total Revenue', revenue, 'KPI Revenue', 'sales/invoices', 'blue'],
+        ['Total Expenses', expenses, 'KPI Expenses', 'purchases/bills', 'rose'],
+        ['Net Profit', profit, 'KPI Profit', 'purchases/bills', 'emerald'],
+        ['Sales Growth', growth, 'KPI Growth', 'sales/invoices', 'indigo'],
+        ['Inventory Value', inventoryValue, 'KPI Inventory', 'inventory/inventory-summary', 'cyan'],
+      ].map(([label, value, title, route, tone]) => {
+        const display = title === 'KPI Growth'
+          ? (value == null ? '—%' : `${Number(value).toFixed(1)}%`)
+          : inr(value);
+        const caption = title === 'KPI Growth'
+          ? (value == null ? 'Previous-period data unavailable' : 'vs previous period')
+          : title === 'Net Profit'
+            ? ''
+            : title === 'KPI Inventory' ? 'As of today' : 'no previous data';
+        return `<a class="dashboard-reference-card dashboard-kpi-card dashboard-tone-${tone}" href="#/${route}" title="${esc(title)}">
+          <div class="dashboard-kpi-label">${esc(label)}</div>
+          <div class="dashboard-kpi-value">${esc(display)}</div>
+          ${title === 'KPI Profit'
+            ? `<div class="dashboard-kpi-caption dashboard-positive">${esc(`${netMargin.toFixed(1)}% Net Margin`)}</div>`
+            : `<div class="dashboard-kpi-caption">${esc(caption)}</div>`}
+        </a>`;
+      }).join('')}
+    </section>
+
+    <section class="dashboard-reference-grid dashboard-two-grid" aria-label="Receivables and Payables">
+      <article class="dashboard-reference-card dashboard-balance-card" data-w="receivables">
+        <div class="dashboard-card-heading"><h3>Total Receivables</h3><span class="dashboard-badge">${num(kpis.outstanding_invoices?.value)} Unpaid Invoices</span></div>
+        <div class="dashboard-muted">Total unpaid invoices</div>
+        <div class="dashboard-card-value">${inr(receivable)}</div>
+        <div class="dashboard-compact-chart"><canvas id="receivablesStackedChart"></canvas></div>
+        <div class="dashboard-card-footer"><span>Current: <b>${inr(receivableCurrent)}</b></span><span>Overdue: <b>${inr(receivableOverdue)}</b></span></div>
+      </article>
+      <article class="dashboard-reference-card dashboard-balance-card" data-w="payables">
+        <div class="dashboard-card-heading"><h3>Total Payables</h3><span class="dashboard-badge neutral">${num(kpis.outstanding_bills?.value)} Unpaid Bills</span></div>
+        <div class="dashboard-muted">Total unpaid bills</div>
+        <div class="dashboard-card-value">${inr(payable)}</div>
+        <div class="dashboard-compact-chart"><canvas id="payablesStackedChart"></canvas></div>
+        <div class="dashboard-card-footer"><span>Current: <b>${inr(payableCurrent)}</b></span><span>Overdue: <b>${inr(payableOverdue)}</b></span></div>
+      </article>
+    </section>
+
+    <section class="dashboard-reference-grid dashboard-cash-grid" aria-label="Cash Flow and Balances">
+      <article class="dashboard-reference-card dashboard-cash-card" data-w="cash">
+        <div class="dashboard-card-heading"><h3>Cash Flow</h3><span class="dashboard-muted">${esc(monthly.labels.join(' – ') || 'Selected period')}</span></div>
+        <div class="dashboard-cash-metrics">
+          <div><span>Cash as on ${fd(addDays(start, -1))}</span><b>${inr(num(data.cash?.opening))}</b></div>
+          <div><span>Incoming</span><b class="dashboard-positive">${inr(num(data.cash?.incoming))}</b></div>
+          <div><span>Outgoing</span><b class="dashboard-negative">${inr(num(data.cash?.outgoing))}</b></div>
+          <div><span>Cash as on ${fd(end)}</span><b>${inr(num(data.cash?.closing))}</b></div>
+        </div>
+        <div class="dashboard-large-chart"><canvas id="cashFlowChart"></canvas></div>
+        <div class="dashboard-chart-legend"><span><i class="dashboard-leg-blue"></i>Incoming (Bars)</span><span><i class="dashboard-leg-red"></i>Outgoing (Bars)</span><span><i class="dashboard-leg-orange"></i>Net Cash Position (Line)</span></div>
+      </article>
+      <div class="dashboard-cash-right">
+        <article class="dashboard-reference-card dashboard-balance-card" data-w="cash_bank">
+          <div class="dashboard-card-heading"><h3>Cash and Bank Balance</h3><span class="dashboard-badge ${netCashBalance < 0 ? 'negative' : 'neutral'}">${netCashBalance < 0 ? 'Overdrawn / Outflow' : 'Net Position'}</span></div>
+          <div class="dashboard-card-value ${netCashBalance < 0 ? 'dashboard-negative' : ''}">${inr(netCashBalance)}</div>
+          <div class="dashboard-muted">As of ${fd(end)} · Bank vs Cash Breakdown</div>
+          <div class="dashboard-compact-chart"><canvas id="cashBankStackedChart"></canvas></div>
+          <div class="dashboard-card-footer"><span>Bank Account: <b>${inr(bank)}</b></span><span>Cash on Hand: <b>${inr(cashOnHand)}</b></span></div>
+        </article>
+        <article class="dashboard-reference-card dashboard-balance-card" data-w="gst">
+          <div class="dashboard-card-heading"><h3>GST Payable (est.)</h3><span class="dashboard-badge neutral">CGST / SGST / IGST</span></div>
+          <div class="dashboard-card-value">${inr(num(gst.payable))}</div>
+          <div class="dashboard-muted">Net output GST less applicable input GST</div>
+          <div class="dashboard-compact-chart"><canvas id="gstPayableStackedChart"></canvas></div>
+          <div class="dashboard-card-footer"><span>CGST: <b>${inr(num(gst.cgst))}</b></span><span>SGST: <b>${inr(num(gst.sgst))}</b></span><span>IGST: <b>${inr(num(gst.igst))}</b></span></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="dashboard-reference-grid dashboard-two-grid" aria-label="Revenue Breakdown and Comparison">
+      <article class="dashboard-reference-card dashboard-chart-card" data-w="mix">
+        <div class="dashboard-card-heading"><div><h3>Revenue by Category</h3><div class="dashboard-muted">Share of total revenue (${inr(revenue)})</div></div><span class="dashboard-badge neutral">${mix.length} Categories</span></div>
+        <div class="dashboard-donut-layout"><div class="dashboard-donut-chart"><canvas id="revenueCategoryDonut"></canvas><div class="dashboard-donut-center"><span>Total Revenue</span><b>${inr(revenue)}</b></div></div><ul class="dashboard-category-legend">${mix.map((m, i) => {
+          const colours = ['#2563eb','#7c3aed','#0d9488','#f59e0b','#e11d48','#64748b','#98a2b8'];
+          const pct = revenue ? num(m.value) / revenue * 100 : 0;
+          return `<li><span><i style="background:${colours[i % colours.length]}"></i>${esc(m.label)}</span><b>${inr(num(m.value))} <small>${pct.toFixed(1)}%</small></b></li>`;
+        }).join('')}</ul></div>
+        <div class="dashboard-card-footer"><span>Top category: <b>${mix[0]?.label || 'No data'}</b></span><span>Total <b>${inr(revenue)}</b></span></div>
+      </article>
+      <article class="dashboard-reference-card dashboard-chart-card" data-w="revexp">
+        <div class="dashboard-card-heading"><div><h3>Revenue vs Expenses</h3><div class="dashboard-muted">Monthly comparison with Net Profit area</div></div><span class="dashboard-badge neutral">Net: ${inr(profit)}</span></div>
+        <div class="dashboard-medium-chart"><canvas id="revenueExpensesComboChart"></canvas></div>
+        <div class="dashboard-chart-legend"><span><i class="dashboard-leg-blue"></i>Revenue</span><span><i class="dashboard-leg-yellow"></i>Expenses</span><span><i class="dashboard-leg-violet"></i>Net Profit</span></div>
+      </article>
+    </section>
+
+    <section class="dashboard-reference-grid dashboard-two-grid" aria-label="Aging and Sales Performance">
+      <article class="dashboard-reference-card dashboard-chart-card" data-w="aging">
+        <div class="dashboard-card-heading"><div><h3>Receivables &amp; Payables Aging</h3><div class="dashboard-muted">Bucket distribution as of ${fd(end)}</div></div><span class="dashboard-badge neutral">${receivable ? 'Outstanding balances' : 'No outstanding balances'}</span></div>
+        <div class="dashboard-medium-chart"><canvas id="agingClusteredChart"></canvas></div>
+        <div class="dashboard-chart-legend"><span><i class="dashboard-leg-blue"></i>Receivables (${inr(receivable)})</span><span><i class="dashboard-leg-yellow"></i>Payables (${inr(payable)})</span></div>
+      </article>
+      <article class="dashboard-reference-card dashboard-chart-card" data-w="sales">
+        <div class="dashboard-card-heading"><div><h3>Sales Performance</h3><div class="dashboard-muted">Monthly invoiced &amp; revenue trend</div></div><span class="dashboard-badge neutral">Invoices</span></div>
+        <div class="dashboard-sales-pills">
+          <div><span>Invoices</span><b>${sales.count}</b></div>
+          <div><span>Average Invoice</span><b>${inr(num(sales.average))}</b></div>
+          <div><span>Paid</span><b class="dashboard-positive">${sales.paid}</b></div>
+          <div><span>Unpaid</span><b class="dashboard-negative">${sales.unpaid}</b></div>
+        </div>
+        <div class="dashboard-sales-chart"><canvas id="salesPerformanceAreaChart"></canvas></div>
+      </article>
+    </section>
+
+    <section class="dashboard-reference-card dashboard-inventory" data-w="inv" aria-label="Inventory Overview">
+      <div class="dashboard-inventory-heading"><div><h3>Inventory Overview</h3><div class="dashboard-muted">Real-time catalog health and valuation summary across ${inventoryCatalog} tracked items</div></div><span class="dashboard-badge neutral">Catalog Health: <b class="dashboard-positive">${stockHealth.toFixed(2)}% In Stock</b></span></div>
+      <div class="dashboard-inventory-grid">
+        ${[
+          ['Stock Value', inr(num(inventory.value)), 'Valuation', '#94a3b8', inventoryValue ? 100 : 4],
+          ['Active Items', String(inventoryCatalog), '100% Catalog', '#2563eb', inventoryCatalog ? 100 : 0],
+          ['Low Stock', String(num(inventory.low)), num(inventory.low) ? 'Review' : 'Optimal', '#f59e0b', inventoryCatalog ? num(inventory.low) / inventoryCatalog * 100 : 0],
+          ['Out of Stock', String(num(inventory.out)), inventoryCatalog ? `${(num(inventory.out) / inventoryCatalog * 100).toFixed(2)}% of items` : '0% of items', '#e11d48', inventoryCatalog ? num(inventory.out) / inventoryCatalog * 100 : 0],
+        ].map(([label, value, note, colour, percent]) => `<div class="dashboard-inventory-metric"><div><span>${esc(label)}</span><small>${esc(note)}</small></div><b>${esc(value)}</b><div class="dashboard-progress"><i style="width:${Math.min(100, Math.max(0, percent))}%;background:${colour}"></i></div></div>`).join('')}
+      </div>
+    </section>
+
+    <section class="dashboard-reference-grid dashboard-two-grid" aria-label="Top Customers and Recent Activity">
+      <article class="dashboard-reference-card dashboard-chart-card" data-w="top">
+        <div class="dashboard-card-heading"><div><h3>Top Customers</h3><p class="dashboard-muted">Base Revenue + GST</p></div></div>
+        <div class="dashboard-top-chart"><canvas id="topCustomersStackedChart"></canvas></div>
+        <div class="dashboard-top-list">${topCustomers.map((customer, i) => `<div><span>${i + 1}. ${esc(customer.name)}</span><b>Base: ${inr(num(customer.base ?? customer.value))} <small>+${inr(num(customer.gst))} GST</small></b></div>`).join('') || '<div class="empty">No sales in this period</div>'}</div>
+      </article>
+      <article class="dashboard-reference-card dashboard-chart-card" data-w="act">
+        <div class="dashboard-card-heading"><div><h3>Recent Activity</h3><p class="dashboard-muted">Latest payments and issued invoices</p></div><span class="dashboard-badge neutral">${activity.length} Entries</span></div>
+        <div class="dashboard-activity-table"><table><thead><tr><th>Type / Ref</th><th>Party</th><th>Amount</th><th>Date</th><th>Status</th></tr></thead><tbody>${activity.slice(0, 6).map(item => {
+          const paid = String(item.type).startsWith('payment');
+          return `<tr><td>${esc(item.title)}</td><td>${esc(item.detail || '—')}</td><td>${inr(num(item.amount))}</td><td>${fd(item.date)}</td><td><span class="${paid ? 'dashboard-status-paid' : 'dashboard-status-unpaid'}">${paid ? 'Payment' : 'Invoice'}</span></td></tr>`;
+        }).join('') || '<tr><td colspan="5"><div class="empty">No activity yet</div></td></tr>'}</tbody></table></div>
+      </article>
+    </section>`;
+
+  const labels = monthly.labels || [];
+  const incoming = (data.cash?.in || []).map(num);
+  const outgoing = (data.cash?.out || []).map(num);
+  let running = num(data.cash?.opening);
+  const netCash = incoming.map((value, index) => { running += value - (outgoing[index] || 0); return running; });
+  makeChart('receivablesStackedChart', { type:'bar', data:{labels:['Receivables'],datasets:[{label:'Current',data:[receivableCurrent],backgroundColor:'#2563eb',borderRadius:6,barThickness:18},{label:'Overdue',data:[receivableOverdue],backgroundColor:'#f59e0b',borderRadius:6,barThickness:18}]}, options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{stacked:true,display:false,max:Math.max(receivable,1)},y:{stacked:true,display:false}}}}, receivable > 0);
+  makeChart('payablesStackedChart', { type:'bar', data:{labels:['Payables'],datasets:[{label:'Current',data:[payableCurrent],backgroundColor:'#2563eb',borderRadius:6,barThickness:18},{label:'Overdue',data:[payableOverdue],backgroundColor:'#f59e0b',borderRadius:6,barThickness:18},{label:'No Unpaid Bills',data:[payable > 0 ? 0 : 100],backgroundColor:'#f1f5f9',borderRadius:6,barThickness:18}]}, options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{stacked:true,display:false,max:payable > 0 ? Math.max(payable,1) : 100},y:{stacked:true,display:false}}}}, true);
+  makeChart('cashFlowChart', { data:{labels,datasets:[{type:'bar',label:'Incoming',data:incoming,backgroundColor:'rgba(59,110,205,.92)',borderRadius:0,barPercentage:.78,categoryPercentage:.72,yAxisID:'y',order:3},{type:'bar',label:'Outgoing',data:outgoing,backgroundColor:'rgba(225,77,97,.88)',borderRadius:0,barPercentage:.78,categoryPercentage:.72,yAxisID:'y',order:3},{type:'line',label:'Net Cash Position',data:netCash,borderColor:'#f4772b',borderWidth:3,tension:0,fill:false,pointRadius:0,pointHoverRadius:4,yAxisID:'y1',order:1}]}, options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false}},scales:{x:{grid:{display:false},border:{display:false}},y:{beginAtZero:true,border:{display:false},grid:{color:'#e2e8f0'}},y1:{position:'right',beginAtZero:true,border:{display:false},grid:{drawOnChartArea:false}}}}}, incoming.concat(outgoing).some(Boolean));
+  makeChart('cashBankStackedChart', { type:'bar',data:{labels:['Balance'],datasets:[{label:'Bank Account',data:[bank],backgroundColor:'#e11d48',borderRadius:4},{label:'Cash on Hand',data:[cashOnHand],backgroundColor:'#38bdf8',borderRadius:4}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{display:false,stacked:true},y:{display:false,stacked:true}}}}, netCashBalance !== 0 || bank !== 0 || cashOnHand !== 0);
+  makeChart('gstPayableStackedChart', { type:'bar',data:{labels:['GST'],datasets:[{label:'CGST',data:[num(gst.cgst)],backgroundColor:'#4f46e5',borderRadius:4},{label:'SGST',data:[num(gst.sgst)],backgroundColor:'#a78bfa',borderRadius:4},{label:'IGST',data:[num(gst.igst)],backgroundColor:'#38bdf8',borderRadius:4}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{display:false,stacked:true},y:{display:false,stacked:true}}}}, num(gst.payable) > 0);
+  const mixColours = ['#2563eb','#7c3aed','#0d9488','#f59e0b','#e11d48','#64748b','#98a2b8'];
+  makeChart('revenueCategoryDonut', { type:'doughnut',data:{labels:mix.map(m=>m.label),datasets:[{data:mix.map(m=>num(m.value)),backgroundColor:mix.map((m,i)=>mixColours[i%mixColours.length]),borderColor:'#ffffff',borderWidth:3,hoverOffset:6}]},options:{responsive:true,maintainAspectRatio:false,cutout:'70%',plugins:{legend:{display:false}}}}, mix.length>0);
+  const rev = (monthly.revenue || []).map(num), exp = (monthly.expenses || []).map(num), gross = (monthly.gross || []).map(num);
+  makeChart('revenueExpensesComboChart', { data:{labels,datasets:[{type:'line',label:'Revenue',data:rev,borderColor:'#2563eb',backgroundColor:'rgba(37,99,235,.22)',borderWidth:2.5,fill:true,tension:.35,pointRadius:0,order:2},{type:'line',label:'Expenses',data:exp,borderColor:'#f59e0b',backgroundColor:'rgba(245,158,11,.22)',borderWidth:2.5,fill:true,tension:.35,pointRadius:0,order:2},{type:'line',label:'Net Profit',data:rev.map((v,i)=>v-(exp[i]||0)),borderColor:'#7c3aed',backgroundColor:'rgba(124,58,237,.18)',borderWidth:2.5,fill:true,tension:.35,pointRadius:0,order:1}]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false}},scales:{x:{grid:{display:false},border:{display:false}},y:{beginAtZero:true,border:{display:false},grid:{color:'#f1f5f9'}}}}}, rev.concat(exp).some(Boolean));
+  makeChart('agingClusteredChart', { type:'bar',data:{labels:['Current','1–30 days','31–60 days','61–90 days','90+ days'],datasets:[{label:'Receivables',data:(aging.receivable||[0,0,0,0,0]).map(num),backgroundColor:'#2563eb',borderRadius:5,barPercentage:.7,categoryPercentage:.65},{label:'Payables',data:(aging.payable||[0,0,0,0,0]).map(num),backgroundColor:'#f59e0b',borderRadius:5,barPercentage:.7,categoryPercentage:.65}]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false}},scales:{x:{grid:{display:false},border:{display:false}},y:{beginAtZero:true,border:{display:false},grid:{color:'#f1f5f9'}}}}}, (aging.receivable||[]).concat(aging.payable||[]).map(num).some(Boolean));
+  makeChart('salesPerformanceAreaChart', { type:'line',data:{labels,datasets:[{label:'Total Invoiced (incl. GST)',data:gross,borderColor:'#2563eb',backgroundColor:'rgba(37,99,235,.22)',borderWidth:2.5,fill:true,tension:.35,pointRadius:4},{label:'Net Sales Revenue',data:rev,borderColor:'#0ea5e9',borderWidth:2,fill:false,tension:.35,pointRadius:3}]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:true,position:'bottom',labels:{boxWidth:10,font:{size:11},padding:12}}},scales:{x:{grid:{display:false},border:{display:false}},y:{beginAtZero:true,border:{display:false},grid:{color:'#f1f5f9'}}}}}, gross.concat(rev).some(Boolean));
+  makeChart('topCustomersStackedChart', { type:'bar',data:{labels:topCustomers.map(c=>c.name),datasets:[{label:'Base Revenue',data:topCustomers.map(c=>num(c.base??c.value)),backgroundColor:'#2563eb',borderRadius:{topLeft:5,bottomLeft:5},barThickness:22},{label:'GST',data:topCustomers.map(c=>num(c.gst)),backgroundColor:'#93c5fd',borderRadius:{topRight:5,bottomRight:5},barThickness:22}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:true,position:'top',align:'end',labels:{boxWidth:10,font:{size:11}}}},scales:{x:{stacked:true,beginAtZero:true,grid:{color:'#f1f5f9'},border:{display:false}},y:{stacked:true,grid:{display:false},border:{display:false}}}}}, topCustomers.length>0);
+  PAGE.reload = () => renderDashboard(root);
+  if (window.ResizeObserver) {
+    DASH._ro = new ResizeObserver(() => Object.values(DASH.charts).forEach(chart => chart?.resize()));
+    DASH._ro.observe($('#dbody', root));
+  }
 }
+
 function applyHidden(root) {
-  $$('[data-w]', root).forEach(el => { if (el.tagName !== 'INPUT') el.classList.toggle('hidden', DASH.hidden.includes(el.dataset.w)); });
+  $$('[data-w]', root).forEach(element => {
+    if (element.tagName !== 'INPUT') element.classList.toggle('hidden', DASH.hidden.includes(element.dataset.w));
+  });
 }
-const ACT_ROUTE = { invoice: 'sales/invoices', payment_received: 'sales/payments-received', bill: 'purchases/bills', payment_made: 'purchases/payments-made', stock: 'inventory/stock-adjustments' };
-function activityList(list) {
-  if (!list.length) return '<div class="empty">No activity yet</div>';
-  return `<table class="financial-activity-grid"><thead><tr><th>Reference</th><th>Party</th><th class="r">Amount</th><th>Date</th><th>Status</th></tr></thead><tbody>${list.map(a => `<tr><td><a href="#/${ACT_ROUTE[a.type] || 'home/dashboard'}">${esc(a.reference || a.title)}</a></td><td>${esc(a.party || a.detail || '—')}</td><td class="r">${a.amount != null ? inr(a.amount) : '—'}</td><td>${fd(a.date)}</td><td><span class="financial-status">${esc(a.status || 'posted')}</span></td></tr>`).join('')}</tbody></table>`;
-}
-function exportCsv(name, head, rows) {
-  const q = v => { let s = String(v); if (/^[=+\-@\t\r]/.test(s) && isNaN(Number(s))) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
-  const b = new Blob(['\ufeff' + [head, ...rows].map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = slug(name) + '.csv'; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 500);
+
+function exportDashboardCsv(data, start, end) {
+  const kpis = data.kpis || {};
+  const rows = [
+    ['Section','Metric','Value','Period'],
+    ['KPI','Total Revenue',num(kpis.revenue?.value),`${start} to ${end}`],
+    ['KPI','Total Expenses',num(kpis.expenses?.value),`${start} to ${end}`],
+    ['KPI','Net Profit',num(kpis.profit?.value),`${start} to ${end}`],
+    ['KPI','Sales Growth',kpis.sales_growth?.value == null ? '' : num(kpis.sales_growth?.value),`${start} to ${end}`],
+    ['KPI','Inventory Value',num(kpis.inventory_value?.value),`As of ${end}`],
+    ['Receivables','Total',num(data.receivables?.total),`As of ${end}`],
+    ['Receivables','Overdue',num(data.receivables?.overdue),`As of ${end}`],
+    ['Payables','Total',num(data.payables?.total),`As of ${end}`],
+    ['Payables','Overdue',num(data.payables?.overdue),`As of ${end}`],
+  ];
+  const quote = value => '"' + String(value).replace(/"/g, '""') + '"';
+  const blob = new Blob(['\ufeff' + rows.map(row => row.map(quote).join(',')).join('\n')], { type:'text/csv;charset=utf-8' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `dashboard_${start}_${end}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 500);
+  toast('Dashboard exported');
 }
 
 window.addEventListener('convosis:appearance', () => {
-  if (PAGE.reload && (location.hash.includes('dashboard') || !location.hash.slice(2))) {
-    PAGE.reload();
-  }
+  if (PAGE.reload && (location.hash.includes('dashboard') || !location.hash.slice(2))) PAGE.reload();
 });
-
-if (typeof window !== 'undefined') {
-  window.renderDashboard = renderDashboard;
-}
+if (typeof window !== 'undefined') window.renderDashboard = renderDashboard;

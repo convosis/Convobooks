@@ -3765,16 +3765,20 @@ def _aging(docs, today):
 def _period(s, e, org=None, business_location=None):
     inv = Invoice.objects.filter(status__in=POSTED_INVOICE_STATUSES, date__range=(s, e))
     bl = Bill.objects.filter(status='open', date__range=(s, e))
+    expenses = Expense.objects.filter(date__range=(s, e))
     if org:
         inv = inv.filter(organization=org)
         bl = bl.filter(organization=org)
+        expenses = expenses.filter(organization=org)
     else:
         inv = inv.none()
         bl = bl.none()
+        expenses = expenses.none()
     if business_location:
         inv = inv.filter(business_location=business_location)
         bl = bl.filter(business_location=business_location)
-    rev, exp = _sum(inv, 'subtotal'), _sum(bl, 'subtotal')
+        expenses = expenses.filter(business_location=business_location)
+    rev, exp = _sum(inv, 'subtotal'), _sum(bl, 'subtotal') + _sum(expenses, 'amount')
     out_tax = _sum(inv, 'cgst') + _sum(inv, 'sgst') + _sum(inv, 'igst')
     in_tax = _sum(bl, 'cgst') + _sum(bl, 'sgst') + _sum(bl, 'igst')
     return {'revenue': rev, 'expenses': exp, 'profit': rev - exp, 'gst_payable': out_tax - in_tax}
@@ -3802,12 +3806,12 @@ def dashboard(start, end, org=None, business_location=None):
     bill_open = list(bill_open_qs)
     rec_total = sum((i.total - q2(i.paid_sum) for i in inv_open), Z)
     pay_total = sum((b.total - q2(b.paid_sum) for b in bill_open), Z)
-    rec_over = sum((i.total - q2(i.paid_sum) for i in inv_open if i.due_date < end), Z)
-    pay_over = sum((b.total - q2(b.paid_sum) for b in bill_open if b.due_date < end), Z)
-    rec_current = max(Z, rec_total - rec_over)
-    pay_current = max(Z, pay_total - pay_over)
+    rec_over = sum((i.total - q2(i.paid_sum) for i in inv_open if i.due_date < today), Z)
+    pay_over = sum((b.total - q2(b.paid_sum) for b in bill_open if b.due_date < today), Z)
 
-    pay_rec_qs = PaymentReceived.objects.filter(organization=org) if org else PaymentReceived.objects.none()
+    pay_rec_qs = PaymentReceived.objects.filter(
+        organization=org
+    ).exclude(status__in=['draft', 'void']) if org else PaymentReceived.objects.none()
     pay_made_qs = PaymentMade.objects.filter(organization=org) if org else PaymentMade.objects.none()
     inv_qs_m = Invoice.objects.filter(organization=org) if org else Invoice.objects.none()
     bill_qs_m = Bill.objects.filter(organization=org) if org else Bill.objects.none()
@@ -3826,7 +3830,7 @@ def dashboard(start, end, org=None, business_location=None):
     months = _months(start, end)
     idx = {m: i for i, m in enumerate(months)}
     n = len(months)
-    c_in, c_out, rev_m, exp_m = [Z] * n, [Z] * n, [Z] * n, [Z] * n
+    c_in, c_out, rev_m, exp_m, gross_m = [Z] * n, [Z] * n, [Z] * n, [Z] * n, [Z] * n
 
     def bucket(rows, arr):
         for d, amt in rows:
@@ -3841,10 +3845,16 @@ def dashboard(start, end, org=None, business_location=None):
             status__in=POSTED_INVOICE_STATUSES, date__range=(start, end)
         ).values_list('date', 'subtotal')
     )
+    invoice_gross_rows = list(
+        inv_qs_m.filter(
+            status__in=POSTED_INVOICE_STATUSES, date__range=(start, end)
+        ).values_list('date', 'total')
+    )
     expense_rows = list(
         expense_qs.filter(date__range=(start, end)).values_list('date', 'amount')
     )
     bucket(revenue_rows, rev_m)
+    bucket(invoice_gross_rows, gross_m)
     bucket(expense_rows, exp_m)
     labels = [date(y, m, 1).strftime('%b %y') for y, m in months]
 
@@ -3861,10 +3871,15 @@ def dashboard(start, end, org=None, business_location=None):
         mix[key] = mix.get(key, Z) + amt
 
     top = {}
+    top_gst = {}
     for name, amt in inv_qs_m.filter(
         status__in=POSTED_INVOICE_STATUSES, date__range=(start, end)
     ).values_list('customer__name', 'subtotal'):
         top[name] = top.get(name, Z) + amt
+    for name, cgst, sgst, igst in inv_qs_m.filter(
+        status__in=POSTED_INVOICE_STATUSES, date__range=(start, end)
+    ).values_list('customer__name', 'cgst', 'sgst', 'igst'):
+        top_gst[name] = top_gst.get(name, Z) + q2(cgst or Z) + q2(sgst or Z) + q2(igst or Z)
 
     p_inv_qs = invoice_qs(org=org).filter(
         status__in=POSTED_INVOICE_STATUSES, date__range=(start, end)
@@ -3876,55 +3891,47 @@ def dashboard(start, end, org=None, business_location=None):
     gross = sum((i.total for i in p_inv), Z)
     paid_cnt = sum(1 for i in p_inv if i.total - q2(i.paid_sum) <= 0)
 
+    invoice_cgst = sum((i.cgst for i in p_inv), Z)
+    invoice_sgst = sum((i.sgst for i in p_inv), Z)
+    invoice_igst = sum((i.igst for i in p_inv), Z)
+    period_bills = bill_qs_m.filter(status='open', date__range=(start, end))
+    bill_cgst = sum((b.cgst for b in period_bills), Z)
+    bill_sgst = sum((b.sgst for b in period_bills), Z)
+    bill_igst = sum((b.igst for b in period_bills), Z)
+    gst_cgst = max(Z, invoice_cgst - bill_cgst)
+    gst_sgst = max(Z, invoice_sgst - bill_sgst)
+    gst_igst = max(Z, invoice_igst - bill_igst)
+    gst_payable = gst_cgst + gst_sgst + gst_igst
+
+    bank_qs = BankAccount.objects.filter(organization=org, active=True) if org else BankAccount.objects.none()
+    bank_balance = sum((b.current_balance for b in bank_qs), Z)
+    cash_on_hand = max(Z, cash - bank_balance)
+    if business_location:
+        # Bank accounts are organization-wide unless a future branch field is added.
+        bank_balance = Z
+        cash_on_hand = Z
+
     goods = Item.objects.filter(organization=org, item_type='goods', track_inventory=True) if org else Item.objects.none()
     inv_value = sum((i.stock * i.purchase_price for i in goods), Z)
-    growth = None
-    if prev['revenue']:
-        growth = float((cur['revenue'] - prev['revenue']) / prev['revenue'] * 100)
-
-    bank_accounts = BankAccount.objects.filter(organization=org, active=True) if org else BankAccount.objects.none()
-    bank_balance = sum((acc.current_balance or Z for acc in bank_accounts), Z)
-    cash_balance = org.opening_cash if org else Z
-
-    period_invoices = inv_qs_m.filter(
-        status__in=POSTED_INVOICE_STATUSES,
-        date__range=(start, end),
-    )
-    period_bills = bill_qs_m.filter(status='open', date__range=(start, end))
-    cgst = _sum(period_invoices, 'cgst') - _sum(period_bills, 'cgst')
-    sgst = _sum(period_invoices, 'sgst') - _sum(period_bills, 'sgst')
-    igst = _sum(period_invoices, 'igst') - _sum(period_bills, 'igst')
-    gst_components = {
-        'cgst': max(Z, cgst),
-        'sgst': max(Z, sgst),
-        'igst': max(Z, igst),
-        'net': max(Z, cgst + sgst + igst),
-    }
-
-    top_customers = {}
-    top_customer_gst = {}
-    for invoice in period_invoices.select_related('customer'):
-        name = invoice.customer.name
-        top_customers[name] = top_customers.get(name, Z) + q2(invoice.subtotal)
-        top_customer_gst[name] = top_customer_gst.get(name, Z) + q2(invoice.cgst + invoice.sgst + invoice.igst)
-
-    sales_monthly_invoices = [0] * n
-    sales_monthly_gross = [Z] * n
-    for invoice in period_invoices:
-        i = idx.get((invoice.date.year, invoice.date.month))
-        if i is not None:
-            sales_monthly_invoices[i] += 1
-            sales_monthly_gross[i] += q2(invoice.total)
-
-    active_items = sum(1 for i in goods if i.active)
+    active_items = goods.filter(active=True).count()
     low_items = sum(1 for i in goods if 0 < i.stock <= i.reorder_level and i.reorder_level > 0)
     out_items = sum(1 for i in goods if i.stock <= 0)
-    catalog_count = active_items + sum(1 for i in goods if not i.active)
+    catalog_count = goods.count()
     inventory_pct = {
         'active': (active_items * 100 // catalog_count) if catalog_count else 0,
         'low': (low_items * 100 // active_items) if active_items else 0,
         'out': (out_items * 100 // active_items) if active_items else 0,
     }
+    sales_monthly_counts = [0] * n
+    sales_monthly_gross = [Z] * n
+    for invoice in p_inv:
+        month_index = idx.get((invoice.date.year, invoice.date.month))
+        if month_index is not None:
+            sales_monthly_counts[month_index] += 1
+            sales_monthly_gross[month_index] += q2(invoice.total)
+    growth = None
+    if prev['revenue']:
+        growth = ((cur['revenue'] - prev['revenue']) / prev['revenue'] * Decimal('100')).quantize(Decimal('0.1'))
 
     return {
         'period': {'start': start, 'end': end, 'prev_start': p_start, 'prev_end': p_end},
@@ -3932,7 +3939,7 @@ def dashboard(start, end, org=None, business_location=None):
             'revenue': {'value': cur['revenue'], 'prev': prev['revenue']},
             'expenses': {'value': cur['expenses'], 'prev': prev['expenses']},
             'profit': {'value': cur['profit'], 'prev': prev['profit']},
-            'gst_payable': {'value': cur['gst_payable'], 'prev': prev['gst_payable']},
+            'gst_payable': {'value': gst_payable, 'prev': prev['gst_payable']},
             'receivables': {'value': rec_total}, 'payables': {'value': pay_total},
             'cash': {'value': cash},
             'outstanding_invoices': {'value': len(inv_open)}, 'outstanding_bills': {'value': len(bill_open)},
@@ -3940,22 +3947,57 @@ def dashboard(start, end, org=None, business_location=None):
             'overdue_receivables': {'value': rec_over},
             'sales_growth': {'value': growth},
         },
-        'receivables': {'total': rec_total, 'current': rec_current, 'overdue': rec_over, 'count': len(inv_open)},
-        'payables': {'total': pay_total, 'current': pay_current, 'overdue': pay_over, 'count': len(bill_open)},
+        'receivables': {
+            'total': rec_total,
+            'current': max(Z, rec_total - rec_over),
+            'overdue': rec_over,
+            'count': len(inv_open),
+        },
+        'payables': {
+            'total': pay_total,
+            'current': max(Z, pay_total - pay_over),
+            'overdue': pay_over,
+            'count': len(bill_open),
+        },
         'cash': {'opening': opening, 'incoming': sum(c_in, Z), 'outgoing': sum(c_out, Z),
                  'closing': opening + sum(c_in, Z) - sum(c_out, Z), 'labels': labels, 'in': c_in, 'out': c_out},
-        'cash_and_bank': {'bank': bank_balance, 'cash': cash_balance, 'total': bank_balance + cash_balance},
-        'gst': gst_components,
         'monthly': {
             'labels': labels, 'revenue': rev_m, 'expenses': exp_m,
+            'gross': gross_m,
             'has_data': bool(revenue_rows or expense_rows),
         },
         'mix': [{'label': k, 'value': v} for k, v in sorted(mix.items(), key=lambda x: -x[1])],
-        'aging': {'receivable': _aging(inv_open, end), 'payable': _aging(bill_open, end)},
-        'top_customers': [{'name': k, 'value': v, 'gst': top_customer_gst.get(k, Z)} for k, v in sorted(top_customers.items(), key=lambda x: -x[1])[:5]],
+        'aging': {'receivable': _aging(inv_open, today), 'payable': _aging(bill_open, today)},
+        'top_customers': [{
+            'name': k,
+            'value': v,
+            'base': v,
+            'gst': top_gst.get(k, Z),
+            'total': v + top_gst.get(k, Z),
+        } for k, v in sorted(top.items(), key=lambda x: -x[1])[:5]],
+        'cash_and_bank': {
+            'bank': bank_balance,
+            'cash': cash_on_hand,
+            'total': bank_balance + cash_on_hand,
+        },
+        'gst': {
+            'cgst': gst_cgst,
+            'sgst': gst_sgst,
+            'igst': gst_igst,
+            'net': gst_payable,
+            'payable': gst_payable,
+            'output_cgst': invoice_cgst,
+            'output_sgst': invoice_sgst,
+            'output_igst': invoice_igst,
+        },
+        'cash_balance': {
+            'bank': bank_balance,
+            'cash': cash_on_hand,
+            'total': bank_balance + cash_on_hand,
+        },
         'sales': {'count': count, 'average': (gross / count).quantize(Decimal('0.01')) if count else Z,
                   'paid': paid_cnt, 'unpaid': count - paid_cnt,
-                  'monthly_counts': sales_monthly_invoices, 'monthly_gross': sales_monthly_gross},
+                  'monthly_counts': sales_monthly_counts, 'monthly_gross': sales_monthly_gross},
         'inventory': {'value': inv_value, 'active_items': active_items,
                       'low': low_items, 'out': out_items,
                       'catalog_count': catalog_count, 'percent': inventory_pct},
@@ -3965,7 +4007,9 @@ def dashboard(start, end, org=None, business_location=None):
 def recent_activity(limit=10, org=None):
     ev = []
     inv_qs = Invoice.objects.filter(organization=org) if org else Invoice.objects.none()
-    pay_rec_qs = PaymentReceived.objects.filter(organization=org) if org else PaymentReceived.objects.none()
+    pay_rec_qs = PaymentReceived.objects.filter(
+        organization=org
+    ).exclude(status__in=['draft', 'void']) if org else PaymentReceived.objects.none()
     bill_qs_inst = Bill.objects.filter(organization=org) if org else Bill.objects.none()
     pay_made_qs = PaymentMade.objects.filter(organization=org) if org else PaymentMade.objects.none()
     stock_qs = StockMovement.objects.filter(organization=org) if org else StockMovement.objects.none()
@@ -3975,7 +4019,8 @@ def recent_activity(limit=10, org=None):
                    'reference': o.number, 'party': o.customer.name, 'status': o.status,
                    'detail': o.customer.name, 'amount': o.total, 'date': o.date, 'at': o.created_at})
     for o in pay_rec_qs.select_related('customer').order_by('-created_at')[:limit]:
-        ev.append({'type': 'payment_received', 'id': o.pk, 'title': f'Payment {o.number} received', 'reference': o.number, 'party': o.customer.name, 'status': 'received', 'detail': o.customer.name,
+        ev.append({'type': 'payment_received', 'id': o.pk, 'title': f'Payment {o.number} received',
+                   'reference': o.number, 'party': o.customer.name, 'status': 'received', 'detail': o.customer.name,
                    'amount': o.amount, 'date': o.date, 'at': o.created_at})
     for o in bill_qs_inst.select_related('vendor').exclude(status='draft').order_by('-created_at')[:limit]:
         ev.append({'type': 'bill', 'id': o.pk, 'title': f'Bill {o.number} ' + ('voided' if o.status == 'void' else 'recorded'),

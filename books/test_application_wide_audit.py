@@ -102,6 +102,14 @@ class ApplicationWideAuditTestCase(TestCase):
 
         resp_dash = self.client.get('/api/dashboard/')
         self.assertIn(resp_dash.status_code, [200, 204])
+        if resp_dash.status_code == 200:
+            dashboard = resp_dash.json()
+            for key in (
+                'kpis', 'receivables', 'payables', 'cash', 'cash_balance',
+                'gst', 'monthly', 'mix', 'aging', 'top_customers',
+                'sales', 'inventory', 'activity',
+            ):
+                self.assertIn(key, dashboard)
 
     def test_02_sales_complete_workflow(self):
         """Audit Sales workflow: Customer -> Quote -> SalesOrder -> Challan -> Invoice -> PaymentReceived."""
