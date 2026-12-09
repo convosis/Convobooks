@@ -10829,7 +10829,7 @@ async function profitAndLossPage(root) {
       <div class="act">
         <button class="btn" id="pl-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
         ${renderFinancialExcelExportMenu('profit-loss', () => new URLSearchParams({ start: $('#pl-start', root)?.value || '', end: $('#pl-end', root)?.value || '', branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: $('#pl-format', root)?.value || 'vertical' }))}
-        <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
+        <button class="btn" id="rt-print-btn" type="button">Print / PDF</button>
       </div>
     </div>
     <div class="card" style="margin-top:14px;padding:12px 16px;">
@@ -11244,6 +11244,12 @@ function reportsCenterPage(root) {
 
 async function reportTablePage(root, reportName, title, bc) {
   PAGE.reload = () => reportTablePage(root, reportName, title, bc);
+  const fiscalStartYear = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+  const startDate = `${fiscalStartYear}-04-01`;
+  const branchSupported = new Set([
+    'account-transactions', 'day-book', 'general-ledger', 'customer-balances',
+    'vendor-balances', 'expense-report', 'bank-reconciliation',
+  ]).has(reportName);
   root.innerHTML = `
     <div class="bc">Home / Reports / ${esc(bc)}</div>
     <div class="hd">
@@ -11253,16 +11259,44 @@ async function reportTablePage(root, reportName, title, bc) {
         <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
       </div>
     </div>
+    <div class="card rt-report-filter-card">
+      <div class="rt-report-filter-layout">
+        <div class="rt-report-date-range">
+          <label class="rt-report-filter-field" for="rt-start">From
+            <input class="in" type="date" id="rt-start" value="${startDate}">
+          </label>
+          <label class="rt-report-filter-field" for="rt-end">To
+            <input class="in" type="date" id="rt-end" value="${APP.today}">
+          </label>
+        </div>
+        ${branchSupported ? `<label class="rt-report-filter-field rt-report-branch-field" for="rt-branch">Branch
+          <select class="in" id="rt-branch"><option value="">All branches</option></select>
+        </label>` : ''}
+        <button type="button" class="btn p rt-report-filter-run" id="rt-run-btn">Run Report</button>
+      </div>
+    </div>
     <div class="card" style="margin-top:14px;">
       <div class="tb"><h3 style="margin:0;font-size:14px;">Report Summary</h3></div>
       <div class="tw" id="rt-table">${spinner}</div>
     </div>
   `;
   const rtExp = $('#rt-export-csv', root);
-  if (rtExp) rtExp.addEventListener('click', () => exportTableToCsv($('#rt-table', root), `${reportName}_report_${iso(new Date())}.csv`));
-  try {
-    const res = await api(`reports/${reportName}/`);
-    if (!root.isConnected) return;
+  rtExp.addEventListener('click', () => exportTableToCsv($('#rt-table', root), `${reportName}_report_${$('#rt-start', root).value}_${$('#rt-end', root).value}.csv`));
+  $('#rt-print-btn', root)?.addEventListener('click', () => window.print());
+  const loadReport = async () => {
+    const start = $('#rt-start', root).value;
+    const end = $('#rt-end', root).value;
+    if (start && end && start > end) {
+      $('#rt-table', root).innerHTML = errBox('Start date must not be after end date.', true);
+      return;
+    }
+    $('#rt-table', root).innerHTML = spinner;
+    const params = new URLSearchParams({ start, end });
+    const branch = $('#rt-branch', root)?.value;
+    if (branch) params.set('branch_id', branch);
+    try {
+      const res = await api(`reports/${reportName}/?${params.toString()}`);
+      if (!root.isConnected) return;
     const items = res.results || res.invoices || res.bills || [];
     if (!items.length) {
       $('#rt-table', root).innerHTML = `<div class="empty">No records found for this report period.</div>`;
@@ -11270,11 +11304,22 @@ async function reportTablePage(root, reportName, title, bc) {
     }
     const cols = Object.keys(items[0]);
     $('#rt-table', root).innerHTML = `
-      <table><thead><tr>${cols.map(c => `<th>${esc(c.replace('_', ' ').toUpperCase())}</th>`).join('')}</tr></thead><tbody>
-        ${items.map(r => `<tr>${cols.map(c => `<td>${typeof r[c] === 'number' ? (c.includes('total') || c.includes('valuation') || c.includes('price') || c.includes('balance') ? inr(r[c]) : r[c]) : esc(r[c] || '—')}</td>`).join('')}</tr>`).join('')}
+      <table><thead><tr>${cols.map(c => `<th>${esc(c.replace(/_/g, ' ').toUpperCase())}</th>`).join('')}</tr></thead><tbody>
+        ${items.map(r => `<tr>${cols.map(c => `<td>${typeof r[c] === 'number' ? (c.includes('total') || c.includes('valuation') || c.includes('price') || c.includes('balance') || c.includes('amount') || c.includes('taxable') ? inr(r[c]) : r[c]) : esc(r[c] || '—')}</td>`).join('')}</tr>`).join('')}
       </tbody></table>
     `;
-  } catch (e) { $('#rt-table', root).innerHTML = errBox(e.message, true); }
+    } catch (error) { $('#rt-table', root).innerHTML = errBox(error.message, true); }
+  };
+  $('#rt-run-btn', root).addEventListener('click', loadReport);
+  if (branchSupported) {
+    try {
+      await populateReportBusinessLocationFilter($('#rt-branch', root), reportName, loadReport);
+    } catch (error) {
+      $('#rt-table', root).innerHTML = errBox(error.message, true);
+      return;
+    }
+  }
+  await loadReport();
 }
 
 async function previewOpeningStockModal(itemId, warehouse) {

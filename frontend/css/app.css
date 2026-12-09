@@ -718,6 +718,74 @@ body.modal-open {
   width: 100%;
   min-width: 0;
 }
+.rt-report-filter-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+}
+.rt-report-filter-layout {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.rt-report-date-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(180px, 200px));
+  gap: 12px;
+  min-width: 0;
+}
+.rt-report-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  width: 200px;
+  max-width: 200px;
+  font-weight: 600;
+}
+.rt-report-filter-field .in {
+  width: 200px;
+  max-width: 200px;
+  min-width: 0;
+  height: 38px;
+  box-sizing: border-box;
+}
+.rt-report-branch-field {
+  width: 220px;
+  max-width: 220px;
+}
+.rt-report-branch-field .in {
+  width: 220px;
+  max-width: 220px;
+}
+.rt-report-filter-run {
+  height: 38px;
+  align-self: flex-end;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .rt-report-date-range {
+    grid-template-columns: repeat(2, minmax(180px, 200px));
+  }
+}
+@media (max-width: 480px) {
+  .rt-report-filter-layout,
+  .rt-report-date-range {
+    width: 100%;
+  }
+  .rt-report-date-range {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rt-report-filter-field,
+  .rt-report-filter-field .in,
+  .rt-report-branch-field,
+  .rt-report-branch-field .in,
+  .rt-report-filter-run {
+    width: 100%;
+    max-width: none;
+  }
+}
 @media (max-width: 720px) {
   .cf-report-filter-layout {
     grid-template-columns: minmax(0, 1fr);

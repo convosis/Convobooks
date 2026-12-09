@@ -15012,12 +15012,20 @@ async function reportTablePage(root, reportName, title, bc) {
         <button class="btn" id="rt-print-btn" type="button">Print / PDF</button>
       </div>
     </div>
-    <div class="card" style="margin-top:14px;">
-      <div class="tb">
-        <label for="rt-start">From</label><input class="in" type="date" id="rt-start" value="${startDate}">
-        <label for="rt-end">To</label><input class="in" type="date" id="rt-end" value="${APP.today}">
-        ${branchSupported ? '<label for="rt-branch">Branch</label><select class="in" id="rt-branch" style="max-width:220px;"><option value="">All branches</option></select>' : ''}
-        <button type="button" class="btn p" id="rt-run-btn">Run Report</button>
+    <div class="card rt-report-filter-card">
+      <div class="rt-report-filter-layout">
+        <div class="rt-report-date-range">
+          <label class="rt-report-filter-field" for="rt-start">From
+            <input class="in" type="date" id="rt-start" value="${startDate}">
+          </label>
+          <label class="rt-report-filter-field" for="rt-end">To
+            <input class="in" type="date" id="rt-end" value="${APP.today}">
+          </label>
+        </div>
+        ${branchSupported ? `<label class="rt-report-filter-field rt-report-branch-field" for="rt-branch">Branch
+          <select class="in" id="rt-branch"><option value="">All branches</option></select>
+        </label>` : ''}
+        <button type="button" class="btn p rt-report-filter-run" id="rt-run-btn">Run Report</button>
       </div>
     </div>
     <div class="card" style="margin-top:14px;">
