@@ -3889,6 +3889,11 @@ function ensureCommunicationStyles() {
     .communication-field-grid{display:grid;grid-template-columns:82px minmax(0,1fr);gap:8px 12px;align-items:center;border:1px solid var(--bd-glass,#e2e8f0);border-radius:8px;padding:12px;margin-bottom:10px}
     .communication-field-grid label,.communication-schedule-row label{color:var(--tx-muted,#64748b);font-size:12px}
     .communication-field-grid .in{height:34px}
+    .communication-email-control{display:flex;align-items:center;gap:8px;min-width:0}
+    .communication-email-control .in{flex:1;min-width:0}
+    .communication-email-control .btn{height:34px;padding:0 9px;white-space:nowrap}
+    .communication-field-error{color:#b91c1c;font-size:12px;line-height:1.35;margin-top:-3px}
+    .communication-field-grid .communication-field-error{grid-column:2}
     .communication-schedule-row{display:grid;grid-template-columns:82px 220px 82px minmax(0,180px);gap:8px 12px;align-items:center;margin-bottom:10px}
     .communication-editor-toolbar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;border:1px solid var(--bd-glass,#e2e8f0);border-bottom:0;border-radius:8px 8px 0 0;padding:7px 8px;background:var(--surface-glass-subtle,#f8fafc)}
     .communication-editor-toolbar button,.communication-editor-toolbar select{height:28px;border:1px solid transparent;background:transparent;border-radius:4px;color:var(--tx,#334155);padding:0 7px}
@@ -3914,35 +3919,48 @@ function ensureCommunicationStyles() {
 async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
   const existing = document.querySelector('.mo[data-communication-dialog="email"]');
   if (existing) {
-    const firstField = existing.querySelector('input:not([disabled]), textarea');
-    if (firstField) firstField.focus();
-    return;
+    if (existing.dataset.organizationId === String(APP.org?.id || '')) {
+      const firstField = existing.querySelector('input:not([disabled]), textarea');
+      if (firstField) firstField.focus();
+      return;
+    }
+    existing.querySelector('[data-close]')?.click();
   }
   let data;
   try {
     data = await api(`communications/compose/?${qs({ kind, id: doc.id })}`);
   } catch (error) {
-    data = {
-      from_email: APP.org?.email || '',
-      recipient: { name: doc.party || 'Valued Customer', email: doc.customer_email || doc.email || '', phone: doc.customer_phone || doc.phone || '' },
-      subject: `${kind.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())} ${doc.number || doc.profile_name || ''} from ${APP.org?.name || 'Convosis'}`,
-      body: `<p>Dear ${esc(doc.party || 'Customer')},</p><p>Thank you for your business.</p>`,
-    };
+    toast(error.message || 'Could not load the email composer.', 'err');
+    return;
   }
   const recipientName = data.recipient?.name || doc.party || 'Customer';
   const recipientEmail = data.recipient?.email || '';
-  const fromEmail = data.from_email || APP.org?.email || '';
+  const organizationName = data.organization?.name || 'Convosis';
+  const fromEmail = data.default_from_email || data.from_email || '';
+  const replyTo = data.reply_to || '';
+  const formattedFrom = fromEmail ? `${organizationName} <${fromEmail}>` : '';
   const m = Modal.open({
     title: scheduled ? 'Schedule Email' : 'Email To Customer',
     wide: true,
     body: `
       <div class="communication-composer">
         <div class="communication-field-grid">
-          <label>From</label><input class="in" id="communication-from" value="${esc(fromEmail)}" readonly>
-          <label>Send To</label><input class="in" id="communication-to" value="${esc(recipientEmail)}" placeholder="customer@example.com" required>
-          <label>Cc</label><input class="in" id="communication-cc" value="" placeholder="Optional recipients">
-          <label>Bcc</label><input class="in" id="communication-bcc" value="" placeholder="Optional recipients">
-          <label>Subject</label><input class="in" id="communication-subject" value="${esc(data.subject || '')}" required>
+          <label for="communication-from">From</label>
+          <div class="communication-email-control">
+            <input class="in" id="communication-from" value="${esc(formattedFrom)}" required>
+            <button class="btn" type="button" data-restore-email="from" title="Restore the default sender">Restore</button>
+          </div>
+          <div class="communication-field-error" id="communication-from-error" role="alert" hidden></div>
+          <label for="communication-reply-to">Reply-To</label>
+          <div class="communication-email-control">
+            <input class="in" type="email" id="communication-reply-to" value="${esc(replyTo)}" placeholder="Organization reply address">
+            <button class="btn" type="button" data-restore-email="reply-to" title="Restore the organization email">Restore</button>
+          </div>
+          <div class="communication-field-error" id="communication-reply-to-error" role="alert" hidden></div>
+          <label for="communication-to">Send To</label><input class="in" id="communication-to" value="${esc(recipientEmail)}" placeholder="customer@example.com" required>
+          <label for="communication-cc">Cc</label><input class="in" id="communication-cc" value="" placeholder="Optional recipients">
+          <label for="communication-bcc">Bcc</label><input class="in" id="communication-bcc" value="" placeholder="Optional recipients">
+          <label for="communication-subject">Subject</label><input class="in" id="communication-subject" value="${esc(data.subject || '')}" required>
         </div>
         ${scheduled ? `<div class="communication-schedule-row">
           <label>Date &amp; Time</label><input class="in" id="communication-scheduled-at" type="datetime-local" required>
@@ -3975,9 +3993,48 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     footer: `<button class="btn" type="button" data-close>Cancel</button><button class="btn p" type="button" id="communication-send">${scheduled ? 'Schedule Email' : 'Send'}</button>`
   });
   ensureCommunicationStyles();
-  m.el.setAttribute('data-communication-dialog', 'sms');
   m.el.setAttribute('data-communication-dialog', 'email');
+  m.el.dataset.organizationId = String(data.organization?.id || '');
   const editor = $('#communication-body', m.el);
+  const defaultFrom = fromEmail ? `${organizationName} <${fromEmail}>` : '';
+  const emailAddressFromField = value => {
+    const formatted = String(value || '').trim().match(/<([^<>]+)>$/);
+    return String(formatted ? formatted[1] : value || '').trim();
+  };
+  const senderField = $('#communication-from', m.el);
+  const replyToField = $('#communication-reply-to', m.el);
+  const senderError = $('#communication-from-error', m.el);
+  const replyToError = $('#communication-reply-to-error', m.el);
+  let identityValidationAttempted = false;
+  const emailPattern = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+  const validateIdentityField = (field, error, required, value = field.value.trim()) => {
+    const message = required && !value
+      ? 'Enter a From email address.'
+      : (value && !emailPattern.test(value) ? 'Enter a valid email address.' : '');
+    error.textContent = message;
+    error.hidden = !message;
+    field.setAttribute('aria-invalid', message ? 'true' : 'false');
+    return message;
+  };
+  [senderField, replyToField].forEach(field => field.addEventListener('input', () => {
+    if (identityValidationAttempted) {
+      const isSender = field === senderField;
+      validateIdentityField(
+        field,
+        isSender ? senderError : replyToError,
+        isSender,
+        isSender ? emailAddressFromField(field.value) : field.value.trim(),
+      );
+    }
+  }));
+  m.el.addEventListener('click', event => {
+    const restore = event.target.closest('[data-restore-email]');
+    if (!restore) return;
+    const isSender = restore.dataset.restoreEmail === 'from';
+    const field = isSender ? senderField : replyToField;
+    field.value = isSender ? defaultFrom : replyTo;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
   m.el.addEventListener('click', async event => {
     const command = event.target.closest('[data-editor-command]');
     if (command) {
@@ -4006,8 +4063,16 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
   let uploadedAttachmentIds = [];
   m.el.querySelector('#communication-files')?.addEventListener('change', async event => {
     const list = $('#communication-attachment-list', m.el);
-    list.innerHTML = '';
-    for (const file of Array.from(event.target.files || [])) {
+    const files = Array.from(event.target.files || []);
+    const currentSize = uploadedAttachmentIds.reduce((total, item) => total + item.file.size, 0);
+    if (files.some(file => file.size > 8 * 1024 * 1024) ||
+        currentSize + files.reduce((total, file) => total + file.size, 0) > 20 * 1024 * 1024 ||
+        uploadedAttachmentIds.length + files.length > 10) {
+      toast('Attachments are limited to 10 files, 8 MB each and 20 MB total.', 'err');
+      event.target.value = '';
+      return;
+    }
+    for (const file of files) {
       const id = `upload-${uploadedAttachmentIds.length}-${Date.now()}`;
       list.insertAdjacentHTML('beforeend', `<span data-upload-id="${esc(id)}"><i class="fa-solid fa-paperclip"></i> ${esc(file.name)} <button type="button" data-remove-upload="${esc(id)}">×</button></span>`);
       uploadedAttachmentIds.push({ id, file });
@@ -4028,6 +4093,16 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     const subject = $('#communication-subject', m.el).value.trim();
     const bodyHtml = editor.innerHTML.trim();
     const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    identityValidationAttempted = true;
+    const identityErrors = [
+      validateIdentityField(senderField, senderError, true, emailAddressFromField(senderField.value)),
+      validateIdentityField(replyToField, replyToError, false, replyToField.value.trim()),
+    ].filter(Boolean);
+    if (identityErrors.length) {
+      toast(identityErrors[0], 'err');
+      (senderError.textContent ? senderField : replyToField).focus();
+      return;
+    }
     const recipients = [to, ...cc.split(/[,;]+/), ...bcc.split(/[,;]+/)].map(value => value.trim()).filter(Boolean);
     if (!to || recipients.some(value => !emailPattern.test(value))) {
       toast('Enter valid To, Cc and Bcc email addresses.', 'err');
@@ -4039,12 +4114,25 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     }
     button.disabled = true;
     try {
+      const attachments = await Promise.all(uploadedAttachmentIds.map(item => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({
+          filename: item.file.name,
+          mime_type: item.file.type || 'application/octet-stream',
+          file_data: reader.result,
+        });
+        reader.onerror = () => reject(new Error(`Could not read attachment "${item.file.name}".`));
+        reader.readAsDataURL(item.file);
+      })));
       const payload = {
         kind, id: doc.id, channel: 'email',
         to, cc, bcc, subject, body: bodyHtml,
+        from_email: emailAddressFromField(senderField.value),
+        reply_to: replyToField.value.trim(),
         attach_document_pdf: !!$('#communication-document-pdf', m.el)?.checked,
         attach_customer_statement: !!$('#communication-statement', m.el)?.checked,
         attachment_ids: [],
+        attachments,
         idempotency_key: `email-${kind}-${doc.id}-${Date.now()}`,
       };
       if (scheduled) {
@@ -4057,7 +4145,7 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
         toast('Email scheduled successfully.', 'ok');
       } else {
         await api('communications/send/', { method: 'POST', body: payload });
-        toast(`Email sent to ${recipientName}.`, 'ok');
+        toast(`Email accepted by the provider for ${recipientName}.`, 'ok');
       }
       m.close();
       if (onDone) onDone();
@@ -6750,10 +6838,47 @@ async function customerMasterDetail(root, id, splitMode = false) {
   let activeTab = 'overview';
   let statementData = null;
   let statementRange = null;
+  let statementEmailIdentity = null;
+  let statementFromValue = null;
+  let statementReplyToValue = null;
   const today = (APP && APP.today) || new Date().toISOString().slice(0, 10);
   const todayDate = new Date(`${today}T00:00:00`);
   const fiscalYear = todayDate.getMonth() >= 3 ? todayDate.getFullYear() : todayDate.getFullYear() - 1;
   const defaultStart = `${fiscalYear}-04-01`;
+  const formattedStatementFrom = identity => {
+    const email = identity?.default_from_email || identity?.from_email || '';
+    return email ? `${identity.organization?.name || 'Convosis'} <${email}>` : '';
+  };
+  const emailAddressFromStatementField = value => {
+    const formatted = String(value || '').trim().match(/<([^<>]+)>$/);
+    return String(formatted ? formatted[1] : value || '').trim();
+  };
+  const loadStatementEmailIdentity = async () => {
+    const previous = statementEmailIdentity;
+    try {
+      const identity = await api(`communications/compose/?${qs({ kind: 'customer-statements', id })}`);
+      if (!isCurrent() || activeTab !== 'statement') return null;
+      const sameOrganization = previous &&
+        String(previous.organization?.id || '') === String(identity.organization?.id || '');
+      const fromWasDefault = !sameOrganization ||
+        statementFromValue === null ||
+        statementFromValue === formattedStatementFrom(previous);
+      const replyToWasDefault = !sameOrganization ||
+        statementReplyToValue === null ||
+        statementReplyToValue === (previous?.reply_to || '');
+      statementEmailIdentity = identity;
+      if (fromWasDefault) statementFromValue = formattedStatementFrom(identity);
+      if (replyToWasDefault) statementReplyToValue = identity.reply_to || '';
+      const fromField = $('[data-customer-statement-from]', content);
+      const replyToField = $('[data-customer-statement-reply-to]', content);
+      if (fromField && fromWasDefault) fromField.value = statementFromValue;
+      if (replyToField && replyToWasDefault) replyToField.value = statementReplyToValue;
+      return identity;
+    } catch (error) {
+      if (isCurrent() && activeTab === 'statement') toast(error.message || 'Could not load organization email settings.', 'err');
+      return null;
+    }
+  };
 
   root.innerHTML = `<section class="customer-detail-page">
     <div class="customer-detail-sticky">
@@ -7053,6 +7178,8 @@ async function customerMasterDetail(root, id, splitMode = false) {
   };
 
   const renderStatement = () => {
+    const defaultFrom = formattedStatementFrom(statementEmailIdentity);
+    const defaultReplyTo = statementEmailIdentity?.reply_to || '';
     content.innerHTML = `<div class="card customer-detail-card"><div class="cb">
       <h2>Customer Statement</h2>
       <div class="customer-statement-controls">
@@ -7062,12 +7189,34 @@ async function customerMasterDetail(root, id, splitMode = false) {
         <button type="button" class="btn" data-customer-statement-print ${statementData ? '' : 'disabled'}>Print</button>
         <button type="button" class="btn" data-customer-statement-pdf ${statementData ? '' : 'disabled'}>Download PDF</button>
       </div>
+      <div class="customer-statement-email-fields">
+        <label class="customer-statement-email-field">From
+          <span class="customer-statement-email-control">
+            <input class="in" type="text" inputmode="email" data-customer-statement-from value="${esc(statementFromValue ?? defaultFrom)}" required>
+            <button type="button" class="btn" data-restore-statement-email="from" title="Restore the default sender">Restore</button>
+          </span>
+        </label>
+        <label class="customer-statement-email-field">Reply-To
+          <span class="customer-statement-email-control">
+            <input class="in" type="email" data-customer-statement-reply-to value="${esc(statementReplyToValue ?? defaultReplyTo)}" placeholder="Organization reply address">
+            <button type="button" class="btn" data-restore-statement-email="reply-to" title="Restore the organization email">Restore</button>
+          </span>
+        </label>
+      </div>
       <div class="customer-statement-actions">
-        <input class="in" type="email" data-customer-statement-email value="${esc(customer.email || '')}" placeholder="Email recipient">
+        <label class="customer-statement-email-field">Send To
+          <input class="in" type="email" data-customer-statement-email value="${esc(customer.email || '')}" placeholder="Email recipient">
+        </label>
         <button type="button" class="btn" data-customer-statement-send ${statementData ? '' : 'disabled'}>Email statement</button>
       </div>
       <div id="customer-statement-result">${statementData ? '' : `<div class="sub">Choose a date range and preview the statement.</div>`}</div>
     </div></div>`;
+    $('[data-customer-statement-from]', content)?.addEventListener('input', event => {
+      statementFromValue = event.currentTarget.value;
+    });
+    $('[data-customer-statement-reply-to]', content)?.addEventListener('input', event => {
+      statementReplyToValue = event.currentTarget.value;
+    });
     if (statementData) renderStatementData();
   };
 
@@ -7118,7 +7267,16 @@ async function customerMasterDetail(root, id, splitMode = false) {
     else if (tab === 'mails') loadMails();
     else if (tab === 'comments') loadComments();
     else if (tab === 'statement') {
+      if (
+        statementEmailIdentity &&
+        String(statementEmailIdentity.organization?.id || '') !== String(APP.org?.id || '')
+      ) {
+        statementEmailIdentity = null;
+        statementFromValue = null;
+        statementReplyToValue = null;
+      }
       renderStatement();
+      loadStatementEmailIdentity();
       if (!statementData) loadStatement();
     }
   };
@@ -7297,6 +7455,21 @@ async function customerMasterDetail(root, id, splitMode = false) {
       loadStatement();
       return;
     }
+    const restoreStatementEmail = event.target.closest('[data-restore-statement-email]');
+    if (restoreStatementEmail) {
+      const isSender = restoreStatementEmail.dataset.restoreStatementEmail === 'from';
+      const field = isSender
+        ? $('[data-customer-statement-from]', content)
+        : $('[data-customer-statement-reply-to]', content);
+      if (field) {
+        field.value = isSender
+          ? formattedStatementFrom(statementEmailIdentity)
+          : (statementEmailIdentity?.reply_to || '');
+        if (isSender) statementFromValue = field.value;
+        else statementReplyToValue = field.value;
+      }
+      return;
+    }
     if (event.target.closest('[data-customer-statement-pdf]') && statementRange) {
       window.openPdfTemplatePreview('customer-statements', id, undefined, {
         start: statementRange.start,
@@ -7313,10 +7486,21 @@ async function customerMasterDetail(root, id, splitMode = false) {
     }
     if (event.target.closest('[data-customer-statement-send]') && statementRange) {
       const email = $('[data-customer-statement-email]', content).value.trim();
+      const identity = statementEmailIdentity || await loadStatementEmailIdentity();
+      if (!identity) return;
+      const fromEmail = emailAddressFromStatementField(
+        $('[data-customer-statement-from]', content).value
+      );
+      const replyTo = $('[data-customer-statement-reply-to]', content).value.trim();
+      const emailPattern = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+      if (!emailPattern.test(fromEmail) || (replyTo && !emailPattern.test(replyTo))) {
+        toast('Enter valid From and Reply-To email addresses.', 'err');
+        return;
+      }
       try {
         const response = await api(`reports/customer-statement/email/?${qs(statementRange)}`, {
           method: 'POST',
-          body: { customer: id, email },
+          body: { customer: id, email, from_email: fromEmail, reply_to: replyTo },
         });
         if (isCurrent()) toast(`Statement sent to ${response.recipient}.`, 'ok');
       } catch (error) {

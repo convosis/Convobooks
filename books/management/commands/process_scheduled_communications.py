@@ -4,7 +4,6 @@ import re
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from django.utils.html import strip_tags
@@ -57,11 +56,18 @@ class Command(BaseCommand):
 
             try:
                 attachments = self._attachments(event.attachments or [])
+                sender_identity = services.resolve_organization_email_identity(
+                    event.organization,
+                    from_email=recipients.get('from_email'),
+                    reply_to=recipients.get('reply_to'),
+                )
                 delivery = services.send_transactional_email(
                     subject=event.subject,
                     text_body=strip_tags(event.body).strip() or event.subject,
                     html_body=event.body,
-                    from_email=(event.organization.email_settings or {}).get('from_email') or settings.DEFAULT_FROM_EMAIL,
+                    from_email=sender_identity['from_email'],
+                    sender_name=sender_identity['sender_name'],
+                    reply_to=sender_identity['reply_to'],
                     to=to,
                     cc=recipients.get('cc') or [],
                     bcc=recipients.get('bcc') or [],

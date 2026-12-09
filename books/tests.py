@@ -6533,6 +6533,150 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
         self.assertTrue(duplicate.json()['duplicate'])
         self.assertEqual(len(mail.outbox), 1)
 
+    @override_settings(
+        PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
+        DEFAULT_FROM_EMAIL='billing@convosis.example',
+        EMAIL_AUTHORIZED_SENDERS=(
+            'accounts@northwind.example',
+            'support@northwind.example',
+        ),
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    )
+    def test_communication_compose_and_send_use_active_organization_identity(self):
+        self.org.name = 'Northwind Books'
+        self.org.email = 'accounts@northwind.example'
+        self.org.save(update_fields=['name', 'email'])
+
+        compose = self.client.get(
+            f'/api/communications/compose/?kind=invoices&id={self.inv.pk}'
+        )
+        self.assertEqual(compose.status_code, 200, compose.content)
+        self.assertEqual(compose.json()['organization']['name'], 'Northwind Books')
+        self.assertEqual(compose.json()['from_email'], 'accounts@northwind.example')
+        self.assertEqual(compose.json()['reply_to'], 'accounts@northwind.example')
+
+        self.org.email = 'support@northwind.example'
+        self.org.save(update_fields=['email'])
+        refreshed = self.client.get(
+            f'/api/communications/compose/?kind=invoices&id={self.inv.pk}'
+        )
+        self.assertEqual(refreshed.status_code, 200, refreshed.content)
+        self.assertEqual(refreshed.json()['reply_to'], 'support@northwind.example')
+
+        response = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps({
+                'kind': 'invoices',
+                'id': self.inv.pk,
+                'channel': 'email',
+                'to': 'client@example.com',
+                'from_email': 'support@northwind.example',
+                'reply_to': 'support@northwind.example',
+                'subject': 'Invoice sender test',
+                'body': '<p>Controlled test message</p>',
+                'idempotency_key': 'org-email-identity-test',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(
+            mail.outbox[0].from_email,
+            'Northwind Books <support@northwind.example>',
+        )
+        self.assertEqual(mail.outbox[0].reply_to, ['support@northwind.example'])
+
+    @override_settings(
+        PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
+        DEFAULT_FROM_EMAIL='billing@convosis.example',
+        EMAIL_AUTHORIZED_SENDERS=('accounts@another-org.example',),
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    )
+    def test_communication_rejects_another_org_sender_and_invalid_reply_to(self):
+        self.org.email = 'accounts@northwind.example'
+        self.org.save(update_fields=['email'])
+        payload = {
+            'kind': 'invoices',
+            'id': self.inv.pk,
+            'channel': 'email',
+            'to': 'client@example.com',
+            'subject': 'Invoice sender test',
+            'body': 'Controlled test message',
+        }
+        other_org_sender = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps({
+                **payload,
+                'from_email': 'accounts@another-org.example',
+                'reply_to': 'accounts@northwind.example',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(other_org_sender.status_code, 403, other_org_sender.content)
+        invalid_reply_to = self.client.post(
+            '/api/communications/send/',
+            data=json.dumps({
+                **payload,
+                'from_email': 'billing@convosis.example',
+                'reply_to': 'accounts@example.com\r\nBcc: other@example.com',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(invalid_reply_to.status_code, 400, invalid_reply_to.content)
+        self.assertFalse(CommunicationEvent.objects.exists())
+        self.assertEqual(mail.outbox, [])
+
+    @override_settings(
+        PASSWORD_RESET_EMAIL_CONFIGURED=True,
+        BREVO_API_KEY='',
+        DEFAULT_FROM_EMAIL='billing@convosis.example',
+        EMAIL_AUTHORIZED_SENDERS=('accounts@northwind.example',),
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    )
+    def test_customer_statement_email_uses_org_identity_and_keeps_exports(self):
+        self.org.name = 'Northwind Books'
+        self.org.email = 'accounts@northwind.example'
+        self.org.save(update_fields=['name', 'email'])
+        compose = self.client.get(
+            f'/api/communications/compose/?kind=customer-statements&id={self.customer.pk}'
+        )
+        self.assertEqual(compose.status_code, 200, compose.content)
+        self.assertEqual(compose.json()['organization']['id'], self.org.pk)
+        self.assertEqual(compose.json()['reply_to'], 'accounts@northwind.example')
+
+        statement_url = (
+            '/api/reports/customer-statement/email/'
+            f'?start={date.today().isoformat()}&end={date.today().isoformat()}'
+        )
+        with patch(
+            'books.api._customer_statement_pdf_template', return_value=None
+        ), patch(
+            'books.api.pdf_template_engine.render_customer_statement_pdf',
+            return_value=b'%PDF-test',
+        ):
+            response = self.client.post(
+                statement_url,
+                data=json.dumps({
+                    'customer': self.customer.pk,
+                    'email': 'client@example.com',
+                    'from_email': 'accounts@northwind.example',
+                    'reply_to': 'accounts@northwind.example',
+                }),
+                content_type='application/json',
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(
+            mail.outbox[0].from_email,
+            'Northwind Books <accounts@northwind.example>',
+        )
+        self.assertEqual(mail.outbox[0].reply_to, ['accounts@northwind.example'])
+        self.assertEqual(len(mail.outbox[0].attachments), 2)
+        self.assertTrue(mail.outbox[0].attachments[0][0].endswith('.pdf'))
+        self.assertTrue(mail.outbox[0].attachments[1][0].endswith('.csv'))
+
     def test_generic_communication_rejects_invalid_channel_and_attachment(self):
         base_payload = {
             'kind': 'invoices',
@@ -6603,9 +6747,12 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
         PASSWORD_RESET_EMAIL_CONFIGURED=True,
         BREVO_API_KEY='',
         DEFAULT_FROM_EMAIL='billing@example.com',
+        EMAIL_AUTHORIZED_SENDERS=('accounts@example.com',),
         EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
     )
     def test_scheduled_email_worker_sends_saved_attachments_and_records_acceptance(self):
+        self.org.email = 'accounts@example.com'
+        self.org.save(update_fields=['email'])
         scheduled_at = (timezone.now() + timedelta(hours=1)).isoformat()
         response = self.client.post(
             '/api/communications/schedule/',
@@ -6637,6 +6784,11 @@ class TestInvoiceActionsAndPrinting(BaseAccountingTestCase):
         self.assertEqual(event.provider_message_id, '')
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].attachments[0][0], 'scheduled.txt')
+        self.assertEqual(
+            mail.outbox[0].from_email,
+            'Test Tech Corp <accounts@example.com>',
+        )
+        self.assertEqual(mail.outbox[0].reply_to, ['accounts@example.com'])
 
     @override_settings(
         PASSWORD_RESET_EMAIL_CONFIGURED=True,

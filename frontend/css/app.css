@@ -1462,6 +1462,35 @@ body.modal-open {
 .customer-statement-actions .in {
   min-width: min(260px, 100%);
 }
+.customer-statement-email-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.customer-statement-email-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--tx-muted);
+  font-size: 12px;
+}
+.customer-statement-email-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.customer-statement-email-control .in {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+.customer-statement-email-control .btn {
+  flex: 0 0 auto;
+  padding: 0 9px;
+  white-space: nowrap;
+}
 .customer-statement-metrics {
   margin-top: 16px;
 }

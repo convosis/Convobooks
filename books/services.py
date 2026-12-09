@@ -18,7 +18,7 @@ import urllib.request
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.mail import EmailMessage, EmailMultiAlternatives
+from django.core.mail import EmailMultiAlternatives
 from django.core.validators import validate_email
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum, Value
@@ -27,7 +27,11 @@ from django.utils import timezone
 
 from .calc import q2, compute, is_intra_state, tcs_section_is_applicable
 from .cleaning import ApiError
-from .email_utils import resolve_email_sender
+from .email_utils import (
+    normalize_email_address,
+    resolve_email_sender,
+    resolve_organization_email_identity,
+)
 from .features.module_gating import (
     get_organization_module_preferences,
     get_organization_enabled_modules,
@@ -2759,6 +2763,10 @@ def clone_document(doc, user=None):
 
 def send_document_email(doc, to_email, subject='', message='', user=None, cc=''):
     org = getattr(doc, 'organization', None) or (get_user_org(user) if user else Organization.get())
+    try:
+        sender_identity = resolve_organization_email_identity(org)
+    except ValueError as error:
+        raise ApiError(400, str(error)) from error
     if to_email is not None and not isinstance(to_email, str):
         raise ApiError(400, 'Recipient email address must be text.')
     to_email = (to_email or '').strip()
@@ -2807,7 +2815,9 @@ def send_document_email(doc, to_email, subject='', message='', user=None, cc='')
         delivery = send_transactional_email(
             subject=subj,
             text_body=body,
-            from_email=(org.email_settings or {}).get('from_email') or settings.DEFAULT_FROM_EMAIL,
+            from_email=sender_identity['from_email'],
+            sender_name=sender_identity['sender_name'],
+            reply_to=sender_identity['reply_to'],
             to=[to_email],
             cc=[cc] if cc else [],
             attachments=attachments,
@@ -2850,12 +2860,17 @@ class CommunicationDispatchError(Exception):
 
 def send_transactional_email(
     subject, text_body, from_email, to, cc=None, bcc=None,
-    html_body='', attachments=None,
+    html_body='', attachments=None, sender_name=None, reply_to=None,
 ):
     """Submit an email through the configured provider and report acceptance, not receipt."""
     attachments = attachments or []
+    reply_to_address = normalize_email_address(reply_to)
+    if reply_to and not reply_to_address:
+        raise CommunicationDispatchError('A valid Reply-To email address is required.')
     try:
-        sender_email, sender_name, formatted_from_email = resolve_email_sender(from_email)
+        sender_email, sender_name, formatted_from_email = resolve_email_sender(
+            from_email, sender_name
+        )
     except ValueError as error:
         raise CommunicationDispatchError(
             'A valid email sender address is not configured.'
@@ -2875,6 +2890,8 @@ def send_transactional_email(
             payload['cc'] = [{'email': recipient} for recipient in cc]
         if bcc:
             payload['bcc'] = [{'email': recipient} for recipient in bcc]
+        if reply_to_address:
+            payload['replyTo'] = {'email': reply_to_address}
         if attachments:
             payload['attachment'] = [{
                 'name': filename,
@@ -2938,6 +2955,7 @@ def send_transactional_email(
         to=to,
         cc=cc or [],
         bcc=bcc or [],
+        reply_to=[reply_to_address] if reply_to_address else [],
     )
     if html_body:
         email.attach_alternative(html_body, 'text/html')

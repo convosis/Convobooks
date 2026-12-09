@@ -22,7 +22,6 @@ from urllib.parse import urlsplit
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.core.files.base import ContentFile
-from django.core.mail import EmailMessage
 from django.core.paginator import Paginator
 from django.core.serializers.json import DjangoJSONEncoder
 from django.core.exceptions import ValidationError
@@ -41,6 +40,7 @@ slug = slugify
 REQUIRED = 'This field is required.'
 
 from . import services
+from .email_utils import UnauthorizedEmailSender
 from .financial_statements_excel import build_financial_statements_excel
 from .report_catalog import (
     REPORT_CATEGORIES,
@@ -17879,6 +17879,19 @@ COMMUNICATION_MODELS = {
     'retainer-invoices': RetainerInvoice, 'vendor-credits': VendorCredit,
 }
 
+def _communication_email_identity(org, data):
+    try:
+        return services.resolve_organization_email_identity(
+            org,
+            from_email=data.get('from_email') if 'from_email' in data else None,
+            reply_to=data.get('reply_to') if 'reply_to' in data else None,
+        )
+    except UnauthorizedEmailSender as error:
+        raise ApiError(403, str(error)) from error
+    except ValueError as error:
+        raise ApiError(400, str(error)) from error
+
+
 def _communication_document(request, kind, resource_id):
     model = COMMUNICATION_MODELS.get(str(kind))
     if not model:
@@ -19021,17 +19034,30 @@ def communication_compose_view(request):
         resource_id = int(resource_id)
     except (TypeError, ValueError):
         raise ApiError(400, 'A valid document id is required.')
-    doc = _communication_document(request, kind, resource_id)
+    org = get_user_org(request.user, request)
+    if kind == 'customer-statements':
+        doc = Customer.objects.filter(pk=resource_id, organization=org).first()
+        permission_resource = 'customers'
+        document_name = 'Customer Statement'
+    else:
+        doc = _communication_document(request, kind, resource_id)
+        permission_resource = kind
+        document_name = kind.replace('-', ' ').title()
     if not doc:
         raise ApiError(404, 'Document not found.')
-    org = get_user_org(request.user, request)
-    party = _communication_party(doc)
+    check_permission(request, resource_name=permission_resource, action_name='email')
+    try:
+        sender_identity = services.resolve_organization_email_identity(org)
+    except ValueError as error:
+        raise ApiError(400, str(error)) from error
+    party = doc if kind == 'customer-statements' else _communication_party(doc)
     party_email = getattr(party, 'email', '') or (party.get('email', '') if isinstance(party, dict) else '')
     party_phone = getattr(party, 'phone', '') or (party.get('phone', '') if isinstance(party, dict) else '')
     party_name = getattr(party, 'name', '') or (party.get('name', '') if isinstance(party, dict) else 'Valued Customer')
-    org_name = org.name or org.display_name or 'Convosis'
-    document_name = kind.replace('-', ' ').title()
-    number = getattr(doc, 'number', getattr(doc, 'profile_name', str(doc.pk)))
+    org_name = sender_identity['sender_name']
+    number = getattr(
+        doc, 'number', getattr(doc, 'profile_name', getattr(doc, 'name', str(doc.pk)))
+    )
     subject = f'{document_name} - {number} from {org_name}'
     amount = getattr(doc, 'total', getattr(doc, 'amount', None))
     body = f'''<div style="font-family:Arial,sans-serif;color:#334155">
@@ -19043,8 +19069,16 @@ def communication_compose_view(request):
     return j({
         'kind': kind,
         'id': doc.pk,
-        'from_email': (org.email_settings or {}).get('from_email') or settings.DEFAULT_FROM_EMAIL or org.email,
-        'organization': {'name': org_name, 'logo': org.logo_data or '', 'email': org.email, 'phone': org.phone},
+        'from_email': sender_identity['from_email'],
+        'default_from_email': sender_identity['from_email'],
+        'reply_to': sender_identity['reply_to'],
+        'organization': {
+            'id': org.pk,
+            'name': org_name,
+            'logo': org.logo_data or '',
+            'email': sender_identity['organization_email'],
+            'phone': org.phone,
+        },
         'recipient': {'name': party_name, 'email': party_email, 'phone': party_phone},
         'subject': subject,
         'body': body,
@@ -19175,6 +19209,7 @@ def communication_send_view(request):
     bcc = []
     attachments = []
     sms_error = ''
+    sender_identity = None
     try:
         if channel == 'sms':
             recipient = _normalize_communication_phone(
@@ -19209,6 +19244,9 @@ def communication_send_view(request):
             body_content = str(data.get('body') or '').strip()
             if not body_content or len(body_content) > 100000:
                 raise ApiError(400, 'Email body is required and must be 100,000 characters or fewer.')
+            sender_identity = _communication_email_identity(org, data)
+            recipients['from_email'] = sender_identity['from_email']
+            recipients['reply_to'] = sender_identity['reply_to']
             attachments = _decode_communication_attachments(data.get('attachments'))
             attachment_ids = data.get('attachment_ids') or []
             if not isinstance(attachment_ids, list) or len(attachment_ids) > 10:
@@ -19368,7 +19406,9 @@ def communication_send_view(request):
             subject=subject,
             text_body=text_body,
             html_body=html_body,
-            from_email=(org.email_settings or {}).get('from_email') or settings.DEFAULT_FROM_EMAIL,
+            from_email=sender_identity['from_email'],
+            sender_name=sender_identity['sender_name'],
+            reply_to=sender_identity['reply_to'],
             to=recipients['to'],
             cc=cc,
             bcc=bcc,
@@ -19459,6 +19499,14 @@ def communication_schedule_view(request):
     _validate_communication_recipients(recipients + cc + bcc)
     if not recipients:
         raise ApiError(400, 'At least one recipient email address is required.')
+    sender_identity = _communication_email_identity(org, data)
+    scheduled_recipients = {
+        'to': recipients,
+        'cc': cc,
+        'bcc': bcc,
+        'from_email': sender_identity['from_email'],
+        'reply_to': sender_identity['reply_to'],
+    }
     subject = str(data.get('subject') or '').strip()
     if not subject or '\r' in subject or '\n' in subject or len(subject) > 240:
         raise ApiError(400, 'A valid single-line email subject is required.')
@@ -19549,7 +19597,7 @@ def communication_schedule_view(request):
         'status': 'pending',
         'resource_type': kind,
         'resource_id': resource_id,
-        'recipients': {'to': recipients, 'cc': cc, 'bcc': bcc},
+        'recipients': scheduled_recipients,
         'subject': subject,
         'body': email_body,
         'attachments': _serialize_communication_attachments(attachments),
@@ -19737,10 +19785,15 @@ def customer_statement_email_view(request):
 
     start, end = parse_range(request)
     user_org = get_user_org(request.user, request)
+    if not user_org:
+        raise ApiError(403, 'An organization is required to email a statement.')
+    check_permission(request, resource_name='customers', action_name='email')
     statement = services.customer_statement_report(customer_id, start, end, org=user_org)
     recipient = (data.get('email') or statement['customer'].get('email') or '').strip()
     if not recipient:
         raise ApiError(400, 'Customer does not have an email address.')
+    _validate_communication_recipients([recipient])
+    sender_identity = _communication_email_identity(user_org, data)
 
     lines = [
         f"Customer statement for {statement['customer']['name']}",
@@ -19749,20 +19802,12 @@ def customer_statement_email_view(request):
         f"Closing balance: {statement['closing_balance']}",
         f"Outstanding invoices: {statement['outstanding_total']}",
     ]
-    message = EmailMessage(
-        subject=f"Customer statement - {statement['customer']['name']} - {start} to {end}",
-        body='\\n'.join(lines),
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        to=[recipient],
-    )
+    subject = f"Customer statement - {statement['customer']['name']} - {start} to {end}"
+    if '\r' in subject or '\n' in subject:
+        raise ApiError(400, 'Customer statement subject must be a single line.')
     statement_template = _customer_statement_pdf_template(user_org)
     statement_pdf = pdf_template_engine.render_customer_statement_pdf(
         statement, user_org, statement_template,
-    )
-    message.attach(
-        f'customer_statement_{customer_id}_{start}_{end}.pdf',
-        statement_pdf,
-        'application/pdf',
     )
     output = io.StringIO()
     writer = csv.writer(output)
@@ -19772,14 +19817,29 @@ def customer_statement_email_view(request):
             row['date'], row['type'], row['number'], row['reference'],
             row['debit'], row['credit'], row['balance'],
         ])
-    message.attach(
-        f"customer_statement_{customer_id}_{start}_{end}.csv",
-        output.getvalue(),
-        'text/csv',
-    )
-    sent = message.send()
-    if sent != 1:
-        raise ApiError(502, 'Customer statement email could not be sent.')
+    try:
+        services.send_transactional_email(
+            subject=subject,
+            text_body='\n'.join(lines),
+            from_email=sender_identity['from_email'],
+            sender_name=sender_identity['sender_name'],
+            reply_to=sender_identity['reply_to'],
+            to=[recipient],
+            attachments=[
+                (
+                    f'customer_statement_{customer_id}_{start}_{end}.pdf',
+                    statement_pdf,
+                    'application/pdf',
+                ),
+                (
+                    f'customer_statement_{customer_id}_{start}_{end}.csv',
+                    output.getvalue().encode('utf-8'),
+                    'text/csv',
+                ),
+            ],
+        )
+    except services.CommunicationDispatchError as error:
+        raise ApiError(503, str(error)) from error
     return j({'status': 'sent', 'recipient': recipient,
               'opening_balance': statement['opening_balance'],
               'closing_balance': statement['closing_balance']})

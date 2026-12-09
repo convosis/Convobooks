@@ -257,6 +257,14 @@ BREVO_SENDER_EMAIL = (
     or sender_address
 )
 BREVO_SENDER_NAME = EMAIL_FROM_NAME
+_authorized_sender_addresses = []
+for _sender_candidate in os.environ.get('EMAIL_AUTHORIZED_SENDERS', '').replace(';', ',').split(','):
+    _sender_address = _valid_sender_address(_sender_candidate.strip())
+    if _sender_address and _sender_address.lower() not in {
+        address.lower() for address in _authorized_sender_addresses
+    }:
+        _authorized_sender_addresses.append(_sender_address)
+EMAIL_AUTHORIZED_SENDERS = tuple(_authorized_sender_addresses)
 
 MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '').strip()
 MSG91_TEMPLATE_ID = os.environ.get('MSG91_TEMPLATE_ID', '').strip()
