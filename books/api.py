@@ -14065,13 +14065,20 @@ class DeliveryChallanResource(Resource):
         if not cust:
             c.err('customer', 'Select a customer from your organization.')
         dt = c.date('date', required=True)
-        ctype = c.choice(
-            'challan_type',
-            ['relocating_goods', 'delivering_goods', 'supply_on_approval', 'job_work', 'other'],
-            required=True,
+        is_draft = not (
+            data.get('status') == 'open'
+            or data.get('action') in ('submit', 'save_and_submit')
         )
-        if not ctype:
-            c.err('challan_type', REQUIRED)
+        if is_draft and not str(data.get('challan_type') or '').strip():
+            ctype = 'other'
+        else:
+            ctype = c.choice(
+                'challan_type',
+                ['relocating_goods', 'delivering_goods', 'supply_on_approval', 'job_work', 'other'],
+                required=True,
+            )
+            if not ctype:
+                c.err('challan_type', REQUIRED)
         reference = c.text('reference_number', max_len=60)
         source_sales_order_id = c.integer(
             'source_sales_order', lo=1

@@ -3077,6 +3077,8 @@ function listPage(root, cfg) {
     const b = e.target.closest('[data-act]');
     if (b) {
       if (b.disabled || b.dataset.busy === '1') return;
+      closeToolbarMenus(root);
+      root.querySelectorAll('.rowa-menu-pop').forEach(pop => { pop.style.display = 'none'; });
       b.dataset.busy = '1';
       setTimeout(() => { delete b.dataset.busy; }, 600);
       if (b.dataset.act === 'view' && hasDocumentPreviewRoute(cfg.api)) {

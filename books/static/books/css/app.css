@@ -3801,6 +3801,62 @@ body.in-settings .pg {
   flex: 1;
 }
 
+.delivery-challan-form-view .mf,
+.md:has(.dc-three-cards-grid) .mf {
+  position: relative;
+  z-index: 30;
+  flex: 0 0 auto;
+  box-shadow: 0 -6px 18px rgba(15,23,42,.08);
+}
+.delivery-challan-form-view .mb,
+.md:has(.dc-three-cards-grid) .mb {
+  padding-bottom: 24px;
+  overscroll-behavior: contain;
+}
+.delivery-challan-form-view .dc-item-table-wrap,
+.md:has(.dc-three-cards-grid) .dc-item-table-wrap {
+  position: relative;
+  overflow-x: auto;
+  overflow-y: visible;
+}
+.delivery-challan-form-view .dc-tax,
+.md:has(.dc-three-cards-grid) .dc-tax {
+  min-width: 140px;
+  height: 38px;
+  color: var(--tx, #0f172a);
+  background: var(--surface-glass-solid, #fff);
+  opacity: 1;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 34px 0 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  cursor: pointer;
+}
+[data-theme="dark"] .delivery-challan-form-view .dc-tax,
+[data-theme="dark"] .md:has(.dc-three-cards-grid) .dc-tax {
+  color: #f8fafc;
+  background: #0f172a;
+  border-color: #475569;
+}
+.delivery-challan-form-view .dc-item-table-wrap th:nth-child(5),
+.md:has(.dc-three-cards-grid) .dc-item-table-wrap th:nth-child(5) {
+  min-width: 150px;
+  width: 150px;
+}
+@media (max-width: 640px) {
+  .delivery-challan-form-view .mf,
+  .md:has(.dc-three-cards-grid) .mf {
+    position: relative;
+    justify-content: stretch;
+  }
+  .delivery-challan-form-view .mf .btn,
+  .md:has(.dc-three-cards-grid) .mf .btn {
+    flex: 1 1 auto;
+  }
+}
+
 .modal-footer {
   padding: 14px 20px;
   border-top: 1px solid #e2e8f0;

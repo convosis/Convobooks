@@ -80,6 +80,21 @@ class DeliveryChallanWorkflowTests(TestCase):
         self.assertEqual(rejected.status_code, 400)
         self.assertEqual(DeliveryChallan.objects.count(), 1)
 
+    def test_blank_challan_type_allowed_only_for_draft_and_rejected_for_submit(self):
+        draft = self.create_challan(challan_type='')
+        self.assertEqual(draft.status_code, 201, draft.content)
+        draft_record = DeliveryChallan.objects.get(pk=draft.json()['id'])
+        self.assertEqual(draft_record.challan_type, 'other')
+        self.assertEqual(draft_record.status, 'draft')
+
+        submitted = self.create_challan(
+            challan_type='',
+            status='open',
+            action='submit',
+        )
+        self.assertEqual(submitted.status_code, 400, submitted.content)
+        self.assertIn('challan_type', submitted.json().get('errors', {}))
+
     def test_delivery_challan_custom_fields_validate_persist_and_retrieve(self):
         CustomField.objects.create(
             organization=self.org,

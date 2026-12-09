@@ -11842,18 +11842,26 @@ async function stockMoveModal() {
 }
 
 async function challanModal(id) {
-  const [custs, items, warehouses, locations, rec, txSeriesList] = await Promise.all([
+  const [custs, items, warehouses, locations, rec, txSeriesList, taxResponse] = await Promise.all([
     api('lookup/customers/'),
     api('lookup/items/'),
     api('lookup/warehouses/'),
     api('lookup/branches/'),
     id ? api(`delivery-challans/${id}/`) : Promise.resolve(null),
-    api('lookup/transaction-series/').catch(() => [])
+    api('lookup/transaction-series/').catch(() => []),
+    api('/settings/taxes/').catch(() => ({ taxes: [] }))
   ]);
+  const configuredTaxes = (Array.isArray(taxResponse?.taxes) ? taxResponse.taxes : [])
+    .filter(tax => tax && tax.active !== false)
+    .map(tax => ({ name: tax.name, rate: Number(tax.rate || 0) }))
+    .filter((tax, index, list) => tax.name && list.findIndex(item => item.rate === tax.rate) === index);
+  if (!configuredTaxes.some(tax => tax.rate === 0)) {
+    configuredTaxes.unshift({ name: 'GST0', rate: 0 });
+  }
   const activeSeries = (txSeriesList && txSeriesList.length) ? txSeriesList : [{ id: 1, name: 'Default Transaction Series', is_default: true }];
   const dcSeries = rec ? (rec.transaction_series || 'Default Transaction Series') : (activeSeries.find(s => s.is_default)?.name || activeSeries[0].name);
   const o = rec || {
-    customer_id: '', date: APP.today, challan_type: 'delivering_goods',
+    customer_id: '', date: APP.today, challan_type: '',
     vehicle_number: '', notes: '', terms: '', branch: '', location: '',
     lines: [], attachments: []
   };
@@ -11868,7 +11876,7 @@ async function challanModal(id) {
       <td><input class="in dc-quantity" type="number" min="0.001" step="0.001" value="${esc(line.quantity || '')}" aria-label="Quantity"></td>
       <td><input class="in dc-rate" type="number" min="0" step="0.01" value="${esc(line.rate || '')}" aria-label="Rate"></td>
       ${renderDiscountCell(line, 'dc')}
-      <td><select class="in dc-tax" aria-label="Tax rate">${opts([['0', '0%'], ['0.25', '0.25%'], ['3', '3%'], ['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%'], ['40', '40%']], line.gst_rate || 0)}</select></td>
+      <td><select class="in dc-tax" aria-label="Tax rate">${opts(configuredTaxes.map(tax => [String(tax.rate), `${tax.name} (${tax.rate}%)`]), line.gst_rate != null ? String(line.gst_rate) : '0')}</select></td>
       <td class="dc-amount" style="text-align:right;font-weight:600">0.00</td>
       <td><button type="button" class="btn dc-remove-row" aria-label="Remove row" title="Remove row">×</button></td>
     </tr>`;
@@ -12019,6 +12027,7 @@ async function challanModal(id) {
         <div class="dc-card-field">
           <label class="dc-card-label required" for="dc-type">Challan Type</label>
           <select class="in" id="dc-type" name="challan_type" required style="width:100%;box-sizing:border-box;padding:0 10px;">
+            <option value="" ${!o.challan_type ? 'selected' : ''}>Select Challan Type...</option>
             <option value="delivering_goods" ${o.challan_type === 'delivering_goods' ? 'selected' : ''}>Delivering Goods</option>
             <option value="relocating_goods" ${o.challan_type === 'relocating_goods' ? 'selected' : ''}>Relocating Goods</option>
             <option value="supply_on_approval" ${o.challan_type === 'supply_on_approval' ? 'selected' : ''}>Supply on Approval</option>
@@ -12159,6 +12168,7 @@ async function challanModal(id) {
     ],
     onReady: (form, m) => {
       modal = m;
+      m.el.classList.add('delivery-challan-form-view');
       const customerSelect = form.elements.customer;
       const customerType = form.elements.customer_type;
       const gstin = form.elements.gstin;
@@ -12389,6 +12399,9 @@ async function challanModal(id) {
     onSubmit: async (d, action, form) => {
       if (!d.customer) {
         throw new ApiErr(400, { customer: 'Select a customer.' }, 'Customer is required.');
+      }
+      if (action === 'submit' && !d.challan_type) {
+        throw new ApiErr(400, { challan_type: 'Select a challan type.' }, 'Challan Type is required.');
       }
       const lines = $$('.dc-line', form).map(row => {
         const quantity = Number($('.dc-quantity', row).value);

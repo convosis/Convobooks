@@ -1814,17 +1814,19 @@ function listPage(root, cfg) {
       }
       const renderRowActions = (acts, rowId) => {
         if (!acts || !acts.length) return '';
-        if (acts.length <= 3) {
-          return acts.map(([a, l, k]) => `<button type="button" class="${k || ''}" data-act="${a}" data-id="${rowId}">${esc(l)}</button>`).join('');
-        }
+        const renderAction = ([a, l, k, disabledReason]) => {
+          const disabled = Boolean(disabledReason);
+          return `<button type="button" class="${k || ''}" data-act="${a}" data-id="${rowId}" ${disabled ? `disabled aria-disabled="true" title="${esc(disabledReason)}" style="opacity:.55;cursor:not-allowed;"` : ''}>${esc(l)}</button>`;
+        };
+        if (acts.length <= 3) return acts.map(renderAction).join('');
         const pri = acts.slice(0, 2);
         const sec = acts.slice(2);
         return `<div class="rowa-wrap" style="display:inline-flex;align-items:center;gap:4px;">` +
-          pri.map(([a, l, k]) => `<button type="button" class="${k || ''}" data-act="${a}" data-id="${rowId}">${esc(l)}</button>`).join('') +
+          pri.map(renderAction).join('') +
           `<div class="rowa-more-wrap" style="position:relative;display:inline-block;">` +
-            `<button type="button" class="btn-rowa-more" data-rowa-more style="padding:2px 8px;font-size:12px;border-radius:4px;border:1px solid var(--bd-glass,#cbd5e1);background:var(--bg-card,#fff);cursor:pointer;white-space:nowrap;">More ▾</button>` +
-            `<div class="rowa-menu-pop" style="display:none;position:absolute;right:0;top:100%;margin-top:4px;min-width:145px;background:var(--bg-card,#ffffff);border:1px solid var(--bd-glass,#cbd5e1);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.14);z-index:100;padding:4px 0;text-align:left;">` +
-              sec.map(([a, l, k]) => `<button type="button" class="rowa-menu-item ${k || ''}" data-act="${a}" data-id="${rowId}" style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:pointer;color:var(--tx,#1e293b);">${esc(l)}</button>`).join('') +
+            `<button type="button" class="btn-rowa-more" data-rowa-more aria-haspopup="menu" aria-expanded="false" aria-controls="rowa-menu-${rowId}" style="padding:2px 8px;font-size:12px;border-radius:4px;border:1px solid var(--bd-glass,#cbd5e1);background:var(--bg-card,#fff);cursor:pointer;white-space:nowrap;">More ▾</button>` +
+            `<div id="rowa-menu-${rowId}" class="rowa-menu-pop tb-pop-menu" style="display:none;min-width:145px;background:var(--bg-card,#ffffff);border:1px solid var(--bd-glass,#cbd5e1);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.14);padding:4px 0;text-align:left;">` +
+              sec.map(([a, l, k, disabledReason]) => `<button type="button" class="rowa-menu-item ${k || ''}" data-act="${a}" data-id="${rowId}" ${disabledReason ? `disabled aria-disabled="true" title="${esc(disabledReason)}" style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:not-allowed;opacity:.55;color:var(--tx,#1e293b);"` : 'style="display:block;width:100%;text-align:left;padding:6px 12px;font-size:12px;border:none;background:none;cursor:pointer;color:var(--tx,#1e293b);"'}>${esc(l)}</button>`).join('') +
             `</div>` +
           `</div>` +
         `</div>`;
@@ -1877,7 +1879,15 @@ function listPage(root, cfg) {
     if (e.target.hasAttribute('data-size')) { st.size = Number(e.target.value); st.page = 1; load(); }
   });
   const sortBy = th => { const k = th.dataset.s; st.ordering = st.ordering === k ? '-' + k : k; st.page = 1; load(); };
-  root.addEventListener('keydown', e => { const th = e.target.closest && e.target.closest('th[data-s]'); if (th && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); sortBy(th); } });
+  root.addEventListener('keydown', e => {
+    handleToolbarMenuKeydown(e);
+    if (e.defaultPrevented) return;
+    const th = e.target.closest && e.target.closest('th[data-s]');
+    if (th && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      sortBy(th);
+    }
+  });
   root.addEventListener('click', async e => {
     if (e.target.closest('[data-customer-table-view]') && cfg.api === 'customers') {
       e.preventDefault();
@@ -2056,31 +2066,12 @@ function listPage(root, cfg) {
     if (moreBtn) {
       e.stopPropagation();
       const pop = moreBtn.nextElementSibling;
-      const isOpen = pop && pop.style.display === 'block';
-      root.querySelectorAll('.rowa-menu-pop').forEach(p => { p.style.display = 'none'; });
-      if (pop && !isOpen) {
-        pop.style.display = 'block';
-        pop.style.position = 'fixed';
-        pop.style.zIndex = '99999';
-        const rect = moreBtn.getBoundingClientRect();
-        const popHeight = pop.offsetHeight || 150;
-        const popWidth = Math.max(145, pop.offsetWidth || 145);
-        let left = rect.right - popWidth;
-        if (left < 8) left = 8;
-        if (left + popWidth > window.innerWidth - 8) left = window.innerWidth - popWidth - 8;
-        pop.style.left = `${left}px`;
-        pop.style.right = 'auto';
-
-        const spaceBelow = window.innerHeight - rect.bottom;
-        if (spaceBelow < popHeight + 10 && rect.top > popHeight + 10) {
-          pop.style.top = `${rect.top - popHeight - 4}px`;
-        } else {
-          pop.style.top = `${rect.bottom + 4}px`;
-        }
-      }
+        const isOpen = pop && isToolbarMenuOpen(pop);
+        closeToolbarMenus(root);
+        if (pop && !isOpen) openToolbarMenu(pop, moreBtn);
       return;
     }
-    root.querySelectorAll('.rowa-menu-pop').forEach(p => { p.style.display = 'none'; });
+      closeToolbarMenus(root);
 
     if (!e.target.closest('.export-dropdown-wrap')) {
       const pop = $('.export-menu-pop', root);
@@ -2157,6 +2148,8 @@ function listPage(root, cfg) {
     const b = e.target.closest('[data-act]');
     if (b) {
       if (b.disabled || b.dataset.busy === '1') return;
+      closeToolbarMenus(root);
+      root.querySelectorAll('.rowa-menu-pop').forEach(pop => { pop.style.display = 'none'; });
       b.dataset.busy = '1';
       setTimeout(() => { delete b.dataset.busy; }, 600);
       try { await cfg.onAction(b.dataset.act, cache[b.dataset.id]); } catch (err) { toast(err.message, 'err'); }
