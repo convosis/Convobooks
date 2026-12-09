@@ -2057,8 +2057,8 @@ class VendorResource(PartyResource):
             'bank_upi_id': c.text('bank_upi_id', max_len=100),
         }
 
-    def clean(self, data, current=None):
-        cleaned = super().clean(data, current=current)
+    def clean(self, data, current=None, user=None):
+        cleaned = super().clean(data, current=current, user=user)
         raw_pos = str(cleaned.get('place_of_supply') or '').strip()
         if not raw_pos:
             return cleaned
