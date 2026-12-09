@@ -6138,9 +6138,7 @@ async function renderBusinessLocationsPage(container) {
       try { location = await api(`/settings/branches/${locationId}/`); }
       catch (error) { toast(error.message || 'Failed to load location.', 'error'); return; }
     }
-    let availableSeries = series.filter(item =>
-      !item.business_location_id || String(item.business_location_id) === String(location.id || '')
-    );
+    let availableSeries = series;
     const countryOptions = getLocationCountryOptions(location.country || 'India');
     container.classList.add('settings-pane-fixed');
     container.classList.add('settings-location-pane');
@@ -6599,9 +6597,7 @@ async function renderBusinessLocationsPage(container) {
           const previousDefaultId = defaultSeriesSelect.value;
           const locationData = await api('/settings/branches/');
           series = locationData.transaction_series_options || [];
-          availableSeries = series.filter(item =>
-            !item.business_location_id || String(item.business_location_id) === String(location.id || '')
-          );
+          availableSeries = series;
           if (savedSeriesId) {
             selectedSeriesIdSet.add(Number(savedSeriesId));
           }

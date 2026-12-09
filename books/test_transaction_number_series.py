@@ -1,10 +1,11 @@
 import json
 import threading
+import time
 from decimal import Decimal
 from django.test import TransactionTestCase, Client
 from django.contrib.auth import get_user_model
 from books.models import (
-    Organization, UserProfile, TransactionSeries, DocumentNumberSeries,
+    Organization, UserProfile, TransactionSeries, DocumentNumberSeries, BusinessLocation,
     Invoice, Quote, SalesOrder, Bill, PurchaseOrder, RetainerInvoice,
     CreditNote, VendorCredit, DeliveryChallan, StockTransfer, StockMovement,
     PaymentReceived, PaymentMade, Customer, Item, DocumentNumberAllocation,
@@ -78,6 +79,130 @@ class TransactionNumberSeriesIntegrationTests(TransactionTestCase):
             f"INV/{services.get_financial_year(org=self.org)}/00020",
         )
         self.assertEqual(sales_order_preview['formatted'], 'CON-SO-002621')
+
+    def test_shared_branch_series_uses_one_counter_concurrently(self):
+        north = BusinessLocation.objects.create(
+            organization=self.org,
+            name='Shared Series North',
+            prefix='NORTH',
+            location_type=BusinessLocation.LOCATION_TYPE_BUSINESS,
+            active=True,
+        )
+        south = BusinessLocation.objects.create(
+            organization=self.org,
+            name='Shared Series South',
+            prefix='SOUTH',
+            location_type=BusinessLocation.LOCATION_TYPE_BUSINESS,
+            active=True,
+        )
+        series = DocumentNumberSeries.objects.create(
+            organization=self.org,
+            name='Shared Branch Numbering Series',
+            document_type='invoices',
+            business_location=north,
+            prefix='SH-',
+            starting_number=1,
+            next_number=1,
+            padding=5,
+            reset_annually=False,
+            active=True,
+        )
+        north.transaction_series.add(series)
+
+        first_number = services.next_document_number(
+            'INV', org=self.org, date='2026-11-15', series_id=series.pk,
+            branch=north.name, business_location_id=north.pk,
+        )
+        self.assertEqual(to_str(first_number), 'SH-00001')
+
+        south.transaction_series.add(series)
+        south.default_transaction_series = series
+        south.save(update_fields=['default_transaction_series', 'updated_at'])
+        series.branch = north.name
+        series.save(update_fields=['branch', 'updated_at'])
+        self.assertEqual(
+            services._select_document_number_series(
+                'INV',
+                org=self.org,
+                date='2026-11-15',
+                branch=south.name,
+                business_location_id=south.pk,
+            ).pk,
+            series.pk,
+        )
+        second_number = services.next_document_number(
+            'INV', org=self.org, date='2026-11-15', series_id=series.pk,
+            branch=south.name, business_location_id=south.pk,
+        )
+        self.assertEqual(to_str(second_number), 'SH-00002')
+
+        from django.db import IntegrityError, OperationalError, connection
+        concurrent_numbers = []
+        allocation_errors = []
+        lock = threading.Lock()
+        branch_args = [
+            (north.pk, north.name),
+            (south.pk, south.name),
+        ]
+
+        def allocate_worker(index):
+            connection.close()
+            branch_id, branch_name = branch_args[index % len(branch_args)]
+            for attempt in range(15):
+                try:
+                    number = services.next_document_number(
+                        'INV',
+                        org=Organization.objects.get(pk=self.org.pk),
+                        date='2026-11-15',
+                        series_id=series.pk,
+                        branch=branch_name,
+                        business_location_id=branch_id,
+                    )
+                    with lock:
+                        concurrent_numbers.append(to_str(number))
+                    break
+                except (IntegrityError, OperationalError) as error:
+                    with lock:
+                        allocation_errors.append(f'{type(error).__name__}: {error}')
+                    time.sleep(0.05 * (attempt + 1))
+                finally:
+                    connection.close()
+
+        threads = [
+            threading.Thread(target=allocate_worker, args=(index,))
+            for index in range(10)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(
+            len(concurrent_numbers),
+            10,
+            f'Allocated {len(concurrent_numbers)} numbers; database retries: {allocation_errors}',
+        )
+        self.assertEqual(len(set(concurrent_numbers)), 10, concurrent_numbers)
+        self.assertEqual(
+            DocumentNumberSeriesCounter.objects.filter(
+                series=series,
+                financial_year='*',
+                branch_prefix='',
+                customer_type_prefix='',
+            ).get().next_number,
+            13,
+        )
+        self.assertFalse(DocumentNumberSeriesCounter.objects.filter(
+            series=series, financial_year='*', branch_prefix='SOUTH'
+        ).exists())
+        south.default_transaction_series = None
+        south.save(update_fields=['default_transaction_series', 'updated_at'])
+        south.transaction_series.remove(series)
+        after_unsharing = services.next_document_number(
+            'INV', org=self.org, date='2026-11-15', series_id=series.pk,
+            branch=north.name, business_location_id=north.pk,
+        )
+        self.assertEqual(to_str(after_unsharing), 'SH-00013')
 
     def test_all_18_cases(self):
         org = self.org
@@ -327,7 +452,7 @@ class TransactionNumberSeriesIntegrationTests(TransactionTestCase):
         counter = DocumentNumberSeriesCounter.objects.get(
             series=dns_item,
             financial_year='*',
-            branch_prefix='KOCHI',
+            branch_prefix='',
             customer_type_prefix='',
         )
         counter.next_number = 8888

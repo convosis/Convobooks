@@ -13353,6 +13353,14 @@ class RecurringInvoiceResource(Resource):
             )
             if assigned_series_ids and selected_series.pk not in assigned_series_ids:
                 cleaner.err('numbering_series_id', 'The selected transaction series is not assigned to this business location.')
+            elif (
+                not assigned_series_ids
+                and selected_series.business_location_id
+                and selected_series.business_location_id != business_location.pk
+            ):
+                cleaner.err('numbering_series_id', 'The selected transaction series is not assigned to this business location.')
+        elif selected_series.business_location_id:
+            cleaner.err('numbering_series_id', 'The selected transaction series belongs to a different business location.')
         return selected_series
 
     def detail(self, o):
@@ -24785,13 +24793,6 @@ def settings_locations_view(request, location_id=None):
         if default_series_id not in (None, '', 0) and default_series is None:
             raise ApiError(400, 'The default series must be active and selected for this location.')
         previous_series_ids = set(location.transaction_series.values_list('pk', flat=True)) if location else set()
-        for series_item in series:
-            if series_item.business_location_id not in (None, location.pk if location else None):
-                raise ApiError(409, f'Transaction series "{series_item.name}" is assigned to another business location.')
-            if not series_item.business_location_id and BusinessLocation.objects.filter(
-                transaction_series=series_item
-            ).exclude(pk=location.pk if location else None).exists():
-                raise ApiError(409, f'Transaction series "{series_item.name}" is already assigned to another business location.')
         previous_values = _business_location_payload(location) if location else {}
         custom_fields_cleaner = Cleaner(data)
         custom_fields_data = _clean_module_custom_fields(

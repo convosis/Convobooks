@@ -4489,6 +4489,108 @@ class TestSettingsModuleAndPermissions(BaseAccountingTestCase):
             'NORTH',
         )
 
+    def test_transaction_series_can_be_shared_and_removed_per_branch(self):
+        self.client.force_login(self.admin_user)
+        shared_series = DocumentNumberSeries.objects.create(
+            organization=self.org,
+            name='DEFAULT',
+            document_type='invoices',
+            prefix='SHARED-',
+        )
+        replacement_series = DocumentNumberSeries.objects.create(
+            organization=self.org,
+            name='North Replacement Invoice Series',
+            document_type='invoices',
+            prefix='NORTH-',
+        )
+        first_response = self.client.post(
+            '/api/settings/locations/',
+            data=json.dumps({
+                'name': 'Shared Series Branch North',
+                'primary_contact_id': self.admin_user.id,
+                'transaction_series_ids': [shared_series.pk],
+                'default_transaction_series_id': shared_series.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(first_response.status_code, 201, first_response.content)
+        first_id = first_response.json()['location']['id']
+
+        second_response = self.client.post(
+            '/api/settings/locations/',
+            data=json.dumps({
+                'name': 'Shared Series Branch South',
+                'primary_contact_id': self.admin_user.id,
+                'transaction_series_ids': [shared_series.pk],
+                'default_transaction_series_id': shared_series.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(second_response.status_code, 201, second_response.content)
+        second_id = second_response.json()['location']['id']
+
+        first_branch = BusinessLocation.objects.get(pk=first_id)
+        second_branch = BusinessLocation.objects.get(pk=second_id)
+        self.assertTrue(first_branch.transaction_series.filter(pk=shared_series.pk).exists())
+        self.assertTrue(second_branch.transaction_series.filter(pk=shared_series.pk).exists())
+        shared_series.refresh_from_db()
+        self.assertEqual(shared_series.business_location_id, first_id)
+
+        remove_from_first = self.client.put(
+            f'/api/settings/locations/{first_id}/',
+            data=json.dumps({
+                'name': first_branch.name,
+                'primary_contact_id': self.admin_user.id,
+                'transaction_series_ids': [replacement_series.pk],
+                'default_transaction_series_id': replacement_series.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(remove_from_first.status_code, 200, remove_from_first.content)
+        self.assertFalse(first_branch.transaction_series.filter(pk=shared_series.pk).exists())
+        self.assertTrue(second_branch.transaction_series.filter(pk=shared_series.pk).exists())
+        self.assertTrue(DocumentNumberSeries.objects.filter(pk=shared_series.pk).exists())
+        shared_series.refresh_from_db()
+        self.assertIsNone(shared_series.business_location_id)
+        selected_series = services._select_document_number_series(
+            'invoices',
+            org=self.org,
+            branch=second_branch.name,
+            business_location_id=second_branch.pk,
+        )
+        self.assertEqual(selected_series.pk, shared_series.pk)
+        self.assertEqual(
+            services.next_document_number(
+                'invoices',
+                org=self.org,
+                branch=second_branch.name,
+                business_location_id=second_branch.pk,
+            ),
+            'SHARED-00001',
+        )
+
+        other_org = Organization.objects.create(
+            name='Foreign Series Organization',
+            legal_name='Foreign Series Organization',
+        )
+        foreign_series = DocumentNumberSeries.objects.create(
+            organization=other_org,
+            name='Foreign Organization Invoice Series',
+            document_type='invoices',
+            prefix='FOREIGN-',
+        )
+        foreign_response = self.client.post(
+            '/api/settings/locations/',
+            data=json.dumps({
+                'name': 'Foreign Series Rejected Branch',
+                'primary_contact_id': self.admin_user.id,
+                'transaction_series_ids': [foreign_series.pk],
+                'default_transaction_series_id': foreign_series.pk,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(foreign_response.status_code, 400, foreign_response.content)
+
     def test_location_api_validates_postal_contact_and_logo_data(self):
         self.client.force_login(self.admin_user)
         invalid_payloads = [

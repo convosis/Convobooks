@@ -536,6 +536,32 @@ def _series_context_matches(series_obj, context):
     return True
 
 
+def _validate_document_series_location(series_obj, org, business_location_id):
+    from .models import BusinessLocation
+
+    if not business_location_id:
+        if series_obj.business_location_id:
+            raise ApiError(400, 'The selected transaction series belongs to a different business location.')
+        return series_obj
+
+    business_location = BusinessLocation.objects.filter(
+        pk=business_location_id,
+        organization=org,
+        active=True,
+        location_type=BusinessLocation.LOCATION_TYPE_BUSINESS,
+    ).first()
+    if not business_location:
+        raise ApiError(400, 'Choose an active business location belonging to your organization.')
+    if (
+        series_obj.business_location_id == business_location.pk
+        or business_location.transaction_series.filter(pk=series_obj.pk).exists()
+    ):
+        return series_obj
+    if not series_obj.business_location_id:
+        return series_obj
+    raise ApiError(400, 'The selected transaction series is not assigned to this business location.')
+
+
 def _select_document_number_series(module_or_pfx, org=None, date=None, customer_type='', branch='', location='', gstin=None, series_id=None, series=None, user=None, business_location_id=None, allow_inactive=False, ensure_defaults=True):
     from .models import BusinessLocation, Organization, DocumentNumberSeries, TransactionSeries
     if isinstance(module_or_pfx, Organization):
@@ -552,9 +578,7 @@ def _select_document_number_series(module_or_pfx, org=None, date=None, customer_
     doc_type = _number_series_doc_type(module_or_pfx)
 
     def validate_explicit_series_location(series_obj):
-        if series_obj.business_location_id and str(series_obj.business_location_id) != str(business_location_id or ''):
-            raise ApiError(400, 'The selected transaction series belongs to a different business location.')
-        return series_obj
+        return _validate_document_series_location(series_obj, org, business_location_id)
 
     # 1. Resolve the named series first; its document type disambiguates group IDs
     # from DocumentNumberSeries IDs, which may have the same integer value.
@@ -625,13 +649,19 @@ def _select_document_number_series(module_or_pfx, org=None, date=None, customer_
         )
         clean_gstin = (gstin or '').strip().upper()
         if business_location_id:
-            matching = matching.filter(business_location_id=business_location_id)
+            business_location = BusinessLocation.objects.filter(
+                organization=org,
+                pk=business_location_id,
+                active=True,
+                location_type=BusinessLocation.LOCATION_TYPE_BUSINESS,
+            ).first()
+            if not business_location:
+                raise ApiError(400, 'Choose an active business location belonging to your organization.')
+            matching = matching.filter(
+                Q(business_location=business_location)
+                | Q(pk__in=business_location.transaction_series.values('pk'))
+            )
             if doc_type == 'retainer_invoices':
-                business_location = BusinessLocation.objects.filter(
-                    organization=org, pk=business_location_id, active=True
-                ).first()
-                if not business_location:
-                    raise ApiError(400, 'Choose an active business location belonging to your organization.')
                 location_gstin = (business_location.gstin or '').strip().upper()
                 if gstin and str(gstin).strip().upper() != location_gstin:
                     raise ApiError(400, 'The retainer GSTIN must match the selected business location.')
@@ -639,7 +669,7 @@ def _select_document_number_series(module_or_pfx, org=None, date=None, customer_
                 matching = matching.filter(gstin__iexact=clean_gstin)
         else:
             matching = matching.filter(business_location__isnull=True)
-        if clean_branch or clean_loc:
+        if (clean_branch or clean_loc) and not business_location_id:
             context_query = Q()
             if clean_branch:
                 context_query |= Q(branch__iexact=clean_branch)
@@ -980,7 +1010,7 @@ def _format_series_number(series_obj, value, org, date=None, branch='', location
 
 def _series_counter_for_date(series_obj, org, date=None, module_or_pfx=None, branch='', customer_type='', party=None, business_location_id=None, create=True, counter_cache=None):
     """Return the persisted counter for this series and date's configured reset period."""
-    from .models import DocumentNumberSeriesCounter
+    from .models import BusinessLocation, DocumentNumberSeriesCounter
 
     lookup = str(module_or_pfx or series_obj.document_type).strip().lower()
     type_config = next((item for item in SUPPORTED_TRANSACTION_TYPES if item['key'] == lookup), None)
@@ -990,6 +1020,12 @@ def _series_counter_for_date(series_obj, org, date=None, module_or_pfx=None, bra
         series_obj, org, branch=branch, customer_type=customer_type,
         party=party, business_location_id=business_location_id
     )
+    shared_across_branches = BusinessLocation.objects.filter(
+        organization=org,
+        transaction_series=series_obj,
+        location_type=BusinessLocation.LOCATION_TYPE_BUSINESS,
+    ).values('pk').distinct().count() > 1
+    counter_branch_scope = '' if shared_across_branches else branch_scope
     counter_year = (
         year
         if series_obj.reset_annually and cfg.get('has_fy', True)
@@ -997,24 +1033,71 @@ def _series_counter_for_date(series_obj, org, date=None, module_or_pfx=None, bra
         else '*'
     )
     if counter_cache is None:
-        scoped_counters = series_obj.counters.filter(
-            branch_prefix=branch_scope,
-            customer_type_prefix=customer_scope,
+        all_customer_counters = series_obj.counters.filter(customer_type_prefix=customer_scope)
+        all_period_counters = all_customer_counters.filter(financial_year=counter_year)
+        use_shared_scope = (
+            shared_across_branches
+            or all_period_counters.filter(branch_prefix='').exists()
         )
-        counter = scoped_counters.filter(financial_year=counter_year).first()
+        scoped_counters = (
+            all_customer_counters if use_shared_scope
+            else all_customer_counters.filter(branch_prefix=branch_scope)
+        )
+        period_counters = scoped_counters.filter(financial_year=counter_year)
+        counter = period_counters.filter(branch_prefix=counter_branch_scope).first()
         has_prior_counter = scoped_counters.exists() if not counter else True
+        prior_period_next = max(
+            period_counters.values_list('next_number', flat=True),
+            default=None,
+        )
     else:
-        scoped_counters = [
+        all_customer_counters = [
             item for item in counter_cache
-            if item.branch_prefix == branch_scope
-            and item.customer_type_prefix == customer_scope
+            if item.customer_type_prefix == customer_scope
+        ]
+        all_period_counters = [
+            item for item in all_customer_counters
+            if item.financial_year == counter_year
+        ]
+        use_shared_scope = (
+            shared_across_branches
+            or any(item.branch_prefix == '' for item in all_period_counters)
+        )
+        scoped_counters = (
+            all_customer_counters if use_shared_scope
+            else [
+                item for item in all_customer_counters
+                if item.branch_prefix == branch_scope
+            ]
+        )
+        period_counters = [
+            item for item in scoped_counters
+            if item.financial_year == counter_year
         ]
         counter = next(
-            (item for item in scoped_counters if item.financial_year == counter_year),
+            (
+                item for item in period_counters
+                if item.branch_prefix == counter_branch_scope
+            ),
             None,
         )
         has_prior_counter = bool(scoped_counters)
+        prior_period_next = max(
+            (item.next_number for item in period_counters),
+            default=None,
+        )
     if counter:
+        if prior_period_next is not None and counter.next_number < prior_period_next:
+            if not create:
+                return DocumentNumberSeriesCounter(
+                    series=series_obj,
+                    financial_year=counter_year,
+                    branch_prefix=counter_branch_scope,
+                    customer_type_prefix=customer_scope,
+                    next_number=prior_period_next,
+                )
+            counter.next_number = prior_period_next
+            counter.save(update_fields=['next_number', 'updated_at'])
         return counter
 
     # Keep the existing next number for the current period, but start a new
@@ -1025,18 +1108,20 @@ def _series_counter_for_date(series_obj, org, date=None, module_or_pfx=None, bra
         if counter_year == '*' or (year == current_year and not has_prior_counter)
         else series_obj.starting_number
     )
+    if prior_period_next is not None:
+        initial_next = max(initial_next, prior_period_next)
     if not create:
         return DocumentNumberSeriesCounter(
             series=series_obj,
             financial_year=counter_year,
-            branch_prefix=branch_scope,
+            branch_prefix=counter_branch_scope,
             customer_type_prefix=customer_scope,
             next_number=max(series_obj.starting_number, initial_next),
         )
     counter, _ = DocumentNumberSeriesCounter.objects.get_or_create(
         series=series_obj,
         financial_year=counter_year,
-        branch_prefix=branch_scope,
+        branch_prefix=counter_branch_scope,
         customer_type_prefix=customer_scope,
         defaults={'next_number': max(series_obj.starting_number, initial_next)},
     )
@@ -1192,11 +1277,8 @@ def preview_document_number(module_or_pfx, org=None, date=None, series=None, cus
         raise ApiError(400, 'The selected numbering series is not available for this organization and document type.')
     elif not series_obj.active and not allow_inactive:
         raise ApiError(400, f'Transaction series "{series_obj.name}" is inactive.')
-    elif (
-        series_obj.business_location_id
-        and str(series_obj.business_location_id) != str(business_location_id or '')
-    ):
-        raise ApiError(400, 'The selected transaction series belongs to a different business location.')
+    else:
+        _validate_document_series_location(series_obj, org, business_location_id)
     if not series_obj:
         return {'next_number': '', 'formatted': '', 'prefix': '', 'format_pattern': '', 'separator': '/', 'next_sequence': 1}
 
