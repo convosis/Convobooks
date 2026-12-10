@@ -26,6 +26,7 @@ from django.utils import timezone
 
 from books import services
 from books.services import advance_recurring_date
+from books.gstin import validate_gstin_checksum
 from books.models import (
     Account, Attachment, AuditLog, BankAccount, BankReconciliation, BankRule, BankStatementBatch, BankTransaction, BankTransfer,
     Bill, BusinessLocation, CreditNote, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
@@ -8949,3 +8950,116 @@ class TestMarkAsSent(BaseAccountingTestCase):
         self.assertEqual(response.status_code, 404)
         foreign.refresh_from_db()
         self.assertIsNone(foreign.sent_at)
+
+class TestGSTINPlaceOfSupplyMapping(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.admin_user)
+
+    @staticmethod
+    def valid_gstin(state_code, pan='AACCC5795P'):
+        prefix = f'{state_code}{pan}2Z'
+        for check in '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ':
+            candidate = prefix + check
+            if validate_gstin_checksum(candidate):
+                return candidate
+        raise AssertionError(f'Could not construct valid GSTIN for state {state_code}')
+
+    def test_gstin_map_resolves_every_supported_state_code_and_preserves_zeroes(self):
+        reported = '27AACCC5795P2ZU'
+        self.assertTrue(validate_gstin_checksum(reported))
+        reported_response = self.client.get(f'/api/compliance/gstin-map/{reported}/')
+        self.assertEqual(reported_response.status_code, 200)
+        self.assertEqual(reported_response.json()['state'], 'Maharashtra')
+        for code, state in services.GST_STATE_CODES.items():
+            with self.subTest(code=code, state=state):
+                gstin = self.valid_gstin(code)
+                response = self.client.get(f'/api/compliance/gstin-map/{gstin}/')
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(response.json()['state_code'], code)
+                self.assertEqual(response.json()['state'], state)
+                self.assertEqual(response.json()['pan'], 'AACCC5795P')
+
+    def test_customer_api_defaults_place_of_supply_from_gstin_when_omitted(self):
+        gstin = self.valid_gstin('27')
+        response = self.client.post(
+            '/api/customers/',
+            data=json.dumps({'name': 'GSTIN Place Customer', 'gstin': gstin}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        customer = Customer.objects.get(pk=response.json()['id'])
+        self.assertEqual(customer.gstin, gstin)
+        self.assertEqual(customer.pan, 'AACCC5795P')
+        self.assertEqual(customer.state, 'Maharashtra')
+        self.assertEqual(customer.place_of_supply, '[27] Maharashtra')
+        self.assertEqual(response.json()['place_of_supply'], '[27] Maharashtra')
+
+    def test_customer_api_preserves_explicit_place_of_supply_override(self):
+        gstin = self.valid_gstin('27')
+        response = self.client.post(
+            '/api/customers/',
+            data=json.dumps({
+                'name': 'GSTIN Override Customer', 'gstin': gstin,
+                'place_of_supply': '[32] Kerala',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        customer = Customer.objects.get(pk=response.json()['id'])
+        self.assertEqual(customer.state, 'Maharashtra')
+        self.assertEqual(customer.place_of_supply, '[32] Kerala')
+
+    def test_customer_api_update_maps_changed_gstin_when_pos_is_not_supplied(self):
+        customer = Customer.objects.create(
+            organization=self.org, name='GSTIN Update Customer',
+            gstin=self.valid_gstin('27'), pan='AACCC5795P',
+            state='Maharashtra', place_of_supply='[27] Maharashtra',
+        )
+        new_gstin = self.valid_gstin('29')
+        response = self.client.put(
+            f'/api/customers/{customer.pk}/',
+            data=json.dumps({'name': customer.name, 'gstin': new_gstin}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        customer.refresh_from_db()
+        self.assertEqual(customer.gstin, new_gstin)
+        self.assertEqual(customer.pan, 'AACCC5795P')
+        self.assertEqual(customer.state, 'Karnataka')
+        self.assertEqual(customer.place_of_supply, '[29] Karnataka')
+
+    def test_vendor_api_maps_registration_state_without_replacing_purchase_place_of_supply(self):
+        gstin = self.valid_gstin('27')
+        response = self.client.post(
+            '/api/vendors/',
+            data=json.dumps({
+                'name': 'GSTIN Place Vendor', 'gstin': gstin,
+                'place_of_supply': '[32] Kerala',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        vendor = Vendor.objects.get(pk=response.json()['id'])
+        self.assertEqual(vendor.state, 'Maharashtra')
+        self.assertEqual(vendor.source_of_supply, '[27] Maharashtra')
+        self.assertEqual(vendor.place_of_supply, '[32] Kerala')
+
+    def test_organization_profile_api_updates_stale_default_state_and_pan_from_changed_gstin(self):
+        self.org.gstin = self.valid_gstin('27', 'AABCA1234B')
+        self.org.pan = 'AABCA1234B'
+        self.org.state = 'Kerala'
+        self.org.save()
+        new_gstin = self.valid_gstin('29')
+        response = self.client.put(
+            '/api/settings/organization/',
+            data=json.dumps({
+                'gstin': new_gstin, 'pan': 'AABCA1234B', 'state': 'Kerala',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.gstin, new_gstin)
+        self.assertEqual(self.org.pan, 'AACCC5795P')
+        self.assertEqual(self.org.state, 'Karnataka')

@@ -1689,6 +1689,29 @@ class PartyResource(Resource):
                 if key not in data:
                     extra_data[key] = getattr(current, key, '')
         out.update(extra_data)
+        if self.kind == 'customer' and out.get('gstin') and not out.get('place_of_supply'):
+            gstin_details = services.map_gstin(out['gstin'])
+            out['place_of_supply'] = (
+                gstin_details['state'] if gstin_details['state_code'] == '97'
+                else f"[{gstin_details['state_code']}] {gstin_details['state']}"
+            )
+        if self.kind == 'vendor' and out.get('gstin'):
+            current_source = re.sub(
+                r'^\[\d+\]\s*', '', str(out.get('source_of_supply') or '')
+            ).strip().casefold()
+            old_registered_state = str(getattr(current, 'state', '') or '').strip().casefold()
+            organization_state = str(getattr(getattr(current, 'organization', None), 'state', '') or '').strip().casefold()
+            source_is_default = not out.get('source_of_supply')
+            if current and 'gstin' in data and str(data.get('gstin') or '').strip().upper() != current.gstin:
+                source_is_default = source_is_default or current_source in (
+                    old_registered_state, organization_state
+                )
+            if source_is_default:
+                gstin_details = services.map_gstin(out['gstin'])
+                out['source_of_supply'] = (
+                    gstin_details['state'] if gstin_details['state_code'] == '97'
+                    else f"[{gstin_details['state_code']}] {gstin_details['state']}"
+                )
         if (
             self.kind == 'vendor'
             and (current is None or 'gst_treatment' in data)
@@ -2291,7 +2314,8 @@ class VendorResource(PartyResource):
             '_import_requires_confirmation', '_import_provided_fields',
             'import_review_required', 'import_review_confirmed',
         }
-        source_fields = set(provided_fields or [])
+        provided_fields = set(provided_fields or [])
+        source_fields = set(provided_fields)
         if confirmed:
             source_fields.update({'gst_treatment', 'place_of_supply'})
         if 'name' not in source_fields and source_fields.intersection({
@@ -2303,6 +2327,34 @@ class VendorResource(PartyResource):
             if key in source_fields and key not in internal_keys
             and value is not None and value != ''
         }
+        if (
+            self.kind == 'customer'
+            and 'gstin' in update_data
+            and 'place_of_supply' not in provided_fields
+        ):
+            mapped = services.map_gstin(str(update_data['gstin']))
+            current_pos = re.sub(r'^\[\d+\]\s*', '', str(obj.place_of_supply or '')).strip().casefold()
+            current_registered_state = str(obj.state or '').strip().casefold()
+            organization_state = str(getattr(obj.organization, 'state', '') or '').strip().casefold()
+            if not current_pos or current_pos in (current_registered_state, organization_state):
+                update_data['place_of_supply'] = (
+                    mapped['state'] if mapped['state_code'] == '97'
+                    else f"[{mapped['state_code']}] {mapped['state']}"
+                )
+        if (
+            self.kind == 'vendor'
+            and 'gstin' in update_data
+            and 'source_of_supply' not in provided_fields
+        ):
+            mapped = services.map_gstin(str(update_data['gstin']))
+            current_source = re.sub(r'^\[\d+\]\s*', '', str(obj.source_of_supply or '')).strip().casefold()
+            current_registered_state = str(obj.state or '').strip().casefold()
+            organization_state = str(getattr(obj.organization, 'state', '') or '').strip().casefold()
+            if not current_source or current_source in (current_registered_state, organization_state):
+                update_data['source_of_supply'] = (
+                    mapped['state'] if mapped['state_code'] == '97'
+                    else f"[{mapped['state_code']}] {mapped['state']}"
+                )
         update_keys = set(update_data)
         validation_data = {
             field.name: getattr(obj, field.attname if field.is_relation else field.name)
@@ -25569,6 +25621,9 @@ def settings_organization_view(request):
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
     data = body(request)
     c = Cleaner(data)
+    previous_gstin = org.gstin or ''
+    previous_pan = org.pan or ''
+    previous_state = org.state or ''
 
     updatable_fields = [
         ('name', lambda: c.text('name', True, 200)),
@@ -25621,11 +25676,20 @@ def settings_organization_view(request):
 
     if 'gstin' in data and org.gstin:
         mapped_gstin = services.map_gstin(org.gstin)
-        submitted_pan = str(data.get('pan') or org.pan or '').strip().upper()
-        if submitted_pan and submitted_pan != mapped_gstin['pan']:
+        submitted_pan = str(data.get('pan') or '').strip().upper()
+        gstin_changed = mapped_gstin['gstin'] != previous_gstin
+        if submitted_pan and submitted_pan != mapped_gstin['pan'] and not (
+            gstin_changed and submitted_pan == previous_pan
+        ):
             raise ApiError(400, 'Organization PAN must match the PAN embedded in GSTIN.')
         org.gstin = mapped_gstin['gstin']
         org.pan = mapped_gstin['pan']
+        submitted_state = str(data.get('state') or '').strip()
+        if gstin_changed and (
+            not submitted_state
+            or submitted_state.casefold() == previous_state.strip().casefold()
+        ):
+            org.state = mapped_gstin['state']
 
     for json_field in ('ai_settings', 'general_settings', 'portal_settings', 'reminder_settings', 'email_settings', 'sms_settings', 'pdf_templates', 'number_series', 'digital_signature', 'tax_settings', 'direct_tax_settings'):
         if json_field in data and isinstance(data[json_field], dict):

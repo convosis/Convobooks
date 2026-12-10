@@ -1441,6 +1441,7 @@ const GST_STATE_OPTIONS = [
   ['[27] Maharashtra', '[27] Maharashtra'],
   ['[07] Delhi', '[07] Delhi'],
   ['[24] Gujarat', '[24] Gujarat'],
+  ['[25] Daman and Diu (legacy GST code)', '[25] Daman and Diu (legacy GST code)'],
   ['[36] Telangana', '[36] Telangana'],
   ['[37] Andhra Pradesh', '[37] Andhra Pradesh'],
   ['[19] West Bengal', '[19] West Bengal'],
@@ -3384,17 +3385,23 @@ async function partyForm(kind, id, onDone, onCancel) {
         });
       }
 
+      let prefillInFlight = false;
       const doPrefill = async () => {
+        if (prefillInFlight) return;
         const gstinVal = ($('#gst_prefill_code', modal.el).value || $('#gstin', modal.el).value || '').trim().toUpperCase();
         if (!gstinVal || gstinVal.length < 15) {
           toast('Please enter a valid 15-character GSTIN to prefill.', 'err');
           return;
         }
+        const lookupToken = gstinLookupToken;
+        prefillInFlight = true;
         const btn = $('#btn_trigger_gst_prefill', modal.el);
         btn.disabled = true;
         btn.textContent = 'Fetching…';
         try {
           const res = await api('compliance/gstin-lookup/' + encodeURIComponent(gstinVal) + '/');
+          if (lookupToken !== gstinLookupToken
+              || $('#gstin', modal.el).value.trim().toUpperCase() !== gstinVal) return;
           $('#company', modal.el).value = res.company_name || res.legal_name || '';
           $('#name', modal.el).value = res.display_name || res.trade_name || res.legal_name || '';
           $('#gstin', modal.el).value = res.gstin;
@@ -3402,19 +3409,10 @@ async function partyForm(kind, id, onDone, onCancel) {
           $('#pan', modal.el).value = res.pan;
 
           const posSel = $('#' + (isCust ? 'place_of_supply' : 'source_of_supply'), modal.el);
-          if (posSel && res.place_of_supply) {
+          if (posSel && res.place_of_supply && !registeredStateUserEdited) {
             for (const opt of posSel.options) {
               if (opt.value.includes(res.state_code) || opt.value.includes(res.state)) {
                 opt.selected = true; break;
-              }
-              if (!isCust) {
-                const vendorPos = $('#place_of_supply', modal.el);
-                if (vendorPos && res.place_of_supply) {
-                  const match = Array.from(vendorPos.options).find(opt =>
-                    opt.value.includes(res.state_code) || opt.value.includes(res.state)
-                  );
-                  if (match) vendorPos.value = match.value;
-                }
               }
             }
           }
@@ -3436,11 +3434,13 @@ async function partyForm(kind, id, onDone, onCancel) {
           $('#billing_city', modal.el).value = res.billing_city || '';
           $('#billing_state', modal.el).value = res.billing_state || res.state || '';
           $('#billing_pincode', modal.el).value = res.billing_pincode || '';
+          await mapPartyGstin(res.gstin || gstinVal);
 
           toast(`Successfully prefilled ${res.legal_name} from GST Portal!`, 'ok');
         } catch (err) {
           toast(err.message || 'Unable to fetch GST details.', 'err');
         } finally {
+          prefillInFlight = false;
           btn.disabled = false;
           btn.textContent = 'Prefill';
         }
@@ -3480,13 +3480,23 @@ async function partyForm(kind, id, onDone, onCancel) {
       const gstinInput = $('#gstin', modal.el);
       const panInput = $('#pan', modal.el);
       const billingStateInput = $('#billing_state', modal.el);
+      const registeredStateSelect = $('#' + (isCust ? 'place_of_supply' : 'source_of_supply'), modal.el);
       const gstinError = modal.el.querySelector('[data-err="gstin"]');
       let gstinLookupToken = 0;
       let derivedPan = '';
       let derivedBillingState = '';
+      let derivedRegisteredState = '';
       const initialBillingState = billingStateInput?.value || '';
+      const initialRegisteredState = registeredStateSelect?.value || '';
       let billingStateUserEdited = false;
+      const existingRegisteredStateOption = stateOptionFor(r.state);
+      let registeredStateUserEdited = Boolean(
+        id && isCust && initialRegisteredState && existingRegisteredStateOption
+        && initialRegisteredState !== existingRegisteredStateOption
+        && initialRegisteredState !== configuredOrgPlace
+      );
       billingStateInput?.addEventListener('input', () => { billingStateUserEdited = true; });
+      registeredStateSelect?.addEventListener('change', () => { registeredStateUserEdited = true; });
       const showGstinMessage = (message, invalid = false) => {
         if (!gstinError) return;
         gstinError.textContent = message;
@@ -3501,12 +3511,20 @@ async function partyForm(kind, id, onDone, onCancel) {
         if (!value) {
           if (panInput && derivedPan && panInput.value.trim().toUpperCase() === derivedPan) panInput.value = '';
           if (billingStateInput && derivedBillingState && billingStateInput.value.trim() === derivedBillingState) billingStateInput.value = initialBillingState;
+          if (registeredStateSelect && derivedRegisteredState && registeredStateSelect.value === derivedRegisteredState) registeredStateSelect.value = initialRegisteredState;
           derivedPan = '';
           derivedBillingState = '';
+          derivedRegisteredState = '';
           showGstinMessage('');
           return;
         }
         if (value.length < 15) {
+          if (panInput && derivedPan && panInput.value.trim().toUpperCase() === derivedPan) panInput.value = '';
+          if (billingStateInput && derivedBillingState && billingStateInput.value.trim() === derivedBillingState) billingStateInput.value = initialBillingState;
+          if (registeredStateSelect && derivedRegisteredState && registeredStateSelect.value === derivedRegisteredState) registeredStateSelect.value = initialRegisteredState;
+          derivedPan = '';
+          derivedBillingState = '';
+          derivedRegisteredState = '';
           showGstinMessage('');
           return;
         }
@@ -3518,7 +3536,8 @@ async function partyForm(kind, id, onDone, onCancel) {
           const mapped = await api(`compliance/gstin-map/${encodeURIComponent(value)}/`);
           if (token !== gstinLookupToken || gstinInput.value.trim().toUpperCase() !== value) return;
           if (panInput) {
-            if (panInput.value.trim() && panInput.value.trim().toUpperCase() !== mapped.pan) {
+            const currentPan = panInput.value.trim().toUpperCase();
+            if (currentPan && currentPan !== mapped.pan && currentPan !== derivedPan) {
               showGstinMessage('PAN conflicts with the PAN embedded in GSTIN.', true);
               return;
             }
@@ -3530,6 +3549,16 @@ async function partyForm(kind, id, onDone, onCancel) {
                   || billingStateInput.value.trim() === derivedBillingState)) {
             billingStateInput.value = mapped.state;
             derivedBillingState = mapped.state;
+          }
+          const mappedStateCode = String(mapped.state_code || '').padStart(2, '0');
+          const mappedStateOption = GST_STATE_OPTIONS.find(([option]) =>
+            option && new RegExp(`^\\[${mappedStateCode}\\]`).test(option)
+          )?.[0] || stateOptionFor(mapped.state);
+          if (registeredStateSelect && mappedStateOption && !registeredStateUserEdited
+              && (!registeredStateSelect.value || registeredStateSelect.value === initialRegisteredState
+                  || registeredStateSelect.value === derivedRegisteredState)) {
+            registeredStateSelect.value = mappedStateOption;
+            derivedRegisteredState = mappedStateOption;
           }
           gstinInput.title = `PAN and registered state mapped. Registration status is not verified.`;
           showGstinMessage('');

@@ -2091,6 +2091,40 @@ async function renderOrgProfilePage(container) {
     </div>
   `;
 
+  const profileGstinInput = container.querySelector('#profGstin');
+  const profilePanInput = container.querySelector('#profPan');
+  const profileStateInput = container.querySelector('#profState');
+  const initialProfilePan = profilePanInput.value.trim().toUpperCase();
+  const initialProfileState = profileStateInput.value.trim();
+  let derivedProfilePan = '';
+  let derivedProfileState = '';
+  let profilePanEdited = false;
+  let profileStateEdited = false;
+  let profileGstinRequest = 0;
+  profilePanInput.addEventListener('input', () => { profilePanEdited = true; });
+  profileStateInput.addEventListener('input', () => { profileStateEdited = true; });
+  const mapOrganizationGstin = async raw => {
+    const request = ++profileGstinRequest;
+    const gstin = String(raw || '').trim().toUpperCase();
+    profileGstinInput.value = gstin;
+    if (!gstin || gstin.length !== 15 || !/^[0-9A-Z]{15}$/.test(gstin)) return;
+    try {
+      const mapped = await api(`compliance/gstin-map/${encodeURIComponent(gstin)}/`);
+      if (request !== profileGstinRequest || profileGstinInput.value.trim().toUpperCase() !== gstin) return;
+      if (!profilePanEdited && (!profilePanInput.value.trim() || profilePanInput.value.trim().toUpperCase() === initialProfilePan || profilePanInput.value.trim().toUpperCase() === derivedProfilePan)) {
+        profilePanInput.value = mapped.pan;
+        derivedProfilePan = mapped.pan;
+      }
+      if (!profileStateEdited && (!profileStateInput.value.trim() || profileStateInput.value.trim() === initialProfileState || profileStateInput.value.trim() === derivedProfileState)) {
+        profileStateInput.value = mapped.state;
+        derivedProfileState = mapped.state;
+      }
+      profileGstinInput.title = 'PAN and registered state mapped. Registration status is not verified.';
+    } catch (_) {}
+  };
+  profileGstinInput.addEventListener('input', event => { mapOrganizationGstin(event.target.value); });
+  if (profileGstinInput.value) mapOrganizationGstin(profileGstinInput.value);
+
   container.querySelector('#btnSaveOrgProfile').addEventListener('click', async () => {
     const payload = {
       name: container.querySelector('#profOrgName').value.trim(),
