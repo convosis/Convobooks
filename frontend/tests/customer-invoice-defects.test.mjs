@@ -32,6 +32,11 @@ for (const asset of assets) {
     assert.match(forms, /Please select a branch before saving this recurring profile/);
     assert.match(forms, /const recBusinessLocationId = rec \? String\(rec\.business_location_id \|\| ''\) : ''/);
     assert.match(forms, /party-configured-custom-field/);
+    const partyFormStart = forms.indexOf('async function partyForm(');
+    const partyFormEnd = forms.indexOf('window._partyFormImpl = partyForm;', partyFormStart);
+    const partyForm = forms.slice(partyFormStart, partyFormEnd);
+    assert.match(partyForm, /onSubmit:\s*async\s*\(\s*d\s*,\s*action\s*,\s*form\s*\)\s*=>/);
+    assert.match(forms, /await onSubmit\(readForm\(form\), e\.submitter \? e\.submitter\.value : acts\[0\]\.value, form\)/);
     assert.match(settings, /\{ key: 'customers', label: 'Customers' \}/);
     assert.match(pages, /custom-fields\/\?module=customers&page_size=100/);
     assert.match(pages, /else location\.hash = '#\/sales\/retainer-invoices'/);

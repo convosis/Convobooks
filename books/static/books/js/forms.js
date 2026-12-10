@@ -4318,7 +4318,7 @@ async function partyForm(kind, id, onDone, onCancel) {
       });
       renderDocs();
     },
-    onSubmit: async d => {
+    onSubmit: async (d, action, form) => {
       const phoneValidationErrors = {};
       const phoneError = value => {
         const phoneValue = String(value || '').trim();

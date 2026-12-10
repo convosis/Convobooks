@@ -104,7 +104,7 @@ class DuplicateCustomerFormsTestCase(SimpleTestCase):
         self.assertIn("communication-character-count", content)
         with open(self.template_index, 'r', encoding='utf-8') as f:
             template = f.read()
-        self.assertIn("pages.js' %}?v=2.4.40", template)
+        self.assertIn("pages.js' %}?v=2.4.53", template)
 
     def test_customer_white_preview_and_full_table(self):
         with open(self.static_pages_js, 'r', encoding='utf-8') as f:
@@ -152,17 +152,17 @@ class DuplicateCustomerFormsTestCase(SimpleTestCase):
         with open(self.template_index, 'r', encoding='utf-8') as f:
             t_content = f.read()
         self.assertIn("core.js' %}?v=2.2.8", t_content)
-        self.assertIn("glass.css' %}?v=2.2.13", t_content)
-        self.assertIn("forms.js' %}?v=2.3.39", t_content)
-        self.assertIn("app.css' %}?v=2.4.18", t_content)
-        self.assertIn("pages.js' %}?v=2.4.40", t_content)
-        self.assertIn("app.js' %}?v=2.3.16", t_content)
+        self.assertIn("glass.css' %}?v=2.2.14", t_content)
+        self.assertIn("forms.js' %}?v=2.3.42", t_content)
+        self.assertIn("app.css' %}?v=2.4.31", t_content)
+        self.assertIn("pages.js' %}?v=2.4.53", t_content)
+        self.assertIn("app.js' %}?v=2.3.17", t_content)
 
         with open(self.frontend_index, 'r', encoding='utf-8') as f:
             fe_content = f.read()
         self.assertIn("core.js?v=2.2.8", fe_content)
-        self.assertIn("glass.css?v=2.2.13", fe_content)
-        self.assertIn("forms.js?v=2.3.39", fe_content)
-        self.assertIn("app.css?v=2.4.18", fe_content)
-        self.assertIn("pages.js?v=2.4.33", fe_content)
+        self.assertIn("glass.css?v=2.2.14", fe_content)
+        self.assertIn("forms.js?v=2.3.42", fe_content)
+        self.assertIn("app.css?v=2.4.29", fe_content)
+        self.assertIn("pages.js?v=2.4.50", fe_content)
         self.assertIn("app.js?v=2.3.15", fe_content)
