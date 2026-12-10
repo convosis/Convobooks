@@ -820,6 +820,19 @@ document.addEventListener('click', async e => {
     const k = (togG && togG.dataset.toggleG) || (g && g.dataset.g);
     const navG = NAV.find(n => n[1] === k);
     const hasSub = Boolean(navG && navG[2] && navG[2].length > 0);
+    if (k === 'home' && !togG) {
+      const dest = DEFAULT_ROUTES.home || 'home/dashboard';
+      const curNav = (location.hash.slice(2) || 'home/dashboard').replace(/^\/+|\/+$/g, '').split('?')[0];
+      openG = ['home'];
+      pref.set('open', openG);
+      document.body.classList.remove('col', 'mo');
+      if (curNav === dest) {
+        drawNav(dest);
+      } else {
+        location.hash = '#/' + dest;
+      }
+      return;
+    }
     if (hasSub) {
       if (openG.includes(k)) {
         openG = [];
