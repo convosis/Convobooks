@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache, wraps
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.contrib.auth import get_user_model
 from django.conf import settings
@@ -106,6 +107,7 @@ from .models import (
     RetainerInvoice, RetainerInvoiceAllocation, RetainerInvoiceLine, RetainerPayment, SalesOrder,
     SalesOrderLine, SecurityBackupRecord, Sequence, StockMovement, SubscriptionInvoice, TenantSubscription, TimeLog, UserInvitation, UserProfile, OrganizationMembership, OTPVerification, Vendor, VendorCredit,
     UserReportFavorite,
+    UserReportVisit,
     VendorCreditLine, VendorPortalAccess, Warehouse, WebhookConfig, WorkflowRule,
     FixedAsset, DepreciationEntry, Budget, RecurringBill, RecurringExpense, ExchangeRate,
     MileageExpenseClaim, BalanceNetting, BillOfEntry, DirectTaxRuleSet,
@@ -19992,6 +19994,435 @@ def report_favorites_view(request):
 
 
 @api_view
+def report_visits_view(request, report_key):
+    if request.method not in ('GET', 'POST'):
+        raise ApiError(405, 'Method not allowed.')
+
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'Choose an active organization to access report activity.')
+    report = next(
+        (entry for entry in get_report_catalog(org) if entry['key'] == report_key),
+        None,
+    )
+    if not report:
+        raise ApiError(404, 'This report is not available in the current organization.')
+
+    visits = UserReportVisit.objects.filter(
+        user=request.user,
+        organization=org,
+        report_key=report_key,
+    )
+    if request.method == 'POST':
+        visit = UserReportVisit.objects.create(
+            user=request.user,
+            organization=org,
+            report_key=report_key,
+        )
+        return j({
+            'report_key': report_key,
+            'visited_at': visit.visited_at.isoformat(),
+        }, 201)
+
+    history = list(visits.values('visited_at')[:100])
+    return j({
+        'report_key': report_key,
+        'visits': [{'visited_at': row['visited_at'].isoformat()} for row in history],
+    })
+
+
+def _redact_audit_values(value):
+    sensitive_markers = (
+        'password', 'secret', 'token', 'credential', 'authorization',
+        'privatekey', 'apikey', 'cookie', 'session', 'signature',
+    )
+    if isinstance(value, dict):
+        return {
+            key: '[REDACTED]' if any(
+                marker in re.sub(r'[^a-z0-9]+', '', str(key).lower())
+                for marker in sensitive_markers
+            )
+            else _redact_audit_values(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_audit_values(item) for item in value]
+    return value
+
+
+@api_view
+def report_audit_trail_view(request, audit_id):
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    organization = get_user_org(request.user, request)
+    if not organization:
+        raise ApiError(403, 'Choose an active organization to access audit history.')
+    check_permission(
+        request,
+        allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT, UserProfile.AUDITOR],
+    )
+    selected = AuditLog.objects.filter(
+        organization=organization,
+        pk=audit_id,
+    ).first()
+    if not selected:
+        raise ApiError(404, 'Audit record not found.')
+    revisions = AuditLog.objects.filter(
+        organization=organization,
+        entity_type=selected.entity_type,
+        entity_id=selected.entity_id,
+    ).order_by('timestamp', 'id').values(
+        'timestamp',
+        'username',
+        'action',
+        'summary',
+        'status',
+        'previous_values',
+        'new_values',
+    )[:100]
+    return j({
+        'entity_type': selected.entity_type,
+        'entity_id': selected.entity_id,
+        'revisions': [
+            {
+                **row,
+                'previous_values': _redact_audit_values(row['previous_values'] or {}),
+                'new_values': _redact_audit_values(row['new_values'] or {}),
+            }
+            for row in revisions
+        ],
+    })
+
+
+def _activity_report_timezone(organization):
+    timezone_value = getattr(organization, 'time_zone', '') or ''
+    timezone_match = re.search(r'\(([^()]+/[^()]+)\)\s*$', timezone_value)
+    timezone_name = timezone_match.group(1) if timezone_match else timezone_value.strip()
+    try:
+        return ZoneInfo(timezone_name) if timezone_name else timezone.get_default_timezone()
+    except ZoneInfoNotFoundError:
+        raise ApiError(400, 'The organization time zone is invalid. Update it in organization settings.')
+
+
+def _activity_report_datetime_range(start, end, organization):
+    report_timezone = _activity_report_timezone(organization)
+    start_at = datetime.datetime.combine(start, datetime.time.min, tzinfo=report_timezone)
+    end_before = datetime.datetime.combine(
+        end + datetime.timedelta(days=1),
+        datetime.time.min,
+        tzinfo=report_timezone,
+    )
+    return start_at, end_before
+
+
+def _activity_report_date_range(request, organization):
+    range_name = (request.GET.get('range') or 'this_month').strip().lower()
+    report_timezone = _activity_report_timezone(organization)
+    if range_name == 'custom':
+        cleaner = Cleaner(request.GET.dict())
+        start = cleaner.date('start')
+        end = cleaner.date('end')
+        cleaner.done('Enter a valid custom date range.')
+    else:
+        ranges = {
+            'today', 'this_week', 'this_month', 'this_quarter', 'this_year',
+            'yesterday', 'previous_week', 'previous_month',
+            'previous_quarter', 'previous_year',
+        }
+        if range_name not in ranges:
+            raise ApiError(400, 'Choose a valid Activity report date range.')
+        today = timezone.now().astimezone(report_timezone).date()
+        week_start = today - datetime.timedelta(days=today.weekday())
+        month_start = today.replace(day=1)
+        quarter_month = ((today.month - 1) // 3) * 3 + 1
+        quarter_start = today.replace(month=quarter_month, day=1)
+        year_start = today.replace(month=1, day=1)
+        if range_name == 'today':
+            start = end = today
+        elif range_name == 'this_week':
+            start, end = week_start, today
+        elif range_name == 'this_month':
+            start, end = month_start, today
+        elif range_name == 'this_quarter':
+            start, end = quarter_start, today
+        elif range_name == 'this_year':
+            start, end = year_start, today
+        elif range_name == 'yesterday':
+            start = end = today - datetime.timedelta(days=1)
+        elif range_name == 'previous_week':
+            end = week_start - datetime.timedelta(days=1)
+            start = end - datetime.timedelta(days=6)
+        elif range_name == 'previous_month':
+            end = month_start - datetime.timedelta(days=1)
+            start = end.replace(day=1)
+        elif range_name == 'previous_quarter':
+            end = quarter_start - datetime.timedelta(days=1)
+            start = end.replace(month=((end.month - 1) // 3) * 3 + 1, day=1)
+        else:
+            end = year_start - datetime.timedelta(days=1)
+            start = end.replace(month=1, day=1)
+    if start > end:
+        raise ApiError(400, 'Start date must not be after end date.')
+    if (end.year - start.year) * 12 + end.month - start.month >= 24:
+        raise ApiError(400, 'Choose a range of less than 24 months.')
+    return start, end
+
+
+def _activity_report_result(request, name, organization, start, end):
+    unavailable = {
+        'customer-reviews': (
+            'Customer review history is not currently tracked by this organization.'
+        ),
+        'api-usage': (
+            'API request telemetry is not currently stored, so usage totals cannot be reported.'
+        ),
+        'pending-inventory-valuations': (
+            'The inventory system does not currently store pending valuation records.'
+        ),
+    }
+    if name in unavailable:
+        return j({
+            'report': name,
+            'period': {'start': start, 'end': end},
+            'results': [],
+            'count': 0,
+            'availability': 'unavailable',
+            'message': unavailable[name],
+        })
+
+    start_at, end_before = _activity_report_datetime_range(start, end, organization)
+    try:
+        page = max(1, int(request.GET.get('page', 1)))
+        page_size = min(200, max(1, int(request.GET.get('page_size', 50))))
+    except (TypeError, ValueError):
+        raise ApiError(400, 'Invalid report pagination.')
+
+    if name == 'system-mails':
+        queryset = CommunicationEvent.objects.filter(
+            organization=organization,
+            channel__in=('email', 'scheduled_email'),
+            created_at__gte=start_at,
+            created_at__lt=end_before,
+        ).order_by('-created_at', '-id')
+        serializer = lambda row: {
+            'date': row['created_at'],
+            'subject': row['subject'] or '(No subject)',
+            'mail_type': row['resource_type'],
+            'delivery_status': row['status'],
+        }
+        coverage = 'Email communication events recorded by the application.'
+        available_columns = ('date', 'subject', 'mail_type', 'delivery_status')
+    elif name == 'activity-logs-audit-trail':
+        queryset = AuditLog.objects.filter(
+            organization=organization,
+            timestamp__gte=start_at,
+            timestamp__lt=end_before,
+        ).order_by('-timestamp', '-id')
+        raw_filters = request.GET.get('filters', '')
+        if raw_filters:
+            try:
+                filters = json.loads(raw_filters)
+            except (TypeError, ValueError):
+                raise ApiError(400, 'Advanced filters must be valid JSON.')
+            if not isinstance(filters, list) or len(filters) > 10:
+                raise ApiError(400, 'Provide no more than ten advanced filters.')
+            allowed_fields = {
+                'activity_details': ('summary', 'icontains'),
+                'user': ('username', 'iexact'),
+                'customer_name': ('summary', 'icontains'),
+                'vendor': ('summary', 'icontains'),
+                'operation_type': ('action', 'iexact'),
+            }
+            for entry in filters:
+                if not isinstance(entry, dict):
+                    raise ApiError(400, 'Each advanced filter must be an object.')
+                field = entry.get('field')
+                condition = entry.get('condition')
+                value = entry.get('value')
+                if (
+                    field not in allowed_fields
+                    or condition not in ('is_in', 'is_not_in')
+                    or not isinstance(value, str)
+                    or not value.strip()
+                    or len(value) > 200
+                ):
+                    raise ApiError(400, 'An advanced filter contains an invalid field, condition, or value.')
+                model_field, lookup = allowed_fields[field]
+                predicate = {f'{model_field}__{lookup}': value.strip()}
+                queryset = (
+                    queryset.filter(**predicate)
+                    if condition == 'is_in'
+                    else queryset.exclude(**predicate)
+                )
+        serializer = lambda row: {
+            'audit_id': row['id'],
+            'date': row['timestamp'],
+            'activity_details': f"{row['action']} · {row['entity_type']}",
+            'description': row['summary'],
+            'user': row['username'],
+            'operation_type': row['action'],
+        }
+        coverage = 'Captured application audit events; historical events are not reconstructed.'
+        available_columns = ('date', 'activity_details', 'description')
+    elif name == 'exception-report':
+        queryset = FinancialAnomaly.objects.filter(
+            organization=organization,
+            detected_at__gte=start_at,
+            detected_at__lt=end_before,
+        ).order_by('-detected_at', '-id')
+        serializer = lambda row: {
+            'date': row['detected_at'],
+            'exception': row['title'],
+            'type': row['anomaly_type'],
+            'severity': row['severity'],
+            'description': row['description'],
+            'status': row['status'],
+            'entity_type': row['entity_type'],
+            'entity_id': row['entity_id'],
+        }
+        coverage = 'Exceptions recorded by the existing financial anomaly detector.'
+        available_columns = (
+            'date', 'exception', 'type', 'severity', 'description', 'status',
+            'entity_type', 'entity_id',
+        )
+    elif name == 'portal-activities':
+        customer_access = CustomerPortalAccess.objects.filter(
+            organization=organization,
+            customer__organization=organization,
+            last_login_at__gte=start_at,
+            last_login_at__lt=end_before,
+        ).select_related('customer')
+        vendor_access = VendorPortalAccess.objects.filter(
+            organization=organization,
+            vendor__organization=organization,
+            last_login_at__gte=start_at,
+            last_login_at__lt=end_before,
+        ).select_related('vendor')
+        rows = [
+            {
+                'date': access.last_login_at,
+                'portal_user': access.portal_username or access.customer.name,
+                'activity': 'Last portal login',
+                'party': access.customer.name,
+                'party_type': 'Customer',
+            }
+            for access in customer_access
+        ]
+        rows.extend(
+            {
+                'date': access.last_login_at,
+                'portal_user': access.vendor.name,
+                'activity': 'Last portal login',
+                'party': access.vendor.name,
+                'party_type': 'Vendor',
+            }
+            for access in vendor_access
+        )
+        rows.sort(key=lambda row: row['date'], reverse=True)
+        total = len(rows)
+        serializer = lambda row: row
+        queryset = rows
+        coverage = (
+            'Only the most recent portal login is retained; page views and other portal events are not tracked.'
+        )
+        available_columns = ('date', 'portal_user', 'activity', 'party', 'party_type')
+    else:
+        raise ApiError(404, 'Unknown Activity report.')
+
+    filter_options = None
+    if name == 'activity-logs-audit-trail':
+        filter_options = {
+            'user': list(
+                AuditLog.objects.filter(organization=organization)
+                .order_by()
+                .values_list('username', flat=True)
+                .distinct()[:200]
+            ),
+            'operation_type': list(
+                AuditLog.objects.filter(organization=organization)
+                .order_by()
+                .values_list('action', flat=True)
+                .distinct()[:100]
+            ),
+            'customer_name': list(
+                Customer.objects.filter(organization=organization, active=True)
+                .order_by('name')
+                .values_list('name', flat=True)[:500]
+            ),
+            'vendor': list(
+                Vendor.objects.filter(organization=organization, active=True)
+                .order_by('name')
+                .values_list('name', flat=True)[:500]
+            ),
+        }
+
+    if name != 'portal-activities':
+        total = queryset.count()
+        values = queryset.values(
+            *(
+                ('created_at', 'subject', 'resource_type', 'status')
+                if name == 'system-mails'
+                else (
+                    ('id', 'timestamp', 'action', 'entity_type', 'summary', 'username')
+                    if name == 'activity-logs-audit-trail'
+                    else (
+                        'detected_at', 'title', 'anomaly_type', 'severity',
+                        'description', 'status', 'entity_type', 'entity_id',
+                    )
+                )
+            )
+        )
+        export_format = (request.GET.get('export') or '').lower()
+        if export_format:
+            records = list(values[:10000])
+        else:
+            offset = (page - 1) * page_size
+            records = list(values[offset:offset + page_size])
+        rows = [serializer(record) for record in records]
+    else:
+        export_format = (request.GET.get('export') or '').lower()
+        rows = rows[:10000] if export_format else rows[(page - 1) * page_size:page * page_size]
+
+    requested_columns = request.GET.get('columns')
+    if requested_columns:
+        selected_columns = [column.strip() for column in requested_columns.split(',') if column.strip()]
+        if (
+            not selected_columns
+            or len(selected_columns) > len(available_columns)
+            or any(column not in available_columns for column in selected_columns)
+        ):
+            raise ApiError(400, 'Choose valid columns for this Activity report.')
+    else:
+        selected_columns = list(available_columns)
+    rows = [
+        {
+            **({'audit_id': row['audit_id']} if name == 'activity-logs-audit-trail' and not export_format else {}),
+            **{column: row[column] for column in selected_columns if column in row},
+        }
+        for row in rows
+    ]
+    result = {
+        'report': name,
+        'period': {'start': start, 'end': end},
+        'results': rows,
+        'count': total,
+        'availability': 'available',
+        'coverage': coverage,
+        'pagination': {
+            'page': page,
+            'page_size': page_size,
+            'total': total,
+            'pages': (total + page_size - 1) // page_size,
+        },
+        'export_limit': 10000,
+    }
+    if filter_options is not None:
+        result['filter_options'] = filter_options
+    export = _report_export_response(request, name, result)
+    return export if export is not None else j(result)
+
+
+@api_view
 def reports_view(request, name):
     if request.method != 'GET':
         raise ApiError(405, 'Method not allowed.')
@@ -20009,9 +20440,41 @@ def reports_view(request, name):
             )
         for report in reports:
             report['is_favorite'] = report['key'] in favorite_keys
+        latest_visits = {}
+        if org:
+            latest_visits = {
+                visit['report_key']: visit['last_visited'].isoformat()
+                for visit in UserReportVisit.objects.filter(
+                    user=request.user,
+                    organization=org,
+                    report_key__in=[report['key'] for report in reports],
+                ).values('report_key').annotate(last_visited=Max('visited_at'))
+            }
+        for report in reports:
+            report['last_visited'] = latest_visits.get(report['key'])
         return j({'categories': REPORT_CATEGORIES, 'reports': reports})
-    start, end = parse_range(request)
     user_org = get_user_org(request.user, request)
+    activity_report_names = {
+        'system-mails',
+        'activity-logs-audit-trail',
+        'exception-report',
+        'portal-activities',
+        'customer-reviews',
+        'api-usage',
+        'pending-inventory-valuations',
+    }
+    if name in activity_report_names:
+        if not user_org:
+            raise ApiError(403, 'Choose an active organization to access Activity reports.')
+        check_permission(
+            request,
+            allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT, UserProfile.AUDITOR],
+        )
+        start, end = _activity_report_date_range(request, user_org)
+        return _activity_report_result(request, name, user_org, start, end)
+
+    start, end = parse_range(request)
+
     def report_business_location():
         location_id = request.GET.get('branch_id') or request.GET.get('business_location_id') or request.GET.get('location_id')
         location = Branch.objects.filter(
@@ -24883,7 +25346,18 @@ def settings_organization_view(request):
     for json_field in ('ai_settings', 'general_settings', 'portal_settings', 'reminder_settings', 'email_settings', 'sms_settings', 'pdf_templates', 'number_series', 'digital_signature', 'tax_settings', 'direct_tax_settings'):
         if json_field in data and isinstance(data[json_field], dict):
             current = getattr(org, json_field, {}) or {}
-            current.update(data[json_field])
+            update = data[json_field]
+            if json_field == 'general_settings':
+                update = without_legacy_gst_credentials(update)
+                for service_key in ('eway_bill', 'einvoicing'):
+                    if (
+                        isinstance(current.get(service_key), dict)
+                        and isinstance(update.get(service_key), dict)
+                    ):
+                        service_update = dict(current[service_key])
+                        service_update.update(update[service_key])
+                        update[service_key] = service_update
+            current.update(update)
             setattr(org, json_field, current)
 
     c.done()

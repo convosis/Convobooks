@@ -215,6 +215,13 @@ const ROUTES = {
 
   'reports': r => reportsCenterPage(r),
   'reports/reports-center': r => reportsCenterPage(r),
+  'reports/system-mails': r => activityReportPage(r, 'system-mails', 'System Mails'),
+  'reports/activity-logs-audit-trail': r => activityReportPage(r, 'activity-logs-audit-trail', 'Activity Logs & Audit Trail'),
+  'reports/exception-report': r => activityReportPage(r, 'exception-report', 'Exception Report'),
+  'reports/portal-activities': r => activityReportPage(r, 'portal-activities', 'Portal Activities'),
+  'reports/customer-reviews': r => activityReportPage(r, 'customer-reviews', 'Customer Reviews'),
+  'reports/api-usage': r => activityReportPage(r, 'api-usage', 'API Usage'),
+  'reports/pending-inventory-valuations': r => activityReportPage(r, 'pending-inventory-valuations', 'Pending Inventory Valuations'),
   'reports/stock-movement': r => listPage(r, LISTS.movements),
   'reports/inventory-summary': r => listPage(r, LISTS.inventory),
   'reports/stock-in-report': r => stockInReportPage(r),

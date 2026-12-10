@@ -11254,6 +11254,8 @@ function reportsCenterPage(root) {
   }, { passive: true });
   function drawCatalog() {
     const query = search.value.trim().toLocaleLowerCase();
+    const timeZoneMatch = (APP.org?.time_zone || '').match(/\(([^()]+\/[^()]+)\)\s*$/);
+    const dateOptions = timeZoneMatch ? { timeZone: timeZoneMatch[1] } : undefined;
     APP.reportsCenterState.query = search.value;
     APP.reportsCenterState.activeCategory = activeCategory;
     APP.reportsCenterState.activeView = activeView;
@@ -11263,11 +11265,17 @@ function reportsCenterPage(root) {
       (!activeCategory || report.category === activeCategory) &&
       (!query || `${report.name} ${report.category}`.toLocaleLowerCase().includes(query))
     );
-    $('#reportsCatalogTitle', root).textContent = isFavoritesView ? 'Favorites' : 'All Reports';
+    const activityView = !isFavoritesView && activeCategory === 'Activity';
+    $('#reportsCatalogTitle', root).textContent = isFavoritesView
+      ? 'Favorites'
+      : (activeCategory || 'All Reports');
     $('#reportsCatalogCount', root).textContent = String(visible.length);
+    root.querySelector('.reports-list-scroll thead').innerHTML = activityView
+      ? '<tr><th>Report Name</th><th>Created By</th><th>Last Visited</th></tr>'
+      : '<tr><th>Report Name</th><th>Report Category</th><th>Created By</th><th>Last Visited</th></tr>';
     rows.innerHTML = visible.length
-      ? visible.map(report => `<tr><td><div class="reports-catalog-name"><button type="button" class="reports-favorite-toggle${report.is_favorite ? ' is-favorite' : ''}" data-report-favorite="${esc(report.key)}" aria-label="${report.is_favorite ? 'Remove' : 'Add'} ${esc(report.name)} ${report.is_favorite ? 'from' : 'to'} Favorites" aria-pressed="${!!report.is_favorite}" title="${report.is_favorite ? 'Remove from Favorites' : 'Mark as Favorite'}"${pendingFavoriteKeys.has(report.key) ? ' disabled' : ''}><i class="${report.is_favorite ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></div></td><td>${esc(report.category)}</td><td>${esc(report.created_by || 'System Generated')}</td><td>—</td></tr>`).join('')
-      : `<tr><td colspan="4" class="empty">${isFavoritesView ? (query ? 'No favorite reports match this search.' : 'No reports have been added to Favorites yet.') : 'No enabled reports match this search.'}</td></tr>`;
+      ? visible.map(report => `<tr><td><div class="reports-catalog-name"><button type="button" class="reports-favorite-toggle${report.is_favorite ? ' is-favorite' : ''}" data-report-favorite="${esc(report.key)}" aria-label="${report.is_favorite ? 'Remove' : 'Add'} ${esc(report.name)} ${report.is_favorite ? 'from' : 'to'} Favorites" aria-pressed="${!!report.is_favorite}" title="${report.is_favorite ? 'Remove from Favorites' : 'Mark as Favorite'}"${pendingFavoriteKeys.has(report.key) ? ' disabled' : ''}><i class="${report.is_favorite ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></div></td>${activityView ? '' : `<td>${esc(report.category)}</td>`}<td>${esc(report.created_by || 'System Generated')}</td><td>${report.last_visited ? esc(new Date(report.last_visited).toLocaleString(undefined, dateOptions)) : '—'}</td></tr>`).join('')
+      : `<tr><td colspan="${activityView ? 3 : 4}" class="empty">${isFavoritesView ? (query ? 'No favorite reports match this search.' : 'No reports have been added to Favorites yet.') : 'No enabled reports match this search.'}</td></tr>`;
     root.querySelectorAll('[data-report-nav]').forEach(button => {
       button.classList.toggle('p', button.dataset.reportNav === (isFavoritesView ? 'favorites' : 'home'));
     });
@@ -11357,6 +11365,461 @@ function reportsCenterPage(root) {
   }).catch(error => {
     if (root.isConnected) rows.innerHTML = `<tr><td colspan="4">${errBox(error.message || 'Could not load reports.', true)}</td></tr>`;
   });
+}
+
+async function activityReportPage(root, reportKey, title) {
+  const reportDefinitions = {
+    'system-mails': {
+      columns: [['date', 'Date'], ['subject', 'Subject'], ['mail_type', 'Mail Type'], ['delivery_status', 'Delivery Status']],
+      defaultColumns: ['date', 'subject', 'mail_type'],
+      empty: 'There are no system generated emails.',
+    },
+    'activity-logs-audit-trail': {
+      columns: [['date', 'Date'], ['activity_details', 'Activity Details'], ['description', 'Description']],
+      empty: 'There are no recorded activities for this period.',
+    },
+    'exception-report': {
+      columns: [['date', 'Date'], ['exception', 'Exception'], ['type', 'Type'], ['severity', 'Severity'], ['status', 'Status'], ['description', 'Description'], ['entity_type', 'Affected Module'], ['entity_id', 'Record ID']],
+      defaultColumns: ['date', 'exception', 'type', 'severity', 'status'],
+      empty: 'There are no recorded exceptions for this period.',
+    },
+    'portal-activities': {
+      columns: [['date', 'Date'], ['portal_user', 'Portal User'], ['activity', 'Activity'], ['party', 'Customer / Vendor'], ['party_type', 'Portal Type']],
+      defaultColumns: ['date', 'portal_user', 'activity', 'party'],
+      empty: 'There are no recorded portal logins for this period.',
+    },
+    'customer-reviews': {
+      columns: [['date', 'Date'], ['customer', 'Customer'], ['rating', 'Rating'], ['feedback', 'Feedback']],
+      empty: 'No customer review records are available.',
+    },
+    'api-usage': {
+      columns: [['date', 'Date'], ['endpoint', 'API Endpoint'], ['status', 'Response Status'], ['count', 'Request Count']],
+      empty: 'No API usage records are available.',
+    },
+    'pending-inventory-valuations': {
+      columns: [['date', 'Date'], ['item', 'Item'], ['reference', 'Reference'], ['quantity', 'Quantity'], ['valuation_status', 'Valuation Status']],
+      empty: 'No pending inventory valuation records are available.',
+    },
+  };
+  const definition = reportDefinitions[reportKey];
+  if (!definition) {
+    root.innerHTML = errBox('Unknown Activity report.', true);
+    return;
+  }
+  PAGE.reload = () => activityReportPage(root, reportKey, title);
+  APP.activityReportState = APP.activityReportState || {};
+  const state = APP.activityReportState[reportKey] || {
+    range: 'this_month',
+    filterPanelOpen: false,
+    start: '',
+    end: '',
+    columns: definition.defaultColumns || definition.columns.map(column => column[0]),
+    filters: [],
+    page: 1,
+  };
+  APP.activityReportState[reportKey] = state;
+  let generation = 0;
+  const isAuditReport = reportKey === 'activity-logs-audit-trail';
+  const hasDataSource = !['customer-reviews', 'api-usage', 'pending-inventory-valuations'].includes(reportKey);
+  const reportRoutes = [
+    ['system-mails', 'System Mails'],
+    ['activity-logs-audit-trail', 'Activity Logs & Audit Trail'],
+    ['exception-report', 'Exception Report'],
+    ['portal-activities', 'Portal Activities'],
+    ['customer-reviews', 'Customer Reviews'],
+    ['api-usage', 'API Usage'],
+    ['pending-inventory-valuations', 'Pending Inventory Valuations'],
+  ];
+  const rangeOptions = [
+    ['today', 'Today'], ['this_week', 'This Week'], ['this_month', 'This Month'],
+    ['this_quarter', 'This Quarter'], ['this_year', 'This Year'],
+    ['yesterday', 'Yesterday'], ['previous_week', 'Previous Week'],
+    ['previous_month', 'Previous Month'], ['previous_quarter', 'Previous Quarter'],
+    ['previous_year', 'Previous Year'], ['custom', 'Custom'],
+  ];
+  const selectedColumns = () => definition.columns.filter(column => state.columns.includes(column[0]));
+  const rangeSelect = (id, value) => `<select class="in" id="${id}" style="max-width:230px;">${rangeOptions.map(([key, label]) => `<option value="${key}"${key === value ? ' selected' : ''}>${label}</option>`).join('')}</select>`;
+  const customRangeInputs = (prefix) => `<div data-custom-range="${prefix}" style="display:${state.range === 'custom' ? 'flex' : 'none'};gap:8px;align-items:end;flex-wrap:wrap;"><label class="activity-filter-field">From<input class="in" type="date" id="${prefix}-start" value="${esc(state.start)}"></label><label class="activity-filter-field">To<input class="in" type="date" id="${prefix}-end" value="${esc(state.end)}"></label></div>`;
+
+  root.innerHTML = `
+    <section class="activity-report-page">
+      <header class="activity-report-toolbar" style="position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--bd-glass-subtle);background:var(--surface-glass);backdrop-filter:blur(16px);">
+        <button type="button" class="btn" data-report-nav-toggle aria-label="Toggle report navigation" aria-expanded="false"><i class="fa-solid fa-bars"></i></button>
+        <div style="min-width:170px;flex:1;">
+          <a href="#/reports" style="color:var(--tx-muted);text-decoration:none;">Activity</a>
+          <h1 style="font-size:17px;margin:2px 0 0;">${esc(title)}</h1>
+        </div>
+        <button type="button" class="btn" data-customize-report><i class="fa-solid fa-sliders"></i><span class="activity-action-label"> Customize</span></button>
+        <button type="button" class="btn" disabled title="Report scheduling is unavailable until a secure scheduled-report service is configured"><i class="fa-regular fa-clock"></i><span class="activity-action-label"> Schedule</span></button>
+        <div style="position:relative;">
+          <button type="button" class="btn" data-export-toggle${hasDataSource ? '' : ' disabled'}><i class="fa-solid fa-download"></i> Export <i class="fa-solid fa-chevron-down"></i></button>
+          <div class="activity-export-menu card" data-export-menu hidden style="position:absolute;right:0;top:calc(100% + 6px);z-index:8;min-width:180px;padding:6px;">
+            <button type="button" class="btn" data-export="pdf" style="width:100%;text-align:left;">PDF</button>
+            <button type="button" class="btn" data-export="xlsx" style="width:100%;text-align:left;">XLSX (Microsoft Excel)</button>
+            <button type="button" class="btn" data-export="csv" style="width:100%;text-align:left;">CSV (Comma Separated Value)</button>
+            <button type="button" class="btn" data-print-report style="width:100%;text-align:left;">Print</button>
+          </div>
+        </div>
+        <button type="button" class="btn" data-show-history title="Show History" aria-label="Show report activity history"><i class="fa-solid fa-clock-rotate-left"></i></button>
+        <button type="button" class="btn" data-refresh-report aria-label="Refresh report"><i class="fa-solid fa-rotate"></i></button>
+        <button type="button" class="btn" data-close-report aria-label="Close report" style="color:var(--danger,#ef4444);"><i class="fa-solid fa-xmark"></i></button>
+      </header>
+      <div class="activity-report-filterbar" style="padding:10px 16px;border-bottom:1px solid var(--bd-glass-subtle);">
+        <button type="button" class="btn" data-toggle-filters><i class="fa-solid fa-filter"></i> Apply Filter</button>
+        <div class="activity-report-filter-controls" data-filter-panel hidden style="align-items:end;gap:12px;flex-wrap:wrap;margin-top:12px;">
+          <label class="activity-filter-field">Date Range${rangeSelect('activity-range', state.range)}</label>
+          ${customRangeInputs('activity')}
+          ${isAuditReport ? '<button type="button" class="btn" data-toggle-advanced>More Filters</button>' : ''}
+          <button type="button" class="btn p" data-run-report>Run Report</button>
+          <button type="button" class="btn" data-cancel-filters>Cancel</button>
+          ${isAuditReport ? '<div data-advanced-panel hidden style="flex-basis:100%;padding:12px 0;"><div data-filter-rows></div><button type="button" class="btn" data-add-filter>Add More</button></div>' : ''}
+        </div>
+      </div>
+      <div class="activity-report-layout" style="display:flex;min-height:0;height:calc(100vh - 220px);">
+        <aside data-report-sidebar hidden class="card" style="flex:0 0 260px;max-width:80vw;overflow:auto;margin:12px;padding:12px;">
+          <div style="font-weight:700;margin:4px 8px 10px;">Activity</div>
+          ${reportRoutes.map(([key, label]) => `<a href="#/reports/${key}" class="btn${key === reportKey ? ' p' : ''}" style="display:block;margin:4px 0;text-align:left;">${esc(label)}</a>`).join('')}
+        </aside>
+        <main class="activity-report-preview card" style="position:relative;flex:1;min-width:0;min-height:0;overflow:auto;margin:12px;padding:0;">
+          <div style="display:flex;justify-content:flex-end;padding:12px 16px;border-bottom:1px solid var(--bd-glass-subtle);">
+            <button type="button" class="btn" data-customize-columns><i class="fa-regular fa-table-columns"></i> Customize Report Columns <span class="pastel-chip chip-sky">${state.columns.length}</span></button>
+          </div>
+          <div style="text-align:center;padding:28px 16px 24px;">
+            <div style="color:var(--tx-muted);">${esc(APP.org?.name || '')}</div>
+            <h2 style="margin:12px 0 0;font-size:21px;">${esc(title)}</h2>
+          </div>
+          <div data-coverage-note hidden style="margin:0 16px 14px;padding:10px 12px;border-radius:8px;background:var(--surface-glass-subtle);color:var(--tx-muted);"></div>
+          <div class="tw" style="overflow:auto;">
+            <table style="width:100%;min-width:640px;">
+              <thead data-report-head></thead>
+              <tbody data-report-rows><tr><td class="empty">${spinner}</td></tr></tbody>
+            </table>
+          </div>
+          <div data-report-pagination style="display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:10px 16px;"></div>
+        </main>
+        <aside data-report-history hidden class="card" style="flex:0 0 320px;max-width:90vw;min-width:220px;overflow:auto;margin:12px 12px 12px 0;padding:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <h3 style="margin:0;">Report Activity</h3>
+            <button type="button" class="btn" data-close-history aria-label="Close report activity"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div data-history-body class="sub" style="margin-top:14px;">Loading…</div>
+        </aside>
+      </div>
+    </section>
+  `;
+
+  const panel = root.querySelector('[data-filter-panel]');
+  const rangeInput = root.querySelector('#activity-range');
+  const rowsEl = root.querySelector('[data-report-rows]');
+  const headEl = root.querySelector('[data-report-head]');
+  const paginationEl = root.querySelector('[data-report-pagination]');
+  const filterRowsEl = root.querySelector('[data-filter-rows]');
+  const filterDefs = {
+    activity_details: 'Activity Details',
+    user: 'User',
+    customer_name: 'Customer Name',
+    vendor: 'Vendor',
+    operation_type: 'Operation Type',
+  };
+  let filterOptions = {};
+  function drawFilters() {
+    if (!filterRowsEl) return;
+    filterRowsEl.innerHTML = (state.filters || []).map((filter, index) => {
+      const field = filterDefs[filter.field] ? filter.field : 'activity_details';
+      const options = (filterOptions[field] || []).map(value => `<option value="${esc(value)}"></option>`).join('');
+      return `<div data-filter-index="${index}" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:8px 0;">
+        <label class="activity-filter-field">Select a Field<input class="in" list="activity-filter-fields-${index}" data-filter-field value="${esc(filterDefs[field])}"><datalist id="activity-filter-fields-${index}">${Object.entries(filterDefs).map(([key,label]) => `<option value="${esc(label)}"></option>`).join('')}</datalist></label>
+        <label class="activity-filter-field">Select a Condition<select class="in" data-filter-condition><option value="is_in"${filter.condition === 'is_in' ? ' selected' : ''}>Is in</option><option value="is_not_in"${filter.condition === 'is_not_in' ? ' selected' : ''}>Is not in</option></select></label>
+        <label class="activity-filter-field">Select a Value<input class="in" list="activity-filter-values-${index}" data-filter-value value="${esc(filter.value || '')}"><datalist id="activity-filter-values-${index}">${options}</datalist></label>
+        <button type="button" class="btn" data-remove-filter="${index}" aria-label="Remove filter"><i class="fa-solid fa-trash"></i></button>
+      </div>`;
+    }).join('');
+    filterRowsEl.querySelectorAll('[data-filter-field]').forEach(input => {
+      input.addEventListener('change', () => {
+        const row = input.closest('[data-filter-index]');
+        const index = Number(row.dataset.filterIndex);
+        const key = Object.keys(filterDefs).find(value => value === input.value || filterDefs[value] === input.value);
+        if (key) state.filters[index].field = key;
+        drawFilters();
+      });
+    });
+    filterRowsEl.querySelectorAll('[data-filter-condition]').forEach(input => {
+      input.addEventListener('change', () => {
+        state.filters[Number(input.closest('[data-filter-index]').dataset.filterIndex)].condition = input.value;
+      });
+    });
+    filterRowsEl.querySelectorAll('[data-filter-value]').forEach(input => {
+      input.addEventListener('change', () => {
+        state.filters[Number(input.closest('[data-filter-index]').dataset.filterIndex)].value = input.value;
+      });
+    });
+  }
+  function formatActivityDate(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return esc(value);
+    const timeZoneMatch = (APP.org?.time_zone || '').match(/\(([^()]+\/[^()]+)\)\s*$/);
+    const options = { dateStyle: 'short', timeStyle: 'short' };
+    if (timeZoneMatch) options.timeZone = timeZoneMatch[1];
+    return esc(date.toLocaleString(undefined, options));
+  }
+  function rangeParams() {
+    const params = new URLSearchParams({ range: state.range || 'this_month' });
+    if (state.range === 'custom') {
+      const start = root.querySelector('#activity-start')?.value || state.start;
+      const end = root.querySelector('#activity-end')?.value || state.end;
+      if (!start || !end) throw new Error('Choose both a From Date and a To Date.');
+      if (start > end) throw new Error('From Date must not be after To Date.');
+      state.start = start;
+      state.end = end;
+      params.set('start', start);
+      params.set('end', end);
+    }
+    if (isAuditReport && state.filters?.length) {
+      const filters = state.filters.filter(filter => filter.value && filterDefs[filter.field]);
+      if (filters.length !== state.filters.length) throw new Error('Complete or remove each advanced filter before running the report.');
+      params.set('filters', JSON.stringify(filters));
+    }
+    params.set('columns', state.columns.join(','));
+    params.set('page', String(state.page || 1));
+    params.set('page_size', '50');
+    return params;
+  }
+  function renderRows(response) {
+    const availability = root.querySelector('[data-coverage-note]');
+    const columns = selectedColumns();
+    headEl.innerHTML = `<tr>${columns.map(([, label]) => `<th>${esc(label)}</th>`).join('')}${isAuditReport ? '<th></th>' : ''}</tr>`;
+    if (response.availability === 'unavailable') {
+      availability.hidden = false;
+      availability.textContent = response.message || 'Data is not available for this report.';
+      rowsEl.innerHTML = `<tr><td colspan="${Math.max(1, selectedColumns().length)}" class="empty">${esc(response.message || definition.empty)}</td></tr>`;
+      paginationEl.textContent = '';
+      return;
+    }
+    availability.hidden = !response.coverage;
+    availability.textContent = response.coverage || '';
+    const records = response.results || [];
+    if (!records.length) {
+      rowsEl.innerHTML = `<tr><td colspan="${Math.max(1, columns.length + (isAuditReport ? 1 : 0))}" class="empty">${esc(definition.empty)}</td></tr>`;
+    } else {
+      rowsEl.innerHTML = records.map(record => `<tr>${columns.map(([key]) => {
+        const value = record[key];
+        if (key === 'date') return `<td>${formatActivityDate(value)}</td>`;
+        return `<td>${esc(value == null || value === '' ? '—' : value)}</td>`;
+      }).join('')}${isAuditReport ? `<td><button type="button" class="btn" data-audit-trail="${esc(record.audit_id)}">View Audit Trail <i class="fa-solid fa-chevron-right"></i></button></td>` : ''}</tr>`).join('');
+    }
+    const pageInfo = response.pagination || {};
+    paginationEl.innerHTML = `<span class="sub">${Number(response.count || 0)} records${Number(response.count || 0) > 10000 ? ' (exports limited to 10,000 rows)' : ''}</span>
+      <button type="button" class="btn" data-report-page="${Math.max(1, Number(pageInfo.page || 1) - 1)}"${Number(pageInfo.page || 1) <= 1 ? ' disabled' : ''}>Previous</button>
+      <span class="sub">Page ${Number(pageInfo.page || 1)} of ${Math.max(1, Number(pageInfo.pages || 1))}</span>
+      <button type="button" class="btn" data-report-page="${Number(pageInfo.page || 1) + 1}"${Number(pageInfo.page || 1) >= Number(pageInfo.pages || 1) ? ' disabled' : ''}>Next</button>`;
+  }
+  async function loadReport() {
+    const requestGeneration = ++generation;
+    rowsEl.innerHTML = `<tr><td colspan="${Math.max(1, selectedColumns().length)}" class="empty">${spinner}</td></tr>`;
+    try {
+      const params = rangeParams();
+      const response = await api(`reports/${reportKey}/?${params.toString()}`);
+      if (!root.isConnected || requestGeneration !== generation) return;
+      filterOptions = response.filter_options || filterOptions;
+      renderRows(response);
+      if (isAuditReport && filterRowsEl && !filterRowsEl.children.length) drawFilters();
+    } catch (error) {
+      if (!root.isConnected || requestGeneration !== generation) return;
+      rowsEl.innerHTML = `<tr><td colspan="${Math.max(1, selectedColumns().length)}">${errBox(error.message || 'Could not load the report.', true)}</td></tr>`;
+      paginationEl.textContent = '';
+    }
+  }
+  rangeInput.addEventListener('change', () => {
+    state.range = rangeInput.value;
+    root.querySelector('[data-custom-range="activity"]').style.display = state.range === 'custom' ? 'flex' : 'none';
+  });
+  root.querySelector('[data-toggle-filters]').addEventListener('click', () => {
+    panel.hidden = !panel.hidden;
+    state.filterPanelOpen = !panel.hidden;
+  });
+  root.querySelector('[data-cancel-filters]')?.addEventListener('click', () => {
+    panel.hidden = true;
+    state.filters = [];
+    drawFilters();
+  });
+  root.querySelector('[data-toggle-advanced]')?.addEventListener('click', () => {
+    const advanced = root.querySelector('[data-advanced-panel]');
+    advanced.hidden = !advanced.hidden;
+    if (!advanced.hidden && !state.filters.length) {
+      state.filters.push({ field: 'activity_details', condition: 'is_in', value: '' });
+      drawFilters();
+    }
+  });
+  root.querySelector('[data-add-filter]')?.addEventListener('click', () => {
+    state.filters.push({ field: 'activity_details', condition: 'is_in', value: '' });
+    drawFilters();
+  });
+  filterRowsEl?.addEventListener('click', event => {
+    const remove = event.target.closest('[data-remove-filter]');
+    if (!remove) return;
+    state.filters.splice(Number(remove.dataset.removeFilter), 1);
+    drawFilters();
+  });
+  root.querySelector('[data-run-report]').addEventListener('click', () => {
+    state.page = 1;
+    loadReport();
+  });
+  paginationEl.addEventListener('click', event => {
+    const button = event.target.closest('[data-report-page]');
+    if (!button || button.disabled) return;
+    state.page = Number(button.dataset.reportPage);
+    loadReport();
+  });
+  root.querySelector('[data-report-nav-toggle]').addEventListener('click', event => {
+    const sidebar = root.querySelector('[data-report-sidebar]');
+    sidebar.hidden = !sidebar.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!sidebar.hidden));
+  });
+  root.querySelector('[data-close-report]').addEventListener('click', () => {
+    APP.reportsCenterState = Object.assign({}, APP.reportsCenterState || {}, { activeCategory: 'Activity' });
+    location.hash = '#/reports';
+  });
+  root.querySelector('[data-refresh-report]').addEventListener('click', loadReport);
+  root.querySelector('[data-export-toggle]').addEventListener('click', () => {
+    const menu = root.querySelector('[data-export-menu]');
+    menu.hidden = !menu.hidden;
+  });
+  root.querySelector('[data-export-menu]').addEventListener('click', event => {
+    const button = event.target.closest('[data-export]');
+    if (!button || !hasDataSource) return;
+    try {
+      const params = rangeParams();
+      params.set('export', button.dataset.export);
+      params.delete('page');
+      params.delete('page_size');
+      window.location.assign(`/api/reports/${encodeURIComponent(reportKey)}/?${params.toString()}`);
+      root.querySelector('[data-export-menu]').hidden = true;
+    } catch (error) {
+      toast(error.message, 'err');
+    }
+  });
+  root.querySelector('[data-print-report]').addEventListener('click', () => window.print());
+  root.querySelector('[data-show-history]').addEventListener('click', async () => {
+    const historyPanel = root.querySelector('[data-report-history]');
+    const historyBody = root.querySelector('[data-history-body]');
+    historyPanel.hidden = false;
+    historyBody.textContent = 'Loading…';
+    try {
+      const history = await api(`reports/visits/${encodeURIComponent(reportKey)}/`);
+      historyBody.innerHTML = history.visits.length
+        ? `<ul style="padding-left:18px;">${history.visits.map(entry => `<li style="margin:8px 0;">${formatActivityDate(entry.visited_at)}</li>`).join('')}</ul>`
+        : 'No report activity recorded.';
+    } catch (error) {
+      historyBody.innerHTML = errBox(error.message || 'Could not load report activity.', true);
+    }
+  });
+  root.querySelector('[data-close-history]').addEventListener('click', () => {
+    root.querySelector('[data-report-history]').hidden = true;
+  });
+  rowsEl.addEventListener('click', async event => {
+    const button = event.target.closest('[data-audit-trail]');
+    if (!button) return;
+    try {
+      const audit = await api(`reports/audit-trail/${encodeURIComponent(button.dataset.auditTrail)}/`);
+      const safeJson = value => esc(JSON.stringify(value || {}, null, 2));
+      Modal.open({
+        title: `View Audit Trail — ${esc(audit.entity_type)} ${esc(audit.entity_id)}`,
+        dialog: true,
+        wide: true,
+        body: `<div class="activity-audit-detail">${(audit.revisions || []).map((revision, index) => `
+          <section style="padding:12px 0;border-bottom:1px solid var(--bd-glass-subtle);">
+            <p><b>${index + 1}. ${esc(revision.action || '')}</b> · ${formatActivityDate(revision.timestamp)} · ${esc(revision.username || 'System')}</p>
+            <p>${esc(revision.summary || '')}</p>
+            <h4>Previous Values</h4><pre>${safeJson(revision.previous_values)}</pre>
+            <h4>Updated Values</h4><pre>${safeJson(revision.new_values)}</pre>
+          </section>`).join('')}</div>`,
+        footer: '<button type="button" class="btn p" data-close>Close</button>',
+      });
+    } catch (error) {
+      toast(error.message || 'Could not load the audit trail.', 'err');
+    }
+  });
+
+  function openCustomize() {
+    const modal = Modal.open({
+      title: 'Customize Report',
+      dialog: true,
+      wide: true,
+      body: `<div style="display:grid;grid-template-columns:220px minmax(0,1fr);min-height:380px;">
+        <nav style="border-right:1px solid var(--bd-glass-subtle);padding:10px;">
+          <button type="button" class="btn p" data-custom-tab="general" style="display:block;width:100%;text-align:left;">General</button>
+          <button type="button" class="btn" data-custom-tab="columns" style="display:block;width:100%;text-align:left;">Show / Hide Columns</button>
+        </nav>
+        <div style="padding:16px;">
+          <section data-custom-pane="general">
+            <label class="activity-filter-field">Date Range${rangeSelect('customize-range', state.range)}</label>
+            ${customRangeInputs('customize')}
+            ${isAuditReport
+              ? '<h3>Advanced Filters</h3><p class="sub">Use the report filters to filter supported audit fields.</p><button type="button" class="btn" data-open-advanced-customize>Add Filters</button>'
+              : '<p class="sub">Use Apply Filter to select a date range for this report.</p>'}
+          </section>
+          <section data-custom-pane="columns" hidden>
+            <h3>Show / Hide Columns</h3>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
+              <div><h4>Available Columns</h4>${definition.columns.map(([key,label]) => `<label style="display:flex;gap:8px;padding:7px 0;"><input type="checkbox" data-custom-column="${esc(key)}" ${state.columns.includes(key) ? 'checked' : ''} ${['date'].includes(key) ? 'disabled' : ''}>${esc(label)}</label>`).join('')}</div>
+              <div><h4>Selected Columns</h4><ol data-selected-column-list>${selectedColumns().map(([,label]) => `<li>${esc(label)}</li>`).join('')}</ol><small class="sub">Column ordering follows the report's default order.</small></div>
+            </div>
+          </section>
+        </div>
+      </div>`,
+      footer: '<button type="button" class="btn p" data-save-customize>Run Report</button><button type="button" class="btn" data-close>Cancel</button>',
+    });
+    modal.el.querySelectorAll('[data-custom-tab]').forEach(button => button.addEventListener('click', () => {
+      modal.el.querySelectorAll('[data-custom-tab]').forEach(tab => tab.classList.toggle('p', tab === button));
+      modal.el.querySelectorAll('[data-custom-pane]').forEach(pane => { pane.hidden = pane.dataset.customPane !== button.dataset.customTab; });
+    }));
+    modal.el.querySelector('[data-open-advanced-customize]')?.addEventListener('click', () => {
+      modal.close();
+      panel.hidden = false;
+      root.querySelector('[data-advanced-panel]')?.removeAttribute('hidden');
+    });
+    const customizeRange = modal.el.querySelector('#customize-range');
+    customizeRange?.addEventListener('change', () => {
+      const customInputs = modal.el.querySelector('[data-custom-range="customize"]');
+      if (customInputs) customInputs.style.display = customizeRange.value === 'custom' ? 'flex' : 'none';
+    });
+    modal.el.querySelector('[data-save-customize]')?.addEventListener('click', () => {
+      state.range = customizeRange.value;
+      state.start = modal.el.querySelector('#customize-start')?.value || state.start;
+      state.end = modal.el.querySelector('#customize-end')?.value || state.end;
+      rangeInput.value = state.range;
+      root.querySelector('[data-custom-range="activity"]').style.display = state.range === 'custom' ? 'flex' : 'none';
+      const activityStart = root.querySelector('#activity-start');
+      const activityEnd = root.querySelector('#activity-end');
+      if (activityStart) activityStart.value = state.start;
+      if (activityEnd) activityEnd.value = state.end;
+      const checked = [...modal.el.querySelectorAll('[data-custom-column]:checked')].map(input => input.dataset.customColumn);
+      state.columns = definition.columns.map(([key]) => key).filter(key => checked.includes(key));
+      if (!state.columns.length) {
+        toast('Select at least one report column.', 'err');
+        return;
+      }
+      modal.close();
+      loadReport();
+    });
+  }
+  root.querySelector('[data-customize-report]').addEventListener('click', openCustomize);
+  root.querySelector('[data-customize-columns]').addEventListener('click', () => {
+    openCustomize();
+    setTimeout(() => root.querySelector('[data-custom-tab="columns"]')?.click(), 0);
+  });
+
+  root.querySelector('[data-filter-panel]').hidden = !state.filterPanelOpen;
+  rangeInput.value = state.range;
+  if (state.filters?.length && isAuditReport) {
+    root.querySelector('[data-advanced-panel]').hidden = false;
+    drawFilters();
+  }
+  api(`reports/visits/${encodeURIComponent(reportKey)}/`, { method: 'POST' }).catch(error => {
+    if (root.isConnected) toast(error.message || 'Could not record this report visit.', 'err');
+  });
+  await loadReport();
 }
 
 async function reportTablePage(root, reportName, title, bc) {

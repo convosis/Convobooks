@@ -2608,6 +2608,31 @@ class UserReportFavorite(models.Model):
     def __str__(self):
         return f'{self.user.username} @ {self.organization.name}: {self.report_key}'
 
+
+class UserReportVisit(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='report_visits',
+    )
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='report_visits',
+    )
+    report_key = models.CharField(max_length=80)
+    visited_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ['-visited_at']
+        indexes = [
+            models.Index(fields=['user', 'organization', 'report_key', '-visited_at']),
+        ]
+
+    def __str__(self):
+        return f'{self.user.username} visited {self.report_key} at {self.visited_at}'
+
+
 class UserInvitation(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='user_invitations')

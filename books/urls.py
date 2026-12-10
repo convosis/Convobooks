@@ -38,6 +38,8 @@ urlpatterns = [
     path('reports/customer-statement/email/', api.customer_statement_email_view),
     path('reports/financial-statements/export/', api.financial_statements_excel_export),
     path('reports/favorites/', api.report_favorites_view),
+    path('reports/audit-trail/<int:audit_id>/', api.report_audit_trail_view),
+    path('reports/visits/<slug:report_key>/', api.report_visits_view),
     path('reports/<slug:name>/', api.reports_view),
     path('inventory/opening-stock-preview/', api.opening_stock_preview_view),
     path('inventory/stock-in-hand-preview/', api.stock_in_hand_preview_view),
