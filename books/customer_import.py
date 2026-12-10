@@ -1,6 +1,7 @@
 import re
 
 from . import services
+from .gstin import GSTIN_PATTERN, PAN_PATTERN, validate_gstin_checksum
 
 
 CUSTOMER_IMPORT_FIELDS = [
@@ -278,8 +279,8 @@ _GST_TREATMENT_ALIASES = {
     'deemedexport': 'deemed_export',
 }
 
-_GSTIN_PATTERN = re.compile(r'^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$')
-_PAN_PATTERN = re.compile(r'^[A-Z]{5}\d{4}[A-Z]$')
+_GSTIN_PATTERN = GSTIN_PATTERN
+_PAN_PATTERN = PAN_PATTERN
 _GSTIN_EMPTY_VALUES = {
     'URP', 'UNREGISTERED', 'CONSUMER', 'NONE', 'NIL', 'NA', 'N/A', '-',
     'NULL', 'NO', 'NOT AVAILABLE', 'NOT REGISTERED',
@@ -367,18 +368,7 @@ def normalize_indian_state(value):
 
 
 def gstin_checksum_is_valid(gstin):
-    if not _GSTIN_PATTERN.fullmatch(gstin or ''):
-        return False
-    total = 0
-    factor = 2
-    for char in reversed(gstin[:14]):
-        value = int(char) if char.isdigit() else ord(char) - ord('A') + 10
-        product = value * factor
-        total += product // 36 + product % 36
-        factor = 1 if factor == 2 else 2
-    expected = (36 - total % 36) % 36
-    check_char = str(expected) if expected < 10 else chr(ord('A') + expected - 10)
-    return gstin[-1] == check_char
+    return validate_gstin_checksum(gstin)
 
 
 def normalize_customer_type(value):

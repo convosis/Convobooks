@@ -3477,12 +3477,72 @@ async function partyForm(kind, id, onDone, onCancel) {
 
       $('#btn_trigger_gst_prefill', modal.el).addEventListener('click', doPrefill);
 
-      $('#gstin', modal.el).addEventListener('input', e => {
-        $('#gst_prefill_code', modal.el).value = e.target.value;
-      });
+      const gstinInput = $('#gstin', modal.el);
+      const panInput = $('#pan', modal.el);
+      const billingStateInput = $('#billing_state', modal.el);
+      const gstinError = modal.el.querySelector('[data-err="gstin"]');
+      let gstinLookupToken = 0;
+      let derivedPan = '';
+      let derivedBillingState = '';
+      const initialBillingState = billingStateInput?.value || '';
+      let billingStateUserEdited = false;
+      billingStateInput?.addEventListener('input', () => { billingStateUserEdited = true; });
+      const showGstinMessage = (message, invalid = false) => {
+        if (!gstinError) return;
+        gstinError.textContent = message;
+        gstinError.style.display = message ? 'block' : 'none';
+        if (gstinInput) gstinInput.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+      };
+      const mapPartyGstin = async raw => {
+        const token = ++gstinLookupToken;
+        const value = String(raw || '').trim().toUpperCase();
+        if (gstinInput) gstinInput.value = value;
+        $('#gst_prefill_code', modal.el).value = value;
+        if (!value) {
+          if (panInput && derivedPan && panInput.value.trim().toUpperCase() === derivedPan) panInput.value = '';
+          if (billingStateInput && derivedBillingState && billingStateInput.value.trim() === derivedBillingState) billingStateInput.value = initialBillingState;
+          derivedPan = '';
+          derivedBillingState = '';
+          showGstinMessage('');
+          return;
+        }
+        if (value.length < 15) {
+          showGstinMessage('');
+          return;
+        }
+        if (value.length !== 15 || !/^[0-9A-Z]{15}$/.test(value)) {
+          showGstinMessage('Enter a valid 15-character GSTIN.', true);
+          return;
+        }
+        try {
+          const mapped = await api(`compliance/gstin-map/${encodeURIComponent(value)}/`);
+          if (token !== gstinLookupToken || gstinInput.value.trim().toUpperCase() !== value) return;
+          if (panInput) {
+            if (panInput.value.trim() && panInput.value.trim().toUpperCase() !== mapped.pan) {
+              showGstinMessage('PAN conflicts with the PAN embedded in GSTIN.', true);
+              return;
+            }
+            panInput.value = mapped.pan;
+            derivedPan = mapped.pan;
+          }
+          if (billingStateInput && !billingStateUserEdited
+              && (!billingStateInput.value.trim() || billingStateInput.value.trim() === initialBillingState
+                  || billingStateInput.value.trim() === derivedBillingState)) {
+            billingStateInput.value = mapped.state;
+            derivedBillingState = mapped.state;
+          }
+          gstinInput.title = `PAN and registered state mapped. Registration status is not verified.`;
+          showGstinMessage('');
+        } catch (err) {
+          if (token === gstinLookupToken) showGstinMessage(err.message || 'GSTIN is invalid. Check its state code, PAN and checksum.', true);
+        }
+      };
+      gstinInput.addEventListener('input', e => { mapPartyGstin(e.target.value); });
       $('#gst_prefill_code', modal.el).addEventListener('input', e => {
         $('#gstin', modal.el).value = e.target.value;
+        mapPartyGstin(e.target.value);
       });
+      if (gstinInput.value) mapPartyGstin(gstinInput.value);
 
       const btnDn = $('#btn_toggle_display_name_dropdown', modal.el);
       const dnMenu = $('#display_name_dropdown', modal.el);

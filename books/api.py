@@ -1627,6 +1627,21 @@ class PartyResource(Resource):
             'notes': c.text('notes', max_len=2000),
             'active': c.boolean('active', True),
         }
+        gstin_value = out.get('gstin') or ''
+        if gstin_value:
+            try:
+                gstin_details = services.map_gstin(gstin_value)
+                out['gstin'] = gstin_details['gstin']
+                embedded_pan = gstin_details['pan']
+                if out.get('pan') and out['pan'] != embedded_pan:
+                    c.err('pan', 'PAN must match the PAN embedded in GSTIN.')
+                else:
+                    out['pan'] = embedded_pan
+                # Party state represents the registered state. Billing and shipping
+                # address snapshots remain independent and are never overwritten.
+                out['state'] = gstin_details['state']
+            except ApiError as exc:
+                c.err('gstin', str(exc))
         if isinstance(data.get('contact_persons_data'), list):
             out['contact_persons_data'] = data['contact_persons_data']
             for index, contact in enumerate(data['contact_persons_data']):
@@ -17028,6 +17043,13 @@ def organization(request):
         'terms_default': c.text('terms_default', max_len=2000),
     }
     c.done()
+    if out.get('gstin'):
+        mapped_gstin = services.map_gstin(out['gstin'])
+        existing_pan = (org.pan or '').strip().upper()
+        if existing_pan and existing_pan != mapped_gstin['pan']:
+            raise ApiError(400, 'Organization PAN must match the PAN embedded in GSTIN.')
+        out['gstin'] = mapped_gstin['gstin']
+        org.pan = mapped_gstin['pan']
     d = body(request)
     if 'code' in d:
         new_code = re.sub(r'[^A-Za-z0-9]', '', str(d['code'])).upper()[:20]
@@ -24402,6 +24424,12 @@ def gstin_lookup_view(request, gstin):
     res = services.lookup_gstin_details(gstin)
     return j(res)
 
+
+@api_view
+def gstin_map_view(request, gstin):
+    """Return locally encoded GSTIN components; this is not a portal status check."""
+    return j(services.map_gstin(gstin))
+
 @api_view
 def parse_import_file_view(request):
     if request.method != 'POST':
@@ -25523,6 +25551,14 @@ def settings_organization_view(request):
         if f_name in data:
             setattr(org, f_name, f_getter())
 
+    if 'gstin' in data and org.gstin:
+        mapped_gstin = services.map_gstin(org.gstin)
+        submitted_pan = str(data.get('pan') or org.pan or '').strip().upper()
+        if submitted_pan and submitted_pan != mapped_gstin['pan']:
+            raise ApiError(400, 'Organization PAN must match the PAN embedded in GSTIN.')
+        org.gstin = mapped_gstin['gstin']
+        org.pan = mapped_gstin['pan']
+
     for json_field in ('ai_settings', 'general_settings', 'portal_settings', 'reminder_settings', 'email_settings', 'sms_settings', 'pdf_templates', 'number_series', 'digital_signature', 'tax_settings', 'direct_tax_settings'):
         if json_field in data and isinstance(data[json_field], dict):
             current = getattr(org, json_field, {}) or {}
@@ -25828,8 +25864,8 @@ def settings_locations_view(request, location_id=None):
         if len(prefix) > 20 or not re.fullmatch(r'[A-Z0-9_-]+', prefix):
             raise ApiError(400, 'Branch prefix must use uppercase letters, numbers, underscores, or hyphens only.')
     gstin = str(data.get('gstin') or '').strip().upper()
-    if gstin and not GSTIN_RE.fullmatch(gstin):
-        raise ApiError(400, 'Enter a valid 15-character GSTIN.')
+    if gstin:
+        gstin = services.map_gstin(gstin)['gstin']
     warehouse_ids = data.get('warehouse_ids', [])
     if not isinstance(warehouse_ids, list) or any(not str(value).isdigit() for value in warehouse_ids):
         raise ApiError(400, 'Warehouse associations must be a list of warehouse IDs.')

@@ -6,28 +6,13 @@ from django.conf import settings
 from django.db import models, transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
+from .gstin import validate_gstin_checksum
 
 MONEY = {'max_digits': 14, 'decimal_places': 2}
 QTY = {'max_digits': 14, 'decimal_places': 3}
 
 def gstin_check_digit_is_valid(value):
-    value = (value or '').strip().upper()
-    if not re.fullmatch(r'\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]', value):
-        return False
-
-    def base36(character):
-        return int(character) if character.isdigit() else ord(character) - ord('A') + 10
-
-    factor = 2
-    total = 0
-    for character in reversed(value[:-1]):
-        product = base36(character) * factor
-        total += product // 36 + product % 36
-        factor = 1 if factor == 2 else 2
-
-    check_value = (36 - total % 36) % 36
-    check_digit = str(check_value) if check_value < 10 else chr(check_value - 10 + ord('A'))
-    return value[-1] == check_digit
+    return validate_gstin_checksum(value)
 
 class Organization(models.Model):
     """Company profile (multi-tenant)."""
@@ -2275,8 +2260,11 @@ class GSTRegistration(models.Model):
         from django.core.exceptions import ValidationError
 
         self.gstin = (self.gstin or '').strip().upper()
-        if not gstin_check_digit_is_valid(self.gstin):
-            raise ValidationError({'gstin': 'Enter a GSTIN with a valid format and check digit.'})
+        from .services import map_gstin
+        try:
+            map_gstin(self.gstin)
+        except Exception as exc:
+            raise ValidationError({'gstin': 'Enter a GSTIN with a valid state code, PAN structure and check digit.'}) from exc
         if self.business_location_id and self.business_location.organization_id != self.organization_id:
             raise ValidationError({'business_location': 'The location must belong to this organization.'})
         if self.customs_duty_account_id:

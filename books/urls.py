@@ -88,6 +88,7 @@ urlpatterns = [
     path('gst/returns/<int:pk>/approval/', api.gst_returns_approval_view),
     path('gst/returns/history/', api.gst_returns_history_view),
     path('compliance/gstin-lookup/<slug:gstin>/', api.gstin_lookup_view),
+    path('compliance/gstin-map/<slug:gstin>/', api.gstin_map_view),
     path('locking/', api.transaction_locking_view),
     path('accountant/bulk-update/', api.accountant_bulk_update_view),
     path('accountant/currency-adjustment/preview/', api.accountant_currency_adjustment_preview_view),

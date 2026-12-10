@@ -27,6 +27,7 @@ from django.utils import timezone
 
 from .calc import q2, compute, is_intra_state, tcs_section_is_applicable
 from .cleaning import ApiError
+from .gstin import parse_gstin
 from .email_utils import (
     normalize_email_address,
     resolve_email_sender,
@@ -10179,10 +10180,12 @@ GST_STATE_CODES = {
     '13': 'Nagaland', '14': 'Manipur', '15': 'Mizoram', '16': 'Tripura',
     '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand',
     '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat',
+    # Historical GSTINs using the pre-merger Daman and Diu code remain valid IDs.
+    '25': 'Daman and Diu (legacy GST code)',
     '26': 'Dadra and Nagar Haveli and Daman and Diu', '27': 'Maharashtra', '29': 'Karnataka',
     '30': 'Goa', '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu',
     '34': 'Puducherry', '35': 'Andaman and Nicobar Islands', '36': 'Telangana',
-    '37': 'Andhra Pradesh', '38': 'Ladakh'
+    '37': 'Andhra Pradesh', '38': 'Ladakh', '97': 'Other Territory'
 }
 
 GST_CITY_MAP = {
@@ -10192,9 +10195,10 @@ GST_CITY_MAP = {
     '13': 'Kohima', '14': 'Imphal', '15': 'Aizawl', '16': 'Agartala',
     '17': 'Shillong', '18': 'Guwahati', '19': 'Kolkata', '20': 'Ranchi',
     '21': 'Bhubaneswar', '22': 'Raipur', '23': 'Indore', '24': 'Ahmedabad',
-    '26': 'Daman', '27': 'Mumbai', '29': 'Bengaluru', '30': 'Panaji',
+    '25': 'Daman', '26': 'Daman', '27': 'Mumbai', '29': 'Bengaluru', '30': 'Panaji',
     '31': 'Kavaratti', '32': 'Kottayam', '33': 'Chennai', '34': 'Puducherry',
-    '35': 'Port Blair', '36': 'Hyderabad', '37': 'Visakhapatnam', '38': 'Leh'
+    '35': 'Port Blair', '36': 'Hyderabad', '37': 'Visakhapatnam', '38': 'Leh',
+    '97': 'Other Territory'
 }
 
 def lookup_gstin_details(raw_gstin):
@@ -10206,6 +10210,15 @@ def lookup_gstin_details(raw_gstin):
         503,
         'No authorized GST taxpayer lookup integration is configured. The GSTIN was not queried, and no taxpayer details were returned.',
     )
+
+
+def map_gstin(raw_gstin):
+    """Map the GSTIN's encoded PAN and registration state without claiming portal status."""
+    details = parse_gstin(raw_gstin, GST_STATE_CODES)
+    if not details:
+        raise ApiError(400, 'Enter a complete GSTIN with a valid state code, PAN structure and checksum.')
+    details['registration_status'] = 'unverified'
+    return details
 
 
 def col_letter_to_index(cell_ref):

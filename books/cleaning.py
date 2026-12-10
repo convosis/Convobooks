@@ -8,8 +8,10 @@ import phonenumbers
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
-GSTIN_RE = re.compile(r'^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$')
-PAN_RE = re.compile(r'^[A-Z]{5}\d{4}[A-Z]$')
+from .gstin import GSTIN_PATTERN, PAN_PATTERN
+
+GSTIN_RE = GSTIN_PATTERN
+PAN_RE = PAN_PATTERN
 PHONE_RE = re.compile(r'^[0-9+()\-\s]+$')
 EXPENSE_REFERENCE_RE = re.compile(r'^[A-Za-z0-9 #/().:_-]{1,80}$')
 REQUIRED = 'This field is required.'
