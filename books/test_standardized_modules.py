@@ -390,6 +390,37 @@ class StandardizedModulesTestCase(TestCase):
         self.assertNotIn('quote-customer-row', quote_form)
         self.assertNotIn('quote-customer-address', quote_form)
 
+    def test_quote_customer_picker_uses_shared_searchable_select(self):
+        """New and edit Quotes use the same searchable customer picker as Recurring Invoices."""
+        from pathlib import Path
+        js_path = Path(__file__).resolve().parent / 'static' / 'books' / 'js' / 'forms.js'
+        content = js_path.read_text(encoding='utf-8')
+        quote_start = content.index('async function quoteForm(')
+        quote_end = content.index('async function salesOrderForm(', quote_start)
+        quote_form = content[quote_start:quote_end]
+        recurring_start = content.index('async function recurringInvoiceForm(')
+        recurring_form = content[recurring_start:quote_start]
+
+        self.assertIn('parties.map(p => searchableCustomerOptionHtml(p, qCustomer))', quote_form)
+        self.assertIn('setupSearchableSelect(quoteCustomerSelect, {', quote_form)
+        self.assertIn("placeholder: 'Search customers by name, company, code, email, or phone…'", quote_form)
+        self.assertIn('quoteCustomerSelect?._searchableInput?.focus();', quote_form)
+        self.assertIn('quoteCustomerSelect?._searchableOpen?.();', quote_form)
+        self.assertIn(
+            "$('#btn-quote-cust-lookup', form)?.addEventListener('click', event => {\n"
+            "    event.preventDefault();\n"
+            "    event.stopPropagation();",
+            quote_form,
+        )
+        self.assertIn(
+            "$('#btn-rec-cust-lookup', form)?.addEventListener('click', event => {\n"
+            "    event.preventDefault();\n"
+            "    event.stopPropagation();",
+            recurring_form,
+        )
+        self.assertIn("onNew: () => partyForm('customers', null, newCust => addQuoteCustomer(newCust))", quote_form)
+        self.assertNotIn("$('#btn-quote-cust-lookup', form)?.addEventListener('click', () => {\n    updateQuoteCustomerAddresses(null);", quote_form)
+
     def test_transaction_series_selector_visibility_is_scoped_to_seven_forms(self):
         """Only the requested transaction forms read the organization visibility flags."""
         from pathlib import Path

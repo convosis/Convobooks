@@ -106,14 +106,22 @@ class DefCb102To109TestCase(TestCase):
 
     # 2. DEF_CB_103: Customer Search Field in Delivery Challan
     def test_def_cb_103_customer_lookup_phone_email(self):
-        """DEF_CB_103: Verify lookup API returns phone and email for customer search matching."""
+        """DEF_CB_103: Verify lookup API returns customer search fields and matches supported queries."""
+        self.customer.code = 'CUST-103'
+        self.customer.save(update_fields=['code'])
         response = self.client.get('/api/lookup/customers/')
         self.assertEqual(response.status_code, 200)
         data = response.json()
         cust_entry = next((c for c in data if c['id'] == self.customer.id), None)
         self.assertIsNotNone(cust_entry, "Customer must be present in lookup results")
+        self.assertEqual(cust_entry['code'], 'CUST-103')
         self.assertEqual(cust_entry['email'], 'billing@acmeretailers.com')
         self.assertEqual(cust_entry['phone'], '+91 98765 43210')
+        for search in ('Acme Retailers', 'Acme Corp Pvt Ltd', 'CUST-103', 'billing@acmeretailers.com', '98765 43210'):
+            with self.subTest(search=search):
+                result = self.client.get('/api/lookup/customers/', {'q': search})
+                self.assertEqual(result.status_code, 200)
+                self.assertIn(self.customer.id, [customer['id'] for customer in result.json()])
 
         # Verify forms.js contains search logic for opt.dataset.phone and opt.dataset.email
         forms_js_path = os.path.join('books', 'static', 'books', 'js', 'forms.js')

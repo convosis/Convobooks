@@ -17312,7 +17312,7 @@ def lookup(request, name):
                 | Q(phone__icontains=search)
                 | Q(gstin__icontains=search)
             )
-        data = [{'id': o.pk, 'name': o.name, 'state': o.state, 'payment_terms': o.payment_terms,
+        data = [{'id': o.pk, 'name': o.name, 'code': o.code or '', 'state': o.state, 'payment_terms': o.payment_terms,
                  'company': o.company, 'gstin': o.gstin, 'gst_treatment': o.gst_treatment,
                  'customer_type': getattr(o, 'customer_type', 'business'),
                  'currency': o.currency,

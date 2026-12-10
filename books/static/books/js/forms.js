@@ -16204,7 +16204,9 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     openItemBulkActionsModal(tbody, () => calcRecTotals());
   });
 
-  $('#btn-rec-cust-lookup', form)?.addEventListener('click', () => {
+  $('#btn-rec-cust-lookup', form)?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
     recCustomerSelect?._searchableInput?.focus();
     recCustomerSelect?._searchableOpen?.();
   });
@@ -17958,7 +17960,7 @@ ${renderStockQuantityCell(l, items, whList)}
               <select class="in" id="q-customer" name="customer" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
                 <option value="">Search or type customer name...</option>
                 <option value="__new_customer__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Customer…</option>
-                ${parties.map(p => `<option value="${p.id}" ${String(qCustomer) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${parties.map(p => searchableCustomerOptionHtml(p, qCustomer)).join('')}
               </select>
               <button type="button" class="btn p" id="btn-quote-cust-lookup" title="Search / Add Customer" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
                 <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -18639,35 +18641,36 @@ ${renderStockQuantityCell(l, items, whList)}
     if (gstinEl) gstinEl.textContent = cust.gstin || '';
   }
 
-  $('#btn-quote-cust-lookup', form)?.addEventListener('click', () => {
-    updateQuoteCustomerAddresses(null);
-    handleQuickCreateSelect($('#q-customer', form), newCust => {
-      parties.push(newCust);
-      const opt = document.createElement('option');
-      opt.value = newCust.id;
-      opt.textContent = newCust.name;
-      opt.selected = true;
-      $('#q-customer', form).appendChild(opt);
-      $('#q-customer', form).value = newCust.id;
-      applyQuoteCustomerDetails(newCust);
-      updateProjectFilter();
-    });
+  const quoteCustomerSelect = $('#q-customer', form);
+  const addQuoteCustomer = (newCust, dispatchChange = true) => {
+    if (!newCust || !newCust.id) return;
+    if (!parties.some(p => String(p.id) === String(newCust.id))) parties.push(newCust);
+    const option = Array.from(quoteCustomerSelect.options)
+      .find(item => String(item.value) === String(newCust.id));
+    const optionHolder = document.createElement('select');
+    optionHolder.innerHTML = searchableCustomerOptionHtml(newCust, newCust.id);
+    const searchableOption = optionHolder.options[0];
+    if (option) option.replaceWith(searchableOption);
+    else quoteCustomerSelect.appendChild(searchableOption);
+    quoteCustomerSelect.value = String(newCust.id);
+    quoteCustomerSelect._searchableSync?.();
+    if (dispatchChange) quoteCustomerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  setupSearchableSelect(quoteCustomerSelect, {
+    placeholder: 'Search customers by name, company, code, email, or phone…',
+    onNew: () => partyForm('customers', null, newCust => addQuoteCustomer(newCust))
+  });
+  $('#btn-quote-cust-lookup', form)?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    quoteCustomerSelect?._searchableInput?.focus();
+    quoteCustomerSelect?._searchableOpen?.();
   });
 
   $('#q-customer', form)?.addEventListener('change', e => {
     if (e.target.value === '__new_customer__') {
       updateQuoteCustomerAddresses(null);
-      handleQuickCreateSelect(e.target, newCust => {
-        parties.push(newCust);
-        const opt = document.createElement('option');
-        opt.value = newCust.id;
-        opt.textContent = newCust.name;
-        opt.selected = true;
-        e.target.appendChild(opt);
-        e.target.value = newCust.id;
-        applyQuoteCustomerDetails(newCust);
-        updateProjectFilter();
-      });
+      handleQuickCreateSelect(e.target, newCust => addQuoteCustomer(newCust, false));
       return;
     }
     const cId = $('#q-customer', form).value;
