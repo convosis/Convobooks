@@ -4,7 +4,7 @@ import io
 import math
 import os
 import re
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
@@ -50,6 +50,7 @@ CANVAS_ELEMENT_DEFAULTS = {
     'party_contact': (0.06, 0.42, 0.86, 0.025),
     'items_table': (0.06, 0.47, 0.88, 0.20),
     'payment_details': (0.06, 0.69, 0.42, 0.06),
+    'sales_order_discount_summary': (0.06, 0.69, 0.42, 0.06),
     'custom_fields': (0.06, 0.76, 0.42, 0.05),
     'custom_text': (0.06, 0.82, 0.42, 0.04),
     'notes': (0.06, 0.86, 0.42, 0.035),
@@ -81,6 +82,7 @@ CANVAS_ELEMENT_LABELS = {
     'party_contact': 'Customer/vendor contact',
     'items_table': 'Items table',
     'payment_details': 'Payment details',
+    'sales_order_discount_summary': 'Sales Order discount summary',
     'custom_fields': 'Custom fields',
     'custom_text': 'Custom text',
     'notes': 'Notes',
@@ -351,6 +353,8 @@ def default_configuration():
         },
         'totals_visibility': {
             'subtotal': True, 'cgst': True, 'sgst': True, 'igst': True,
+            'discount': True, 'taxable_amount': True, 'total_gst': True,
+            'tcs_amount': True, 'gross_total': True, 'net_settlement': True,
             'tds_amount': True, 'total': True, 'balance_due': True,
         },
         'totals_labels': {},
@@ -1029,6 +1033,79 @@ def _money(value, currency):
     return f'{"-" if negative else ""}{currency} {integer}.{fraction}'
 
 
+def _pdf_line_value(line, key, default=''):
+    return line.get(key, default) if isinstance(line, dict) else getattr(line, key, default)
+
+
+def _sales_order_pdf_totals(doc, lines):
+    """Build presentation-only discount totals from persisted line values.
+
+    GST, taxable subtotal, component taxes, TDS/TCS and document totals remain
+    sourced from the saved Sales Order; this helper does not recalculate tax.
+    """
+    cent = Decimal('0.01')
+    gross_subtotal = Decimal('0.00')
+    discount_total = Decimal('0.00')
+    for line in lines:
+        if _pdf_line_value(line, 'row_type', 'item') == 'header':
+            continue
+        quantity = Decimal(str(_pdf_line_value(line, 'quantity', 0) or 0))
+        rate = Decimal(str(_pdf_line_value(line, 'rate', 0) or 0))
+        gross = (quantity * rate).quantize(cent, rounding=ROUND_HALF_UP)
+        gross_subtotal += gross
+        discount_type = str(_pdf_line_value(line, 'discount_type', '') or '').lower()
+        fixed_discount = Decimal(str(_pdf_line_value(line, 'discount_amount', 0) or 0))
+        if discount_type == 'amount' or fixed_discount > 0:
+            discount = fixed_discount
+        else:
+            percentage = Decimal(str(_pdf_line_value(line, 'discount_percent', 0) or 0))
+            discount = (quantity * rate * percentage / Decimal('100')).quantize(
+                cent, rounding=ROUND_HALF_UP,
+            )
+        discount_total += min(gross, max(Decimal('0.00'), discount))
+
+    cgst = Decimal(str(getattr(doc, 'cgst', 0) or 0))
+    sgst = Decimal(str(getattr(doc, 'sgst', 0) or 0))
+    igst = Decimal(str(getattr(doc, 'igst', 0) or 0))
+    taxable = Decimal(str(getattr(doc, 'subtotal', 0) or 0))
+    tcs = Decimal(str(getattr(doc, 'tcs_amount', 0) or 0))
+    adjustment = Decimal(str(getattr(doc, 'adjustment', 0) or 0))
+    tds = Decimal(str(getattr(doc, 'tds_amount', 0) or 0))
+    calculated_grand_total = taxable + cgst + sgst + igst + tcs + adjustment
+    saved_gross_total = getattr(doc, 'gross_total', None)
+    gross_total = Decimal(str(saved_gross_total)) if saved_gross_total is not None else calculated_grand_total
+    if gross_total == 0 and calculated_grand_total != 0:
+        gross_total = calculated_grand_total
+    return {
+        'subtotal': gross_subtotal,
+        'discount': discount_total,
+        'taxable': taxable,
+        'cgst': cgst,
+        'sgst': sgst,
+        'igst': igst,
+        'total_gst': cgst + sgst + igst,
+        'tcs_amount': tcs,
+        'adjustment': adjustment,
+        'gross_total': gross_total,
+        'tds_amount': tds,
+        'net_settlement': Decimal(str(getattr(doc, 'net_settlement', None) or getattr(doc, 'total', 0) or 0)),
+    }
+
+
+def _pdf_gst_rate(value):
+    rate = Decimal(str(value or 0)).normalize()
+    return f'{format(rate, "f")}%'
+
+
+def _pdf_supplier_gstin(doc, organization):
+    business_location = getattr(doc, 'business_location', None)
+    return (
+        getattr(business_location, 'gstin', '')
+        or getattr(organization, 'gstin', '')
+        or ''
+    )
+
+
 def _under_hundred(value):
     ones = (
         'Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight',
@@ -1189,6 +1266,7 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
     page_width, page_height = page_size
     elements = config['canvas_elements']
     business_location = getattr(doc, 'business_location', None)
+    supplier_gstin = _pdf_supplier_gstin(doc, organization)
     logo_mode = config.get('logo_mode') or (
         'custom' if config.get('logo_source') == 'custom' else 'organization'
     )
@@ -1211,6 +1289,7 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
             raise ValidationError('The configured company logo is not a valid image.')
 
     regular_font, bold_font = _pdf_font(config['font_family'], config['language'])
+    currency = (getattr(organization, 'base_currency', '') or 'INR').upper()
     shaping = config['language'] != 'en'
     styles = getSampleStyleSheet()
     output = io.BytesIO()
@@ -1306,7 +1385,7 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                 organization.address,
                 ' '.join(filter(None, [organization.city, organization.state, organization.pincode])),
                 organization.country,
-                organization.gstin,
+                f'GSTIN: {supplier_gstin}' if supplier_gstin else '',
                 organization.phone,
                 organization.email,
                 organization.website,
@@ -1320,7 +1399,6 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                         getattr(business_location, 'state', ''),
                         getattr(business_location, 'pincode', ''),
                     ])),
-                    f"GSTIN: {business_location.gstin}" if getattr(business_location, 'gstin', '') else '',
                 ])
             draw_text('company_details', '\n'.join(item for item in company_details if item))
         page_number = pdf.getPageNumber()
@@ -1366,6 +1444,8 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
         value = getattr(doc, attr, None)
         if value:
             date_details.append(f'{_label(config["language"], label)}: {value}')
+    if kind == 'sales-orders' and getattr(doc, 'place_of_supply', ''):
+        date_details.append(f'{_label(config["language"], "Place of Supply")}: {doc.place_of_supply}')
     if kind == 'payments-received':
         for attr, label in (('mode', 'Payment Mode'), ('reference', 'Reference #')):
             value = getattr(doc, attr, '')
@@ -1376,6 +1456,10 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
         for attr, label in (('email', 'Email'), ('phone', 'Phone'), ('gstin', 'GSTIN'))
         if party and getattr(party, attr, '')
     ]
+    canvas_line_data = getattr(doc, 'lines_data', None)
+    if not isinstance(canvas_line_data, list):
+        relation = getattr(doc, 'lines', None)
+        canvas_line_data = list(relation.all()) if relation is not None and hasattr(relation, 'all') else []
 
     def draw_items_table():
         element = elements['items_table']
@@ -1437,8 +1521,14 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
         if not isinstance(line_data, list):
             relation = getattr(doc, 'lines', None)
             line_data = list(relation.all()) if relation is not None and hasattr(relation, 'all') else []
-        selected_columns = config['columns']
-        total_width = sum(config['column_widths'][key] for key in selected_columns)
+        selected_columns = list(config['columns'])
+        if kind == 'sales-orders' and 'tax' not in selected_columns:
+            insert_at = selected_columns.index('rate') + 1 if 'rate' in selected_columns else len(selected_columns)
+            selected_columns.insert(insert_at, 'tax')
+        selected_widths = dict(config['column_widths'])
+        if kind == 'sales-orders':
+            selected_widths['tax'] = max(selected_widths['tax'], 15)
+        total_width = sum(selected_widths[key] for key in selected_columns)
         width = element['width'] * page_width
         x = element['x'] * page_width
         body_styles = {
@@ -1494,7 +1584,10 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                 'unit': line_value('unit'),
                 'rate': _money(line_value('rate'), currency),
                 'discount': _money(line_value('discount_amount'), currency) if line_value('discount_amount') else f'{line_value("discount_percent") or 0}%',
-                'tax': _money(line_value('tax_amount'), currency),
+                'tax': (
+                    f'{_pdf_gst_rate(line_value("gst_rate"))}\n{_money(line_value("tax_amount"), currency)}'
+                    if kind == 'sales-orders' else _money(line_value('tax_amount'), currency)
+                ),
                 'total': _money(line_value('line_total') or line_value('amount'), currency),
             }
             rows.append([Paragraph(_plain(values[key]), body_styles[key]) for key in selected_columns])
@@ -1502,7 +1595,7 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
             rows.append([Paragraph(_plain(_label(config['language'], 'No line items')), body_styles[key]) for key in selected_columns])
         table = Table(
             rows,
-            colWidths=[width * config['column_widths'][key] / total_width for key in selected_columns],
+            colWidths=[width * selected_widths[key] / total_width for key in selected_columns],
             repeatRows=1,
             splitByRow=1,
         )
@@ -1550,6 +1643,16 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
     draw_text('billing_address', f"{_label(config['language'], 'Billing Address')}\n{billing_address}" if billing_address else '')
     draw_text('shipping_address', f"{_label(config['language'], 'Shipping Address')}\n{shipping_address}" if shipping_address else '')
     draw_text('party_contact', '\n'.join(contact_details))
+    sales_order_totals = _sales_order_pdf_totals(doc, canvas_line_data) if kind == 'sales-orders' else None
+    if sales_order_totals and config['visibility']['totals']:
+        discount_summary = []
+        if config['totals_visibility'].get('subtotal', True):
+            discount_summary.append(f"Subtotal: {_money(sales_order_totals['subtotal'], currency)}")
+        if config['totals_visibility'].get('discount', True):
+            discount_summary.append(f"Discount: (-) {_money(sales_order_totals['discount'], currency)}")
+        if sales_order_totals['tcs_amount'] and config['totals_visibility'].get('tcs_amount', True):
+            discount_summary.append(f"TCS: {_money(sales_order_totals['tcs_amount'], currency)}")
+        draw_text('sales_order_discount_summary', '\n'.join(discount_summary))
 
     split_table = draw_items_table()
     if split_table:
@@ -1584,6 +1687,25 @@ def _render_canvas_document_pdf(doc, kind, organization, config):
                     key,
                     f"{config['totals_labels'].get(key, _label(config['language'], label))}: {_money(value, currency)}",
                 )
+    elif sales_order_totals:
+        canvas_summary = [
+            ('subtotal', 'taxable_amount', 'Taxable Amount', sales_order_totals['taxable']),
+            ('cgst', 'cgst', 'CGST', sales_order_totals['cgst']),
+            ('sgst', 'sgst', 'SGST / UTGST', sales_order_totals['sgst']),
+            ('igst', 'igst', 'IGST', sales_order_totals['igst']),
+            ('tax_amount', 'total_gst', 'Total GST', sales_order_totals['total_gst']),
+            ('tds_amount', 'tds_amount', 'TDS Withheld', -sales_order_totals['tds_amount']),
+            ('adjustment', 'adjustment', 'Adjustment', sales_order_totals['adjustment']),
+            ('total', 'gross_total', 'Grand Total', sales_order_totals['gross_total']),
+            ('balance_due', 'net_settlement', 'Net Settlement', sales_order_totals['net_settlement']),
+        ]
+        for element_key, config_key, label, value in canvas_summary:
+            if (
+                (config_key in ('taxable_amount', 'gross_total', 'total_gst', 'net_settlement') or Decimal(str(value or 0)) != 0)
+                and config['totals_visibility'].get(config_key, True)
+            ):
+                shown_value = f'(-) {_money(abs(value), currency)}' if config_key == 'tds_amount' and value < 0 else _money(value, currency)
+                draw_text(element_key, f"{config['totals_labels'].get(config_key, _label(config['language'], label))}: {shown_value}")
     else:
         for key, (attribute, label) in total_values.items():
             value = getattr(doc, attribute, None)
@@ -1934,6 +2056,7 @@ def render_document_pdf(doc, kind, organization, template):
                     )
             except (OSError, ValueError, binascii.Error, ZeroDivisionError):
                 raise ValidationError('The configured company logo is not a valid image.')
+        supplier_gstin = _pdf_supplier_gstin(doc, organization)
         if convosis_layout:
             company_identifier = getattr(organization, 'company_id', '') or getattr(organization, 'organization_id', '')
             company_details = [
@@ -1941,7 +2064,7 @@ def render_document_pdf(doc, kind, organization, template):
                 organization.address,
                 ' '.join(filter(None, [organization.city, organization.state, organization.pincode])),
                 organization.country,
-                f'GSTIN {organization.gstin}' if organization.gstin else '',
+                f'GSTIN {supplier_gstin}' if supplier_gstin else '',
                 organization.phone,
                 organization.email,
                 organization.website,
@@ -1949,7 +2072,7 @@ def render_document_pdf(doc, kind, organization, template):
         else:
             company_details = [
                 organization.address, ' '.join(filter(None, [organization.city, organization.state, organization.pincode])),
-                organization.country, organization.gstin, organization.phone, organization.email, organization.website,
+                organization.country, supplier_gstin, organization.phone, organization.email, organization.website,
             ]
         company_lines = []
         if config['show_company_name']:
@@ -2102,6 +2225,11 @@ def render_document_pdf(doc, kind, organization, template):
             [paragraph(display_title.upper(), heading_style), paragraph(number, body_style)],
             [paragraph(_label(language, 'Date'), small_style), paragraph(getattr(doc, 'date', '') or getattr(doc, 'start_date', ''), body_style)],
         ]
+        if kind == 'sales-orders' and getattr(doc, 'place_of_supply', ''):
+            document_rows.append([
+                paragraph(_label(language, 'Place of Supply'), small_style),
+                paragraph(getattr(doc, 'place_of_supply', ''), body_style),
+            ])
         for attr, row_label in (('due_date', 'Due Date'), ('order_number', 'Order Number'), ('status', 'Status')):
             value = getattr(doc, attr, '')
             if value:
@@ -2142,6 +2270,8 @@ def render_document_pdf(doc, kind, organization, template):
                 paragraph(billing_address, convosis_value_style),
                 paragraph(getattr(party, 'state', '') or getattr(doc, 'place_of_supply', ''), convosis_value_style),
             ]
+            if kind == 'sales-orders' and getattr(party, 'gstin', ''):
+                party_lines.append(paragraph(f'GSTIN: {party.gstin}', convosis_value_style))
             party_table = Table(
                 [[paragraph(party_heading, convosis_label_style), party_lines]],
                 colWidths=[document.width * 0.18, document.width * 0.82],
@@ -2223,8 +2353,14 @@ def render_document_pdf(doc, kind, organization, template):
         ]))
         sections['items'].extend([section_heading('Payment Allocation'), item_table, Spacer(1, section_spacing)])
     elif config['visibility']['items']:
-        selected_columns = config['columns']
-        column_width_total = sum(config['column_widths'][key] for key in selected_columns)
+        selected_columns = list(config['columns'])
+        if kind == 'sales-orders' and 'tax' not in selected_columns:
+            insert_at = selected_columns.index('rate') + 1 if 'rate' in selected_columns else len(selected_columns)
+            selected_columns.insert(insert_at, 'tax')
+        selected_widths = dict(config['column_widths'])
+        if kind == 'sales-orders':
+            selected_widths['tax'] = max(selected_widths['tax'], 15)
+        column_width_total = sum(selected_widths[key] for key in selected_columns)
         alignment_values = {'left': TA_LEFT, 'center': TA_CENTER, 'right': TA_RIGHT}
         column_body_styles = {
             key: ParagraphStyle(
@@ -2279,7 +2415,10 @@ def render_document_pdf(doc, kind, organization, template):
                 'unit': line_value('unit'),
                 'rate': _money(line_value('rate'), currency),
                 'discount': _money(line_value('discount_amount'), currency) if line_value('discount_amount') else f'{line_value("discount_percent") or 0}%',
-                'tax': _money(line_value('tax_amount'), currency),
+                'tax': (
+                    f'{_pdf_gst_rate(line_value("gst_rate"))}\n{_money(line_value("tax_amount"), currency)}'
+                    if kind == 'sales-orders' else _money(line_value('tax_amount'), currency)
+                ),
                 'total': _money(line_value('line_total') or line_value('amount'), currency),
             }
             table_rows.append([paragraph(values[key], column_body_styles[key]) for key in selected_columns])
@@ -2287,7 +2426,7 @@ def render_document_pdf(doc, kind, organization, template):
             table_rows.append([paragraph(_label(language, 'No line items'), column_body_styles[key]) for key in selected_columns])
         item_table = Table(
             table_rows,
-            colWidths=[document.width * config['column_widths'][key] / column_width_total for key in selected_columns],
+            colWidths=[document.width * selected_widths[key] / column_width_total for key in selected_columns],
             repeatRows=1,
             hAlign='LEFT',
         )
@@ -2332,16 +2471,39 @@ def render_document_pdf(doc, kind, organization, template):
         sections['totals'].extend([totals, Spacer(1, section_spacing)])
     elif config['visibility']['totals']:
         total_rows = []
-        for attr, row_label in (
-            ('subtotal', 'Subtotal'), ('cgst', 'CGST'), ('sgst', 'SGST'),
-            ('igst', 'IGST'), ('tds_amount', 'TDS'), ('adjustment', 'Adjustment'), ('total', 'Total'),
-        ):
-            value = getattr(doc, attr, None)
-            if config['totals_visibility'].get(attr, True) and value is not None and (attr in ('subtotal', 'total') or Decimal(str(value or 0)) != 0):
-                total_rows.append([
-                    paragraph(config['totals_labels'].get(attr, _label(language, row_label))),
-                    paragraph(_money(value, currency), right_style),
-                ])
+        if kind == 'sales-orders':
+            summary = _sales_order_pdf_totals(doc, line_data)
+            summary_rows = [
+                ('subtotal', 'Subtotal', summary['subtotal'], True),
+                ('discount', 'Discount', -summary['discount'], True),
+                ('taxable_amount', 'Taxable Amount', summary['taxable'], True),
+                ('cgst', 'CGST', summary['cgst'], False),
+                ('sgst', 'SGST / UTGST', summary['sgst'], False),
+                ('igst', 'IGST', summary['igst'], False),
+                ('total_gst', 'Total GST', summary['total_gst'], True),
+                ('tcs_amount', 'TCS', summary['tcs_amount'], False),
+                ('adjustment', 'Adjustment', summary['adjustment'], False),
+                ('gross_total', 'Grand Total', summary['gross_total'], True),
+                ('tds_amount', 'TDS Withheld', -summary['tds_amount'], False),
+                ('net_settlement', 'Net Settlement', summary['net_settlement'], True),
+            ]
+            for key, default_label, value, show_zero in summary_rows:
+                if config['totals_visibility'].get(key, True) and (show_zero or value != 0):
+                    value_text = f'(-) {_money(abs(value), currency)}' if key == 'tds_amount' and value < 0 else _money(value, currency)
+                    label_text = config['totals_labels'].get(key, _label(language, default_label))
+                    total_rows.append([paragraph(label_text), paragraph(value_text, right_style)])
+        else:
+            generic_rows = (
+                ('subtotal', 'Subtotal'), ('cgst', 'CGST'), ('sgst', 'SGST'),
+                ('igst', 'IGST'), ('tds_amount', 'TDS'), ('adjustment', 'Adjustment'), ('total', 'Total'),
+            )
+            for attr, row_label in generic_rows:
+                value = getattr(doc, attr, None)
+                if config['totals_visibility'].get(attr, True) and value is not None and (attr in ('subtotal', 'total') or Decimal(str(value or 0)) != 0):
+                    total_rows.append([
+                        paragraph(config['totals_labels'].get(attr, _label(language, row_label))),
+                        paragraph(_money(value, currency), right_style),
+                    ])
         if not total_rows:
             total_rows = [[paragraph(_label(language, 'Total')), paragraph(_money(getattr(doc, 'total', 0), currency), right_style)]]
         balance = getattr(doc, 'balance_due', None)
@@ -2400,7 +2562,7 @@ def render_document_pdf(doc, kind, organization, template):
         rows = [[paragraph(str(key)), paragraph(str(value))] for key, value in custom_fields.items()]
         sections['custom_fields'].extend([section_heading('Custom Fields'), Table(rows, colWidths=[45 * mm, document.width - 45 * mm]), Spacer(1, 6)])
 
-    if config['visibility']['payment']:
+    if config['visibility']['payment'] and kind != 'sales-orders':
         organization_settings = getattr(organization, 'general_settings', {}) or {}
         bank_details = organization_settings.get('bank_details', '') if isinstance(organization_settings, dict) else ''
         if kind == 'payments-received':

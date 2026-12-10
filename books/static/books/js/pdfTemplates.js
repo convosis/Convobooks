@@ -65,6 +65,7 @@ const PDF_TEMPLATE_CANVAS_ELEMENTS = [
   ['party_contact', 'Customer/vendor contact', 'Email · Phone · GSTIN', 6, 42, 86, 2.5, 'left', 8, false],
   ['items_table', 'Items table', 'Items table · Qty · Rate · Tax · Amount', 6, 47, 88, 20, 'left', 8, false],
   ['payment_details', 'Payment details', 'Payment details', 6, 69, 42, 6, 'left', 8, false],
+  ['sales_order_discount_summary', 'Sales Order discount summary', 'Subtotal · Discount · TCS', 6, 69, 42, 6, 'left', 8, false],
   ['custom_fields', 'Custom fields', 'Custom fields', 6, 76, 42, 5, 'left', 8, false],
   ['custom_text', 'Custom text', 'Custom text', 6, 82, 42, 4, 'left', 8, false],
   ['notes', 'Notes', 'Notes', 6, 86, 42, 3.5, 'left', 8, false],
@@ -181,7 +182,8 @@ const PDF_TEMPLATE_DEFAULT_CONFIG = {
   },
   totals_visibility: {
     subtotal: true, cgst: true, sgst: true, igst: true,
-    tds_amount: true, total: true, balance_due: true
+    discount: true, taxable_amount: true, total_gst: true, tcs_amount: true,
+    gross_total: true, net_settlement: true, tds_amount: true, total: true, balance_due: true
   },
   totals_labels: {},
   custom_text: ''
@@ -2527,7 +2529,7 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
           <label>Custom Text<textarea class="form-control" id="pdfTemplateCustomText" maxlength="2000" rows="3">${esc(config.custom_text)}</textarea></label>
           <h3>Totals</h3>
           <div class="pdf-template-sort-list">
-            ${[['subtotal', 'Subtotal'], ['cgst', 'CGST'], ['sgst', 'SGST'], ['igst', 'IGST'], ['tds_amount', 'TDS'], ['adjustment', 'Adjustment'], ['total', 'Total'], ['balance_due', 'Balance Due']].map(([key, label]) => `<div class="pdf-template-column-row"><input type="checkbox" data-total-visible="${key}" ${config.totals_visibility[key] !== false ? 'checked' : ''}><input class="form-control" data-total-label="${key}" value="${esc(config.totals_labels[key] || label)}" aria-label="${label} label"></div>`).join('')}
+            ${[['subtotal', 'Subtotal'], ['discount', 'Discount'], ['taxable_amount', 'Taxable Amount'], ['cgst', 'CGST'], ['sgst', 'SGST / UTGST'], ['igst', 'IGST'], ['total_gst', 'Total GST'], ['tcs_amount', 'TCS'], ['tds_amount', 'TDS'], ['adjustment', 'Adjustment'], ['gross_total', 'Grand Total'], ['net_settlement', 'Net Settlement'], ['total', 'Total'], ['balance_due', 'Balance Due']].map(([key, label]) => `<div class="pdf-template-column-row"><input type="checkbox" data-total-visible="${key}" ${config.totals_visibility[key] !== false ? 'checked' : ''}><input class="form-control" data-total-label="${key}" value="${esc(config.totals_labels[key] || label)}" aria-label="${label} label"></div>`).join('')}
           </div>
           <h3>Item Table Columns</h3>
           <p>Drag to reorder columns. Toggle visibility, edit labels, set relative widths, and choose alignment.</p>

@@ -7,7 +7,8 @@ Comprehensive automated tests for ConvosisBooks:
 """
 import json
 import base64
-from io import StringIO
+from io import BytesIO, StringIO
+from types import SimpleNamespace
 import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
@@ -24,6 +25,7 @@ from django.db import IntegrityError, ProgrammingError, transaction
 from django.test import Client, RequestFactory, TestCase
 from django.test.utils import override_settings
 from django.utils import timezone
+from pypdf import PdfReader
 
 from books import services
 from books.services import advance_recurring_date
@@ -33,6 +35,7 @@ from books.models import (
     Bill, BusinessLocation, CreditNote, Customer, CustomerComment, DocumentNumberAllocation, DocumentNumberSeries, Expense, Invoice, InvoiceLine, Item, ItemCategory, Journal, JournalItem,
     LockDate, Organization, CommunicationEvent, PaymentMade, PaymentReceived, Quote, QuoteLine, ReceivedAllocation, StockMovement,
     UserProfile, Vendor, Warehouse, RetainerInvoice, RecurringInvoice, Project, ProjectMilestone, SalesOrder,
+    SalesOrderLine,
     CurrencySetting, ExchangeRate, FixedAsset,
     ProjectTask, TimeLog, CustomAccountView, Budget, CustomField
 )
@@ -9105,3 +9108,120 @@ class TestGSTINPlaceOfSupplyMapping(BaseAccountingTestCase):
         self.assertEqual(self.org.gstin, new_gstin)
         self.assertEqual(self.org.pan, 'AACCC5795P')
         self.assertEqual(self.org.state, 'Karnataka')
+
+
+class SalesOrderPdfGSTTests(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.admin_user)
+        self.order = SalesOrder.objects.create(
+            organization=self.org,
+            customer=self.customer,
+            number='SO-PDF-GST-001',
+            date=date(2026, 10, 12),
+            due_date=date(2026, 11, 11),
+            place_of_supply='Kerala',
+            status='draft',
+            subtotal=Decimal('9000.00'),
+            cgst=Decimal('810.00'),
+            sgst=Decimal('810.00'),
+            igst=Decimal('0.00'),
+            tds_amount=Decimal('0.00'),
+            tcs_amount=Decimal('0.00'),
+            gross_total=Decimal('10620.00'),
+            net_settlement=Decimal('10620.00'),
+            total=Decimal('10620.00'),
+        )
+        SalesOrderLine.objects.create(
+            order=self.order,
+            item=self.item,
+            description='Chair',
+            hsn_sac='940310',
+            quantity=Decimal('10'),
+            rate=Decimal('1000.00'),
+            discount_percent=Decimal('10.00'),
+            discount_amount=Decimal('0.00'),
+            gst_rate=Decimal('18.00'),
+            taxable=Decimal('9000.00'),
+            tax_amount=Decimal('1620.00'),
+            line_total=Decimal('10620.00'),
+            position=1,
+        )
+
+    def render_text(self, configuration=None):
+        from books import pdf_templates
+
+        template = SimpleNamespace(configuration=configuration or pdf_templates.default_configuration())
+        content = pdf_templates.render_document_pdf(self.order, 'sales-orders', self.org, template)
+        return '\n'.join(page.extract_text() or '' for page in PdfReader(BytesIO(content)).pages)
+
+    def test_sales_order_api_and_default_pdf_show_saved_gst_details(self):
+        response = self.client.get(f'/api/sales-orders/{self.order.pk}/')
+        self.assertEqual(response.status_code, 200, response.content)
+        line = response.json()['lines'][0]
+        self.assertEqual(Decimal(str(line['gst_rate'])), Decimal('18.00'))
+        self.assertEqual(Decimal(str(line['tax_amount'])), Decimal('1620.00'))
+        self.assertEqual(Decimal(str(line['taxable'])), Decimal('9000.00'))
+
+        text = self.render_text()
+        for expected in (
+            self.org.gstin, self.customer.gstin, 'Place of Supply', 'Kerala',
+            '940310', '18%', 'Taxable Amount', 'CGST', 'SGST / UTGST',
+            'Total GST', 'Grand Total', 'INR 10,620.00',
+        ):
+            self.assertIn(expected, text)
+        self.assertIn('INR 1,000.00', text)
+        self.assertIn('INR 9,000.00', text)
+
+    def test_sales_order_pdf_templates_keep_tax_rate_and_customer_gstin_visible(self):
+        from books import pdf_templates
+
+        flow_configuration = pdf_templates.default_configuration()
+        flow_configuration['layout_variant'] = 'convosis_invoice'
+        flow_configuration['columns'] = ['description', 'hsn_sac', 'quantity', 'rate', 'total']
+        text = self.render_text(flow_configuration)
+        self.assertIn('GSTIN:', text)
+        self.assertIn(self.customer.gstin, text)
+        self.assertIn('Place of Supply', text)
+        self.assertIn('18%', text)
+
+        canvas_configuration = pdf_templates.default_configuration()
+        canvas_configuration['layout_mode'] = 'canvas'
+        canvas_text = self.render_text(canvas_configuration)
+        for expected in (
+            self.org.gstin, self.customer.gstin, 'Place of Supply', 'Taxable Amount',
+            'CGST', 'SGST / UTGST', 'Total GST', 'Grand Total', '18%',
+        ):
+            self.assertIn(expected, canvas_text)
+
+    def test_interstate_and_multi_rate_lines_render_saved_tax_components(self):
+        self.order.place_of_supply = 'Maharashtra'
+        self.order.subtotal = Decimal('9500.00')
+        self.order.cgst = Decimal('0.00')
+        self.order.sgst = Decimal('0.00')
+        self.order.igst = Decimal('1620.00')
+        self.order.gross_total = Decimal('11120.00')
+        self.order.net_settlement = Decimal('11120.00')
+        self.order.total = Decimal('11120.00')
+        self.order.save()
+        SalesOrderLine.objects.create(
+            order=self.order,
+            item=self.item,
+            description='Accessory',
+            hsn_sac='940390',
+            quantity=Decimal('1'),
+            rate=Decimal('500.00'),
+            gst_rate=Decimal('5.00'),
+            taxable=Decimal('500.00'),
+            tax_amount=Decimal('25.00'),
+            line_total=Decimal('525.00'),
+            position=2,
+        )
+        text = self.render_text()
+        self.assertIn('Place of Supply', text)
+        self.assertIn('Maharashtra', text)
+        self.assertIn('IGST', text)
+        self.assertIn('18%', text)
+        self.assertIn('5%', text)
+        self.assertNotIn('CGST: INR 810.00', text)
+        self.assertNotIn('SGST / UTGST: INR 810.00', text)
