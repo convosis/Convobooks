@@ -18,12 +18,21 @@ test('the shared Sales and Purchases document preview uses the scoped split layo
 });
 
 test('record list and document canvas have independent bounded vertical scrolling', () => {
+  assert.match(frontendCss, /main:has\(#pg \.document-split-view\)/);
+  assert.match(frontendCss, /#pg:has\(\.document-split-view\)\s*>\s*:first-child\s*>\s*\.document-split-view/);
   assert.match(frontendCss, /\.document-split-view > \.master-col > \.master-list-scroll\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s);
   assert.match(frontendCss, /\.document-split-view\.has-selection > \.detail-col\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
   assert.match(frontendCss, /\.document-split-view \.doc-canvas-scroll\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s);
   assert.match(frontendCss, /\.document-split-view \.doc-preview-toolbar\s*\{[^}]*position:\s*sticky/s);
   assert.match(frontendCss, /overscroll-behavior-y:\s*contain/);
   assert.match(frontendCss, /scrollbar-gutter:\s*stable/);
+});
+
+test('item and stock-adjustment previews size the rendered wrapper, card, and content pane', () => {
+  assert.match(frontendCss, /#pg:has\(\.customer-detail-page\):not\(\.customer-split-page\)\s*>\s*:first-child\s*>\s*\.card\s*\{[^}]*flex:\s*1 1 0/s);
+  assert.match(frontendCss, /#pg:has\(\.customer-detail-page\):not\(\.customer-split-page\)\s*>\s*:first-child\s*>\s*\.card\s*>\s*#lt\s*\{[^}]*min-height:\s*0/s);
+  assert.match(frontendCss, /\.customer-detail-content\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(frontendCss, /\.master-list-scroll\s*\{[^}]*overflow-y:\s*auto/s);
 });
 
 test('mobile stacking retains both panes and printing is not clipped by screen scrollers', () => {

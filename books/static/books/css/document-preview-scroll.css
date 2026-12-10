@@ -1,13 +1,13 @@
-/* Keep document previews within the application viewport. The list and
-   document canvas own separate scroll positions; toolbar actions stay fixed. */
-main:has(> #pg > .document-split-view) {
+/* Keep split previews inside the application content area. The list and
+   preview body own separate scroll positions; toolbars stay outside them. */
+main:has(#pg .document-split-view) {
   height: 100vh;
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
 }
 
-#pg:has(> .document-split-view) {
+#pg:has(.document-split-view) {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
@@ -21,22 +21,87 @@ main:has(> #pg > .document-split-view) {
   overflow: hidden;
 }
 
-#pg > .document-split-view {
+#pg:has(.document-split-view) > :first-child {
   display: flex;
   flex: 1 1 0;
+  height: 100%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg:has(.document-split-view) > :first-child > .document-split-view {
+  display: flex;
+  flex: 1 1 0;
+  height: 100%;
   width: 100%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 
-#pg > .document-split-view > .master-col {
+/* Item and stock-adjustment previews share the customer-detail content
+   component, but live inside the standard list-page card. The previous
+   viewport-sized nested panes exceeded the space left after the page title
+   and filter bar, so the card and its #lt region must provide the flex height. */
+#pg:has(.customer-detail-page):not(.customer-split-page) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#pg:has(.customer-detail-page):not(.customer-split-page) > :first-child {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#pg:has(.customer-detail-page):not(.customer-split-page) > :first-child > .card {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
   height: auto;
   min-height: 0;
   overflow: hidden;
 }
 
-#pg > .document-split-view > .master-col > .master-list-scroll {
+#pg:has(.customer-detail-page):not(.customer-split-page) > :first-child > .card > #lt {
+  display: flex;
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#pg:has(.customer-detail-page):not(.customer-split-page) .split-view-container {
+  flex: 1 1 0;
+  height: auto;
+  max-height: none;
+  min-height: 0;
+  min-width: 0;
+}
+
+#pg:has(.customer-detail-page):not(.customer-split-page) .detail-col {
+  height: auto;
+  max-height: none;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg:has(.customer-detail-page):not(.customer-split-page) .customer-detail-page {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: auto;
+  max-height: none;
+  min-height: 0;
+  min-width: 0;
+}
+
+#pg:has(.customer-detail-page):not(.customer-split-page) .customer-detail-content {
   flex: 1 1 0;
   min-height: 0;
   overflow-x: hidden;
@@ -46,7 +111,38 @@ main:has(> #pg > .document-split-view) {
   scrollbar-gutter: stable;
 }
 
-#pg > .document-split-view.has-selection > .detail-col {
+#pg:has(.customer-detail-page):not(.customer-split-page) .master-col {
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg:has(.customer-detail-page):not(.customer-split-page) .master-list-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
+#pg:has(.document-split-view) .document-split-view > .master-col {
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg:has(.document-split-view) .document-split-view > .master-col > .master-list-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
+#pg:has(.document-split-view) .document-split-view.has-selection > .detail-col {
   flex: 1 1 0;
   height: auto;
   min-width: 0;
@@ -54,14 +150,14 @@ main:has(> #pg > .document-split-view) {
   overflow: hidden;
 }
 
-#pg > .document-split-view .doc-preview-toolbar {
+#pg:has(.document-split-view) .document-split-view .doc-preview-toolbar {
   position: sticky;
   top: 0;
   z-index: 20;
   flex: 0 0 auto;
 }
 
-#pg > .document-split-view .doc-canvas-scroll {
+#pg:has(.document-split-view) .document-split-view .doc-canvas-scroll {
   flex: 1 1 0;
   width: 100%;
   min-width: 0;
@@ -74,12 +170,12 @@ main:has(> #pg > .document-split-view) {
 }
 
 @media (max-width: 900px) {
-  #pg > .document-split-view {
+  #pg:has(.document-split-view) .document-split-view {
     flex-direction: column;
   }
 
-  #pg > .document-split-view > .master-col,
-  #pg > .document-split-view.has-selection > .master-col {
+  #pg:has(.document-split-view) .document-split-view > .master-col,
+  #pg:has(.document-split-view) .document-split-view.has-selection > .master-col {
     display: flex;
     flex: 0 1 35%;
     width: 100%;
@@ -90,24 +186,42 @@ main:has(> #pg > .document-split-view) {
     border-bottom: 1px solid var(--bd-glass);
   }
 
-  #pg > .document-split-view.has-selection > .detail-col {
+  #pg:has(.document-split-view) .document-split-view.has-selection > .detail-col {
     display: flex;
     flex: 1 1 0;
     width: 100%;
     min-height: 0;
   }
 
-  #pg > .document-split-view .doc-canvas-scroll {
+  #pg:has(.document-split-view) .document-split-view .doc-canvas-scroll {
     overflow-x: auto;
+  }
+
+  #pg:has(.customer-detail-page):not(.customer-split-page) .split-view-container {
+    flex-direction: column;
+  }
+
+  #pg:has(.customer-detail-page):not(.customer-split-page) .master-col {
+    flex: 0 0 35%;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: auto;
+  }
+
+  #pg:has(.customer-detail-page):not(.customer-split-page) .detail-col {
+    flex: 1 1 0;
+    width: 100%;
   }
 }
 
 @media print {
-  main:has(> #pg > .document-split-view),
-  #pg:has(> .document-split-view),
-  #pg > .document-split-view,
-  #pg > .document-split-view > .detail-col,
-  #pg > .document-split-view .doc-canvas-scroll {
+  main:has(#pg .document-split-view),
+  #pg:has(.document-split-view),
+  #pg:has(.document-split-view) > :first-child,
+  #pg:has(.document-split-view) .document-split-view,
+  #pg:has(.document-split-view) .document-split-view > .detail-col,
+  #pg:has(.document-split-view) .document-split-view .doc-canvas-scroll {
     height: auto;
     min-height: 0;
     overflow: visible;
