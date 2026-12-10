@@ -5,7 +5,10 @@ from django.contrib.auth.models import User
 from django.test import Client
 
 from books.tests import BaseAccountingTestCase
-from books.models import Account, BankAccount, BankTransaction, CustomField, Expense, JournalItem, UserProfile
+from books.models import (
+    Account, BankAccount, BankTransaction, CustomField, Expense, ExpenseSettings,
+    JournalItem, Organization, UserProfile,
+)
 
 
 class ExpenseReferenceValidationTests(BaseAccountingTestCase):
@@ -357,3 +360,134 @@ class ExpenseReferenceValidationTests(BaseAccountingTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('bank_account_id', response.json()['errors'])
         self.assertFalse(Expense.objects.filter(reference='OTHER-ORG-LEDGER').exists())
+
+    def test_mileage_uses_organization_rate_persists_and_posts_balanced_journal(self):
+        ExpenseSettings.objects.create(
+            organization=self.org,
+            mileage_expense_account=self.gl_exp,
+            mileage_rates=[
+                {'effective_date': '2026-11-11', 'unit': 'km', 'rate': '12.3456'},
+            ],
+        )
+        other_org = Organization.objects.create(name='Separate Mileage Organization')
+        ExpenseSettings.objects.create(
+            organization=other_org,
+            mileage_rates=[
+                {'effective_date': '2026-11-11', 'unit': 'km', 'rate': '999.0000'},
+            ],
+        )
+        mileage = {
+            'travel_date': '2026-11-11',
+            'distance': '1.234',
+            'unit': 'km',
+            'rate': '999.0000',
+            'origin': 'Office',
+            'destination': 'Client site',
+            'vehicle': 'Car',
+        }
+        created = self.create_expense(
+            'MILEAGE-CREATE',
+            {
+                'number': 'EXP-MILEAGE-001',
+                'expense_mode': 'mileage',
+                'mileage': mileage,
+                'amount': '99999.00',
+                'gst_rate': '18',
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        expense = Expense.objects.get(pk=created.json()['id'])
+        self.assertEqual(expense.amount, Decimal('15.23'))
+        self.assertEqual(expense.tax_amount, Decimal('0.00'))
+        self.assertEqual(expense.total, Decimal('15.23'))
+        self.assertEqual(expense.mileage_data['rate'], '12.3456')
+        self.assertEqual(expense.mileage_data['origin'], 'Office')
+        self.assertEqual(expense.mileage_data['destination'], 'Client site')
+
+        detail = self.client.get(
+            f'/api/expenses/{expense.pk}/',
+            HTTP_X_ORGANIZATION_ID=str(self.org.id),
+        )
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(detail.json()['mileage']['distance'], '1.234')
+        self.assertEqual(detail.json()['mileage']['rate'], '12.3456')
+        journal_items = JournalItem.objects.filter(journal__reference=expense.number)
+        self.assertEqual(
+            sum((item.debit for item in journal_items), Decimal('0.00')),
+            sum((item.credit for item in journal_items), Decimal('0.00')),
+        )
+        self.assertEqual(
+            sum((item.debit for item in journal_items), Decimal('0.00')),
+            Decimal('15.23'),
+        )
+
+        settings = ExpenseSettings.objects.get(organization=self.org)
+        settings.mileage_rates = [
+            {'effective_date': '2026-11-11', 'unit': 'km', 'rate': '99.0000'},
+            {'effective_date': '2026-11-12', 'unit': 'km', 'rate': '20.0000'},
+        ]
+        settings.save(update_fields=['mileage_rates'])
+        changed_mileage = {
+            **mileage,
+            'distance': '2.000',
+            'rate': '888.0000',
+            'origin': 'Office Annex',
+        }
+        updated = self.client.put(
+            f'/api/expenses/{expense.pk}/',
+            data=json.dumps({
+                'date': '2026-11-11',
+                'expense_mode': 'mileage',
+                'mileage': changed_mileage,
+                'amount': '1.00',
+            }),
+            content_type='application/json',
+            HTTP_X_ORGANIZATION_ID=str(self.org.id),
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()['amount'], '24.69')
+        self.assertEqual(updated.json()['mileage']['rate'], '12.3456')
+        self.assertEqual(updated.json()['mileage']['origin'], 'Office Annex')
+
+        changed_mileage['travel_date'] = '2026-11-12'
+        updated = self.client.put(
+            f'/api/expenses/{expense.pk}/',
+            data=json.dumps({
+                'date': '2026-11-12',
+                'expense_mode': 'mileage',
+                'mileage': changed_mileage,
+            }),
+            content_type='application/json',
+            HTTP_X_ORGANIZATION_ID=str(self.org.id),
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()['amount'], '40.00')
+        self.assertEqual(updated.json()['mileage']['rate'], '20.0000')
+
+    def test_mileage_rejects_invalid_distance_and_missing_rate(self):
+        ExpenseSettings.objects.create(
+            organization=self.org,
+            mileage_expense_account=self.gl_exp,
+            mileage_rates=[],
+        )
+        missing_rate = self.create_expense(
+            'MILEAGE-MISSING-RATE',
+            {
+                'number': 'EXP-MILEAGE-MISSING-RATE',
+                'expense_mode': 'mileage',
+                'mileage': {'travel_date': '2026-11-11', 'distance': '10', 'unit': 'km'},
+            },
+        )
+        self.assertEqual(missing_rate.status_code, 400, missing_rate.content)
+        self.assertIn('mileage_rate', missing_rate.json()['errors'])
+
+        negative_distance = self.create_expense(
+            'MILEAGE-NEGATIVE-DISTANCE',
+            {
+                'number': 'EXP-MILEAGE-NEGATIVE-DISTANCE',
+                'expense_mode': 'mileage',
+                'mileage': {'travel_date': '2026-11-11', 'distance': '-10', 'unit': 'km'},
+            },
+        )
+        self.assertEqual(negative_distance.status_code, 400, negative_distance.content)
+        self.assertIn('distance', negative_distance.json()['errors'])

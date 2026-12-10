@@ -172,6 +172,19 @@ class ManualPurchaseNumberTests(BaseAccountingTestCase):
             total='100.00',
         )
 
+    def test_expense_number_preview_uses_requested_date(self):
+        services.ensure_default_transaction_series(self.org)
+        response = self.client.get(
+            '/api/lookup/next-expense-number/?date=2027-05-01',
+            HTTP_X_ORGANIZATION_ID=str(self.org.id),
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        preview = response.json()
+        self.assertTrue(preview['auto_generate'])
+        self.assertTrue(preview['next_number'])
+        self.assertEqual(preview['financial_year'], '27-28')
+
     def test_expense_number_update_persists_without_changing_reference(self):
         created = self.post_json(
             '/api/expenses/',

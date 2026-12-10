@@ -11645,7 +11645,7 @@ class ExpenseResource(Resource):
                 elif effective_rates:
                     effective_rate = max(effective_rates, key=lambda row: row[0])[1]
             if not effective_rate:
-                c.err('distance', 'Add an effective mileage rate in Expense Preferences for this date and unit.')
+                c.err('mileage_rate', 'Add an effective mileage rate in Expense Preferences for this date and unit.')
                 effective_rate = Decimal('0')
             mileage_account = settings_obj.mileage_expense_account if settings_obj else None
             preserve_historical_account = bool(
@@ -17691,11 +17691,13 @@ def lookup(request, name):
         org = user_org or Organization.get()
         business_location = preview_business_location(org)
         data = services.preview_document_number(
-            'EXP', org=org,
+            'EXP', org=org, date=request.GET.get('date'),
+            branch=business_location.prefix if business_location else request.GET.get('branch', ''),
             location=business_location.name if business_location else request.GET.get('location'),
             business_location_id=business_location.pk if business_location else None,
             series=request.GET.get('series') or request.GET.get('transaction_series'),
-            series_id=request.GET.get('series_id')
+            series_id=request.GET.get('series_id') or request.GET.get('numbering_series_id'),
+            user=request.user
         )
     elif name in ('next-payment-received-number', 'next-pr-number', 'next-pay-number'):
         org = user_org or Organization.get()

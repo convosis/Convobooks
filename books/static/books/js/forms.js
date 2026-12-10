@@ -1975,7 +1975,7 @@ function formModal({ title, body, submit = 'Save', actions, wide = true, onSubmi
       if (err && err.cancel) return;
       if (err instanceof ApiErr) {
         showErrors(form, err.errors, err.message);
-        if (!suppressErrorToast) toast(err.message || 'Please correct the highlighted fields.', 'err');
+        if (!suppressErrorToast && !err.suppressToast) toast(err.message || 'Please correct the highlighted fields.', 'err');
       } else {
         showErrors(form, {}, (err && err.message) || 'Unexpected error.');
         toast((err && err.message) || 'Action failed', 'err');
@@ -11476,6 +11476,33 @@ async function expenseForm(id, cloneData = null) {
     o.date = APP.today;
   }
   const expenseDate = o.date || APP.today;
+  let expenseNumberPreview = null;
+  let expenseNumberPreviewError = '';
+  if (!id) {
+    try {
+      expenseNumberPreview = await api('lookup/next-expense-number/?' + qs({
+        date: expenseDate,
+        business_location_id: expBusinessLocationId,
+      }));
+    } catch (error) {
+      expenseNumberPreviewError = error.message || 'The number preview could not be loaded.';
+    }
+  }
+  const hasExpenseNumberPreview = Boolean(
+    !id && expenseNumberPreview?.auto_generate && expenseNumberPreview.next_number
+  );
+  const expenseNumber = isClone && !id
+    ? (hasExpenseNumberPreview ? expenseNumberPreview.next_number : '')
+    : (o.number || (hasExpenseNumberPreview ? expenseNumberPreview.next_number : ''));
+  const expenseNumberHint = id
+    ? ''
+    : expenseNumberPreviewError
+      ? `Automatic expense numbering preview could not be loaded: ${expenseNumberPreviewError}. Enter a number manually.`
+      : expenseNumberPreview?.auto_generate === false
+        ? 'Automatic numbering is disabled. Enter an expense number.'
+        : hasExpenseNumberPreview
+          ? 'Generated from your expense numbering preferences.'
+          : 'No automatic number is available for this date and location. Enter a number manually.';
   const selectedExpenseMode = requestedMode || o.expense_mode || 'single';
   const selectedPayment = o.bank_account_id
     ? `bank:${o.bank_account_id}`
@@ -11641,7 +11668,8 @@ async function expenseForm(id, cloneData = null) {
                 </div>
                 <div class="exp-field">
                   <label for="exp-number">Expense# <span class="dn">*</span></label>
-                  <input class="in" type="text" id="exp-number" name="number" value="${esc(isClone && !id ? '' : o.number || '')}" required maxlength="60" placeholder="Enter expense number" autocomplete="off">
+                  <input class="in" type="text" id="exp-number" name="number" value="${esc(expenseNumber)}" required maxlength="60" placeholder="Enter expense number" autocomplete="off" data-auto-generated="${hasExpenseNumberPreview ? 'true' : 'false'}" ${hasExpenseNumberPreview ? 'readonly aria-readonly="true"' : ''}>
+                  ${expenseNumberHint ? `<small class="exp-form-hint" id="exp-number-hint" role="status">${esc(expenseNumberHint)}</small>` : ''}
                   <div class="er" data-err="number" role="alert"></div>
                 </div>
                 <div class="exp-field">
@@ -11809,11 +11837,12 @@ async function expenseForm(id, cloneData = null) {
                   <label for="exp-mileage-distance">Distance <span class="dn">*</span></label>
                   <div class="exp-search-row"><input class="in" type="number" id="exp-mileage-distance" step="0.001" min="0.001" value="${esc(existingMileage.distance || '')}" placeholder="0.00">
                   <select class="in" id="exp-mileage-unit"><option value="km" ${existingMileage.unit === 'km' || !existingMileage.unit ? 'selected' : ''}>km</option><option value="mi" ${existingMileage.unit === 'mi' ? 'selected' : ''}>mi</option></select></div>
+                  <div class="er" data-err="distance" role="alert"></div>
                 </div>
-                <div class="exp-field"><label for="exp-mileage-origin">From</label><input class="in" id="exp-mileage-origin" value="${esc(existingMileage.origin || '')}" maxlength="160"></div>
-                <div class="exp-field"><label for="exp-mileage-destination">To</label><input class="in" id="exp-mileage-destination" value="${esc(existingMileage.destination || '')}" maxlength="160"></div>
+                <div class="exp-field"><label for="exp-mileage-origin">From</label><input class="in" id="exp-mileage-origin" name="mileage_origin" autocomplete="off" value="${esc(existingMileage.origin || '')}" maxlength="160"></div>
+                <div class="exp-field"><label for="exp-mileage-destination">To</label><input class="in" id="exp-mileage-destination" name="mileage_destination" autocomplete="off" value="${esc(existingMileage.destination || '')}" maxlength="160"></div>
                 <div class="exp-field"><label for="exp-mileage-vehicle">Vehicle</label><input class="in" id="exp-mileage-vehicle" value="${esc(existingMileage.vehicle || '')}" maxlength="80"></div>
-                <div class="exp-field"><label>Effective Rate</label><div class="in" id="exp-mileage-rate" aria-live="polite">Configured in Preferences</div></div>
+                <div class="exp-field"><label>Effective Rate <span class="exp-form-hint">(from Preferences)</span></label><div class="in" id="exp-mileage-rate" aria-live="polite">Configured in Preferences</div><div class="er" data-err="mileage_rate" role="alert"></div></div>
                 <div class="exp-field"><label>Amount</label><div class="in" id="exp-mileage-amount" aria-live="polite">${inr(0)}</div></div>
               </div>
             </section>
@@ -11843,7 +11872,11 @@ async function expenseForm(id, cloneData = null) {
       </div>`,
     onSubmit: async (d, action, form) => {
       d.number = String(d.number || '').trim();
-      if (!d.number) throw new ApiErr(400, { number: 'Enter an expense number.' }, 'Please enter an expense number.');
+      if (!d.number) {
+        const error = new ApiErr(400, { number: 'Enter an expense number.' }, 'Please enter an expense number.');
+        error.suppressToast = true;
+        throw error;
+      }
       d.date = d.date || APP.today;
       d.expense_mode = $('#exp-mode-input', form)?.value || 'single';
       d.expense_type = form.querySelector('[name="expense_type"]:checked')?.value || 'services';
@@ -11955,6 +11988,50 @@ async function expenseForm(id, cloneData = null) {
       bindBusinessLocationSelection(form, '#exp-business-location', expLocations, '#exp-location');
 
       const dropdowns = new Map();
+      const numberInput = $('#exp-number', form);
+      let numberPreviewRequest = 0;
+      const refreshExpenseNumberPreview = async () => {
+        if (id || !numberInput) return;
+        const requestId = ++numberPreviewRequest;
+        const hint = $('#exp-number-hint', form);
+        const date = $('#exp-mode-input', form).value === 'mileage'
+          ? $('#exp-mileage-date', form)?.value
+          : $('#exp-date', form)?.value;
+        try {
+          const preview = await api('lookup/next-expense-number/?' + qs({
+            date: date || APP.today,
+            business_location_id: $('#exp-business-location', form)?.value || '',
+          }));
+          if (requestId !== numberPreviewRequest) return;
+          expenseNumberPreview = preview;
+          if (preview?.auto_generate && preview.next_number) {
+            numberInput.value = preview.next_number;
+            numberInput.readOnly = true;
+            numberInput.dataset.autoGenerated = 'true';
+            if (hint) hint.textContent = 'Generated from your expense numbering preferences.';
+          } else {
+            if (numberInput.dataset.autoGenerated === 'true') numberInput.value = '';
+            numberInput.readOnly = false;
+            numberInput.dataset.autoGenerated = 'false';
+            if (hint) {
+              hint.textContent = preview?.auto_generate === false
+                ? 'Automatic numbering is disabled. Enter an expense number.'
+                : 'No automatic number is available for this date and location. Enter a number manually.';
+            }
+          }
+        } catch (error) {
+          if (requestId !== numberPreviewRequest) return;
+          if (numberInput.dataset.autoGenerated === 'true') numberInput.value = '';
+          numberInput.readOnly = false;
+          numberInput.dataset.autoGenerated = 'false';
+          if (hint) hint.textContent = `Automatic expense numbering preview could not be loaded: ${error.message}. Enter a number manually.`;
+        }
+      };
+      if (!id) {
+        ['#exp-date', '#exp-mileage-date', '#exp-business-location'].forEach(selector => {
+          $(selector, form)?.addEventListener('change', refreshExpenseNumberPreview);
+        });
+      }
       const installExpenseDropdown = (select, config = {}) => {
         if (!select || dropdowns.has(select)) return dropdowns.get(select);
         const wrapper = document.createElement('div');
@@ -12170,11 +12247,23 @@ async function expenseForm(id, cloneData = null) {
         });
       });
 
+      const expenseNumberField = numberInput?.closest('.exp-field');
+      const expenseNumberFieldAnchor = expenseNumberField ? document.createComment('expense-number-field') : null;
+      if (expenseNumberField && expenseNumberFieldAnchor) {
+        expenseNumberField.parentNode.insertBefore(expenseNumberFieldAnchor, expenseNumberField);
+      }
       const setMode = mode => {
         $('#exp-mode-input', form).value = mode;
         $$('.exp-form-tab', form).forEach(tab => tab.classList.toggle('active', tab.dataset.expMode === (mode === 'mileage' ? 'mileage' : 'expense')));
         $$('.exp-record-section', form).forEach(section => section.style.display = mode === 'mileage' ? 'none' : '');
         $$('.exp-mileage-section', form).forEach(section => section.style.display = mode === 'mileage' ? '' : 'none');
+        if (mode === 'mileage' && expenseNumberField) {
+          const mileageGrid = $('.exp-mileage-section .exp-fields', form);
+          const mileageDateField = $('#exp-mileage-date', form)?.closest('.exp-field');
+          if (mileageGrid && mileageDateField) mileageGrid.insertBefore(expenseNumberField, mileageDateField.nextSibling);
+        } else if (expenseNumberField && expenseNumberFieldAnchor?.parentNode) {
+          expenseNumberFieldAnchor.parentNode.insertBefore(expenseNumberField, expenseNumberFieldAnchor.nextSibling);
+        }
         const isItemized = mode === 'itemized';
         $('#exp-itemize', form).checked = isItemized;
         $('#exp-single-amount', form).style.display = isItemized ? 'none' : '';
@@ -12228,11 +12317,15 @@ async function expenseForm(id, cloneData = null) {
           const activeRate = (prefs?.mileage_rates || [])
             .filter(rate => rate.unit === unit && rate.effective_date <= travelDate)
             .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
-          const rate = Number(activeRate?.rate || 0);
-          amount = distance * rate;
+          const hasHistoricalRate = id
+            && existingMileage.unit === unit
+            && existingMileage.travel_date === travelDate
+            && Number(existingMileage.rate) > 0;
+          const rate = Number(hasHistoricalRate ? existingMileage.rate : activeRate?.rate || 0);
+          amount = Number((distance * rate).toFixed(2));
           total = amount;
           const rateLabel = $('#exp-mileage-rate', form);
-          if (rateLabel) rateLabel.textContent = rate ? `${rate.toFixed(4)} per ${unit}` : 'Set an effective rate in Preferences';
+          if (rateLabel) rateLabel.textContent = rate ? `₹${rate.toFixed(4)} per ${unit}` : 'Set an effective rate in Preferences';
         } else if (mode === 'itemized') {
           const inclusive = form.querySelector('[name="tax_inclusive"]:checked')?.value === 'true';
           const transactionLevel = form.querySelector('[name="tax_override_level"]:checked')?.value === 'transaction';
