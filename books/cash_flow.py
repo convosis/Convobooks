@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Sum
@@ -181,6 +181,96 @@ def _unassigned_cash_balance(organization, cash_account_ids, end=None):
     )
     balances = items.aggregate(debits=Sum('debit'), credits=Sum('credit'))
     return (balances['debits'] or ZERO) - (balances['credits'] or ZERO)
+
+
+def dashboard_cash_summary(start, end, organization, business_location=None):
+    """Return dashboard cash flows and month-end cash-equivalent ledger positions."""
+    fy_start = date(end.year if end.month >= 4 else end.year - 1, 4, 1)
+    months = []
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        months.append((year, month))
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+
+    if not organization:
+        return {
+            'fy_start': fy_start,
+            'opening': ZERO,
+            'incoming': ZERO,
+            'outgoing': ZERO,
+            'closing': ZERO,
+            'in': [ZERO for _ in months],
+            'out': [ZERO for _ in months],
+            'net_position': [ZERO for _ in months],
+        }
+
+    cash_account_ids = _cash_account_ids(organization)
+    opening = _cash_balance(
+        organization, cash_account_ids, end=fy_start - timedelta(days=1),
+        business_location=business_location,
+    )
+    first_ledger_date = min(start, fy_start)
+    running = _cash_balance(
+        organization, cash_account_ids, end=first_ledger_date - timedelta(days=1),
+        business_location=business_location,
+    )
+    items = JournalItem.objects.filter(
+        journal__organization=organization,
+        journal__status='published',
+        journal__date__range=(first_ledger_date, end),
+        account_id__in=cash_account_ids,
+    )
+    if business_location is not None:
+        items = items.filter(journal__business_location=business_location)
+    journal_movements = items.values(
+        'journal_id', 'journal__date', 'journal__entry_type',
+    ).annotate(debits=Sum('debit'), credits=Sum('credit')).order_by(
+        'journal__date', 'journal_id',
+    )
+
+    monthly_net = defaultdict(lambda: ZERO)
+    monthly_in = defaultdict(lambda: ZERO)
+    monthly_out = defaultdict(lambda: ZERO)
+    fy_incoming = ZERO
+    fy_outgoing = ZERO
+    for movement in journal_movements:
+        movement_date = movement['journal__date']
+        month_key = (movement_date.year, movement_date.month)
+        debits = movement['debits'] or ZERO
+        credits = movement['credits'] or ZERO
+        monthly_net[month_key] += debits - credits
+        entry_type = _normalized(movement['journal__entry_type'])
+        if entry_type in _TRANSFER_TYPES or entry_type == 'currency_adjustment':
+            continue
+        if fy_start <= movement_date <= end:
+            fy_incoming += debits
+            fy_outgoing += credits
+        if start <= movement_date <= end:
+            monthly_in[month_key] += debits
+            monthly_out[month_key] += credits
+
+    chart_start = first_ledger_date
+    chart_month = (chart_start.year, chart_start.month)
+    chart_end = (end.year, end.month)
+    month_positions = {}
+    while chart_month <= chart_end:
+        running += monthly_net[chart_month]
+        month_positions[chart_month] = running
+        chart_month = (chart_month[0] + (1 if chart_month[1] == 12 else 0),
+                       1 if chart_month[1] == 12 else chart_month[1] + 1)
+
+    return {
+        'fy_start': fy_start,
+        'opening': opening,
+        'incoming': fy_incoming,
+        'outgoing': fy_outgoing,
+        'closing': running,
+        'in': [monthly_in[key] for key in months],
+        'out': [monthly_out[key] for key in months],
+        'net_position': [month_positions.get(key, ZERO) for key in months],
+    }
 
 
 def _account_classification(account):

@@ -432,6 +432,142 @@ class CashFlowLedgerCalculationTests(BaseAccountingTestCase):
         self.assertEqual(Decimal(data['reconciliation_difference']), Decimal('0.00'))
 
 
+class DashboardCashFlowTests(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.cash = Account.objects.create(
+            organization=self.org, code='1000', name='Petty Cash',
+            account_type=Account.ASSET, sub_type='cash',
+        )
+        self.bank = Account.objects.create(
+            organization=self.org, code='1015', name='Secondary Bank',
+            account_type=Account.ASSET, sub_type='bank',
+        )
+        self.equity = Account.objects.create(
+            organization=self.org, code='3100', name='Opening Balance Equity',
+            account_type=Account.EQUITY, sub_type='equity',
+        )
+
+    def add_cash_journal(self, number, entry_type, journal_date, lines, status='published'):
+        journal = Journal.objects.create(
+            organization=self.org, number=number, date=journal_date,
+            entry_type=entry_type, status=status,
+        )
+        JournalItem.objects.bulk_create([
+            JournalItem(journal=journal, account=account, debit=debit, credit=credit)
+            for account, debit, credit in lines
+        ])
+        return journal
+
+    def test_dashboard_cash_flow_uses_fy_opening_and_reconciles_ytd_ledger(self):
+        self.add_cash_journal(
+            'DASH-OPEN', 'manual', date(2026, 3, 31),
+            [(self.cash, Decimal('500.00'), Decimal('0.00')),
+             (self.equity, Decimal('0.00'), Decimal('500.00'))],
+        )
+        # Use a non-cash-equivalent counterpart for the receipt and payment.
+        self.add_cash_journal(
+            'DASH-RECEIPT', 'payment_in', date(2026, 4, 15),
+            [(self.cash, Decimal('200.00'), Decimal('0.00')),
+             (self.gl_ar, Decimal('0.00'), Decimal('200.00'))],
+        )
+        self.add_cash_journal(
+            'DASH-PAYMENT', 'payment_out', date(2026, 10, 20),
+            [(self.gl_exp, Decimal('50.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('50.00'))],
+        )
+        self.add_cash_journal(
+            'DASH-TRANSFER', 'bank_transfer', date(2026, 11, 2),
+            [(self.bank, Decimal('30.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('30.00'))],
+        )
+        self.add_cash_journal(
+            'DASH-DRAFT', 'payment_in', date(2026, 11, 3),
+            [(self.cash, Decimal('900.00'), Decimal('0.00')),
+             (self.gl_ar, Decimal('0.00'), Decimal('900.00'))],
+            status='draft',
+        )
+
+        result = services.dashboard(date(2026, 10, 1), date(2026, 12, 10), org=self.org)
+        cash = result['cash']
+
+        self.assertEqual(cash['fy_start'], date(2026, 4, 1))
+        self.assertEqual(cash['opening'], Decimal('500.00'))
+        self.assertEqual(cash['incoming'], Decimal('200.00'))
+        self.assertEqual(cash['outgoing'], Decimal('50.00'))
+        self.assertEqual(cash['closing'], Decimal('650.00'))
+        self.assertEqual(cash['opening'] + cash['incoming'] - cash['outgoing'], cash['closing'])
+        self.assertEqual(cash['in'], [Decimal('0.00'), Decimal('0.00'), Decimal('0.00')])
+        self.assertEqual(cash['out'], [Decimal('50.00'), Decimal('0.00'), Decimal('0.00')])
+        self.assertEqual(cash['net_position'], [Decimal('650.00')] * 3)
+        self.assertEqual(cash['labels'], ['Oct 26', 'Nov 26', 'Dec 26'])
+
+        client = Client()
+        client.force_login(self.accountant_user)
+        response = client.get('/api/dashboard/', {
+            'start': '2026-10-01',
+            'end': '2026-12-10',
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['cash']['fy_start'], '2026-04-01')
+        self.assertEqual(Decimal(response.json()['cash']['closing']), Decimal('650.00'))
+
+    def test_dashboard_cash_opening_rolls_forward_at_april_first(self):
+        from books.cash_flow import dashboard_cash_summary
+
+        self.add_cash_journal(
+            'DASH-PRIOR-YEAR', 'manual', date(2026, 3, 31),
+            [(self.cash, Decimal('125.00'), Decimal('0.00')),
+             (self.equity, Decimal('0.00'), Decimal('125.00'))],
+        )
+        before_transition = dashboard_cash_summary(
+            date(2026, 3, 1), date(2026, 3, 31), self.org,
+        )
+        after_transition = dashboard_cash_summary(
+            date(2026, 4, 1), date(2026, 4, 1), self.org,
+        )
+        fy_2027 = dashboard_cash_summary(
+            date(2027, 4, 1), date(2027, 4, 1), self.org,
+        )
+        fy_2028 = dashboard_cash_summary(
+            date(2028, 4, 1), date(2028, 4, 1), self.org,
+        )
+
+        self.assertEqual(before_transition['fy_start'], date(2025, 4, 1))
+        self.assertEqual(after_transition['fy_start'], date(2026, 4, 1))
+        self.assertEqual(fy_2027['fy_start'], date(2027, 4, 1))
+        self.assertEqual(fy_2028['fy_start'], date(2028, 4, 1))
+        self.assertEqual(before_transition['opening'], Decimal('0.00'))
+        self.assertEqual(after_transition['opening'], Decimal('125.00'))
+        self.assertEqual(after_transition['closing'], Decimal('125.00'))
+
+    def test_dashboard_cash_flow_preserves_zero_and_negative_ledger_balances(self):
+        from books.cash_flow import dashboard_cash_summary
+
+        zero = dashboard_cash_summary(
+            date(2026, 4, 1), date(2026, 4, 1), self.org,
+        )
+        self.assertEqual(zero['opening'], Decimal('0.00'))
+        self.assertEqual(zero['closing'], Decimal('0.00'))
+
+        self.add_cash_journal(
+            'DASH-NEGATIVE-OPEN', 'manual', date(2026, 3, 31),
+            [(self.cash, Decimal('0.00'), Decimal('75.00')),
+             (self.equity, Decimal('75.00'), Decimal('0.00'))],
+        )
+        self.add_cash_journal(
+            'DASH-NEGATIVE-OUT', 'payment_out', date(2026, 4, 1),
+            [(self.gl_exp, Decimal('100.00'), Decimal('0.00')),
+             (self.cash, Decimal('0.00'), Decimal('100.00'))],
+        )
+        negative = dashboard_cash_summary(
+            date(2026, 4, 1), date(2026, 4, 1), self.org,
+        )
+        self.assertEqual(negative['opening'], Decimal('-75.00'))
+        self.assertEqual(negative['outgoing'], Decimal('100.00'))
+        self.assertEqual(negative['closing'], Decimal('-175.00'))
+
+
 class ApiErrorSanitizationTests(BaseAccountingTestCase):
     def test_unexpected_database_error_is_logged_and_not_returned_to_client(self):
         from books.api import api_view

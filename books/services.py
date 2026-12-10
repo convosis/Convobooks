@@ -3824,9 +3824,6 @@ def dashboard(start, end, org=None, business_location=None):
         expense_qs = expense_qs.filter(business_location=business_location)
 
     cash = (org.opening_cash if org else Z) + _sum(pay_rec_qs, 'amount') - _sum(pay_made_qs, 'amount')
-    opening = ((org.opening_cash if org else Z) + _sum(pay_rec_qs.filter(date__lt=start), 'amount')
-               - _sum(pay_made_qs.filter(date__lt=start), 'amount'))
-
     months = _months(start, end)
     idx = {m: i for i, m in enumerate(months)}
     n = len(months)
@@ -3838,8 +3835,9 @@ def dashboard(start, end, org=None, business_location=None):
             if i is not None:
                 arr[i] += amt
 
-    bucket(pay_rec_qs.filter(date__range=(start, end)).values_list('date', 'amount'), c_in)
-    bucket(pay_made_qs.filter(date__range=(start, end)).values_list('date', 'amount'), c_out)
+    from .cash_flow import dashboard_cash_summary
+    cash_summary = dashboard_cash_summary(start, end, org, business_location)
+    c_in, c_out = cash_summary['in'], cash_summary['out']
     revenue_rows = list(
         inv_qs_m.filter(
             status__in=POSTED_INVOICE_STATUSES, date__range=(start, end)
@@ -3959,8 +3957,7 @@ def dashboard(start, end, org=None, business_location=None):
             'overdue': pay_over,
             'count': len(bill_open),
         },
-        'cash': {'opening': opening, 'incoming': sum(c_in, Z), 'outgoing': sum(c_out, Z),
-                 'closing': opening + sum(c_in, Z) - sum(c_out, Z), 'labels': labels, 'in': c_in, 'out': c_out},
+        'cash': {**cash_summary, 'labels': labels},
         'monthly': {
             'labels': labels, 'revenue': rev_m, 'expenses': exp_m,
             'gross': gross_m,

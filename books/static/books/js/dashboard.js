@@ -367,9 +367,9 @@ async function renderDashboard(root) {
 
     <section class="dashboard-reference-grid dashboard-cash-grid" aria-label="Cash Flow and Balances">
       <article class="dashboard-reference-card dashboard-cash-card" data-w="cash">
-        <div class="dashboard-card-heading"><h3>Cash Flow</h3><span class="dashboard-muted">${esc(monthly.labels.join(' – ') || 'Selected period')}</span></div>
+        <div class="dashboard-card-heading"><h3>Cash Flow</h3></div>
         <div class="dashboard-cash-metrics">
-          <div><span>Cash as on ${fd(addDays(start, -1))}</span><b>${inr(num(data.cash?.opening))}</b></div>
+          <div><span>Cash as on ${fd(data.cash?.fy_start)}</span><b>${inr(num(data.cash?.opening))}</b></div>
           <div><span>Incoming</span><b class="dashboard-positive">${inr(num(data.cash?.incoming))}</b></div>
           <div><span>Outgoing</span><b class="dashboard-negative">${inr(num(data.cash?.outgoing))}</b></div>
           <div><span>Cash as on ${fd(end)}</span><b>${inr(num(data.cash?.closing))}</b></div>
@@ -461,8 +461,9 @@ async function renderDashboard(root) {
   const labels = monthly.labels || [];
   const incoming = (data.cash?.in || []).map(num);
   const outgoing = (data.cash?.out || []).map(num);
-  let running = num(data.cash?.opening);
-  const netCash = incoming.map((value, index) => { running += value - (outgoing[index] || 0); return running; });
+  const netCash = Array.isArray(data.cash?.net_position)
+    ? data.cash.net_position.map(num)
+    : incoming.map((value, index, values) => values.slice(0, index + 1).reduce((total, amount, month) => total + amount - (outgoing[month] || 0), num(data.cash?.opening)));
   makeChart('receivablesStackedChart', { type:'bar', data:{labels:['Receivables'],datasets:[{label:'Current',data:[receivableCurrent],backgroundColor:'#2563eb',borderRadius:6,barThickness:18},{label:'Overdue',data:[receivableOverdue],backgroundColor:'#f59e0b',borderRadius:6,barThickness:18}]}, options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{stacked:true,display:false,max:Math.max(receivable,1)},y:{stacked:true,display:false}}}}, receivable > 0);
   makeChart('payablesStackedChart', { type:'bar', data:{labels:['Payables'],datasets:[{label:'Current',data:[payableCurrent],backgroundColor:'#2563eb',borderRadius:6,barThickness:18},{label:'Overdue',data:[payableOverdue],backgroundColor:'#f59e0b',borderRadius:6,barThickness:18},{label:'No Unpaid Bills',data:[payable > 0 ? 0 : 100],backgroundColor:'#f1f5f9',borderRadius:6,barThickness:18}]}, options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{stacked:true,display:false,max:payable > 0 ? Math.max(payable,1) : 100},y:{stacked:true,display:false}}}}, true);
   makeChart('cashFlowChart', { data:{labels,datasets:[{type:'bar',label:'Incoming',data:incoming,backgroundColor:'rgba(59,110,205,.92)',borderRadius:0,barPercentage:.78,categoryPercentage:.72,yAxisID:'y',order:3},{type:'bar',label:'Outgoing',data:outgoing,backgroundColor:'rgba(225,77,97,.88)',borderRadius:0,barPercentage:.78,categoryPercentage:.72,yAxisID:'y',order:3},{type:'line',label:'Net Cash Position',data:netCash,borderColor:'#f4772b',borderWidth:3,tension:0,fill:false,pointRadius:0,pointHoverRadius:4,yAxisID:'y1',order:1}]}, options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false}},scales:{x:{grid:{display:false},border:{display:false}},y:{beginAtZero:true,border:{display:false},grid:{color:'#e2e8f0'}},y1:{position:'right',beginAtZero:true,border:{display:false},grid:{drawOnChartArea:false}}}}}, incoming.concat(outgoing).some(Boolean));
@@ -516,10 +517,10 @@ function visibleDashboardRows(root, data, start, end) {
     ['Payables','Overdue',num(data.payables?.overdue),`As of ${end}`]
   );
   if (!DASH.hidden.includes('cash') && data.cash) rows.push(
-    ['Cash Flow','Opening',num(data.cash.opening),`${start} to ${end}`],
-    ['Cash Flow','Incoming',num(data.cash.incoming),`${start} to ${end}`],
-    ['Cash Flow','Outgoing',num(data.cash.outgoing),`${start} to ${end}`],
-    ['Cash Flow','Closing',num(data.cash.closing),`${start} to ${end}`]
+    ['Cash Flow','Opening',num(data.cash.opening),`As of ${fd(data.cash.fy_start)}`],
+    ['Cash Flow','Incoming',num(data.cash.incoming),`${fd(data.cash.fy_start)} to ${fd(end)}`],
+    ['Cash Flow','Outgoing',num(data.cash.outgoing),`${fd(data.cash.fy_start)} to ${fd(end)}`],
+    ['Cash Flow','Closing',num(data.cash.closing),`As of ${fd(end)}`]
   );
   if (!DASH.hidden.includes('cash_bank')) rows.push(
     ['Cash and Bank','Bank Account',num(data.cash_balance?.bank),`As of ${end}`],
