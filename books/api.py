@@ -17322,8 +17322,9 @@ def lookup(request, name):
                  'place_of_supply': getattr(o, 'place_of_supply', '') or o.state}
                 for o in customer_qs.order_by('name')[:100]]
     elif name == 'vendors':
-        data = [{'id': o.pk, 'name': o.name, 'state': o.state, 'payment_terms': o.payment_terms,
+        data = [{'id': o.pk, 'name': o.name, 'code': o.code or '', 'state': o.state, 'payment_terms': o.payment_terms,
                  'company': o.company, 'gstin': o.gstin, 'gst_treatment': o.gst_treatment,
+                 'email': o.email or '', 'phone': o.phone or o.mobile or '', 'mobile': o.mobile or '',
                  'billing_address': o.billing_address}
                 for o in org_filter(Vendor.objects.filter(active=True)).order_by('name')]
     elif name == 'items':

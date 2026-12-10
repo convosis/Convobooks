@@ -421,6 +421,60 @@ class StandardizedModulesTestCase(TestCase):
         self.assertIn("onNew: () => partyForm('customers', null, newCust => addQuoteCustomer(newCust))", quote_form)
         self.assertNotIn("$('#btn-quote-cust-lookup', form)?.addEventListener('click', () => {\n    updateQuoteCustomerAddresses(null);", quote_form)
 
+    def test_purchase_vendor_search_uses_shared_picker_in_both_bundles(self):
+        """Bills, purchase orders, and payments use the searchable vendor picker in both frontends."""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        forms_paths = (
+            root / 'books' / 'static' / 'books' / 'js' / 'forms.js',
+            root / 'frontend' / 'js' / 'forms.js',
+        )
+        for forms_path in forms_paths:
+            with self.subTest(bundle=str(forms_path)):
+                content = forms_path.read_text(encoding='utf-8')
+                self.assertIn('function searchableVendorOptionHtml(vendor, selectedId = \'\')', content)
+                self.assertIn('function addSearchableVendorOption(selectEl, vendor, parties)', content)
+                self.assertIn('setupSearchableSelect(paymVendorSelect, {', content)
+                self.assertIn('parties.map(item => searchableVendorOptionHtml(item, vendorId))', content)
+                self.assertIn(
+                    "$('#btn-pay-vendor-lookup', form)?.addEventListener('click', event => {\n"
+                    "        event.preventDefault();\n"
+                    "        event.stopPropagation();",
+                    content,
+                )
+
+                bill_start = content.index('async function billForm(')
+                bill_end = content.index('window.billForm = billForm', bill_start)
+                bill_form = content[bill_start:bill_end]
+                self.assertIn('parties.map(p => searchableVendorOptionHtml(p, billVendor))', bill_form)
+                self.assertIn('setupSearchableSelect(billVendorSelect, {', bill_form)
+                self.assertIn(
+                    "$('#btn-bill-vendor-lookup', form)?.addEventListener('click', event => {\n"
+                    "    event.preventDefault();\n"
+                    "    event.stopPropagation();",
+                    bill_form,
+                )
+                self.assertIn(
+                    "onNew: () => partyForm('vendors', null, newVen => addSearchableVendorOption(billVendorSelect, newVen, parties))",
+                    bill_form,
+                )
+
+                po_start = content.index('async function purchaseOrderForm(')
+                po_end = content.index('window.purchaseOrderForm = purchaseOrderForm', po_start)
+                po_form = content[po_start:po_end]
+                self.assertIn('parties.map(p => searchableVendorOptionHtml(p, poVendor))', po_form)
+                self.assertIn('setupSearchableSelect(poVendorSelect, {', po_form)
+                self.assertIn(
+                    "$('#btn-po-vendor-lookup', form)?.addEventListener('click', event => {\n"
+                    "    event.preventDefault();\n"
+                    "    event.stopPropagation();",
+                    po_form,
+                )
+                self.assertIn(
+                    "onNew: () => partyForm('vendors', null, newVen => addSearchableVendorOption(poVendorSelect, newVen, parties))",
+                    po_form,
+                )
+
     def test_transaction_series_selector_visibility_is_scoped_to_seven_forms(self):
         """Only the requested transaction forms read the organization visibility flags."""
         from pathlib import Path

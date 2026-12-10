@@ -1845,6 +1845,38 @@ function searchableCustomerOptionHtml(customer, selectedId = '') {
   return `<option value="${esc(customer.id)}" data-phone="${esc(customer.phone || '')}" data-email="${esc(customer.email || '')}" data-code="${esc(customer.code || '')}" data-search="${esc(searchText)}" ${String(selectedId) === String(customer.id) ? 'selected' : ''}>${esc(customer.name || customer.company || '')}</option>`;
 }
 
+function searchableVendorOptionHtml(vendor, selectedId = '') {
+  const searchText = [
+    vendor.name,
+    vendor.company,
+    vendor.code,
+    vendor.email,
+    vendor.phone,
+    vendor.mobile,
+    vendor.gstin,
+  ].filter(Boolean).join(' ');
+  return `<option value="${esc(vendor.id)}" data-phone="${esc(vendor.phone || vendor.mobile || '')}" data-email="${esc(vendor.email || '')}" data-code="${esc(vendor.code || '')}" data-search="${esc(searchText)}" ${String(selectedId) === String(vendor.id) ? 'selected' : ''}>${esc(vendor.name || vendor.company || '')}</option>`;
+}
+
+function addSearchableVendorOption(selectEl, vendor, parties) {
+  if (!selectEl || !vendor || !vendor.id) return;
+  const existingPartyIndex = parties.findIndex(party => String(party.id) === String(vendor.id));
+  if (existingPartyIndex === -1) parties.push(vendor);
+  else parties[existingPartyIndex] = vendor;
+
+  const optionHolder = document.createElement('select');
+  optionHolder.innerHTML = searchableVendorOptionHtml(vendor, vendor.id);
+  const vendorOption = optionHolder.options[0];
+  const existingOption = Array.from(selectEl.options)
+    .find(option => String(option.value) === String(vendor.id));
+  if (existingOption) existingOption.replaceWith(vendorOption);
+  else selectEl.appendChild(vendorOption);
+
+  selectEl.value = String(vendor.id);
+  selectEl._searchableSync?.();
+  selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 if (typeof document !== 'undefined') {
   document.addEventListener('focusin', e => {
     if (e.target && e.target.tagName === 'SELECT') {
@@ -9401,7 +9433,7 @@ async function paymentMadeForm(pre = {}) {
             <select class="in" id="pay-vendor" name="vendor" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
               <option value="">Select Vendor…</option>
               <option value="__new_vendor__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Vendor…</option>
-              ${parties.map(item => `<option value="${item.id}" ${String(vendorId) === String(item.id) ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}
+              ${parties.map(item => searchableVendorOptionHtml(item, vendorId)).join('')}
             </select>
             <button type="button" class="btn p" id="btn-pay-vendor-lookup" title="Search / Add Vendor" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
               <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -9504,6 +9536,11 @@ async function paymentMadeForm(pre = {}) {
         parties,
         rec: dataObj
       });
+      const paymVendorSelect = $('#pay-vendor', form);
+      setupSearchableSelect(paymVendorSelect, {
+        placeholder: 'Search vendors by name, company, code, email, or phone…',
+        onNew: () => partyForm('vendors', null, newVen => addSearchableVendorOption(paymVendorSelect, newVen, parties))
+      });
       initCustomFieldHelp(form, 'paym');
 
       let list = [];
@@ -9531,32 +9568,20 @@ async function paymentMadeForm(pre = {}) {
         } catch (e) { box.innerHTML = errBox(e.message); }
       };
 
-      $('#btn-pay-vendor-lookup', form)?.addEventListener('click', () => {
-        partyForm('vendors', null, newVen => {
-          if (newVen && newVen.id) {
-            parties.push(newVen);
-            const sel = form.elements.vendor;
-            sel.insertAdjacentHTML('beforeend', `<option value="${newVen.id}" selected>${esc(newVen.name)}</option>`);
-            sel.value = newVen.id;
-            paymAddrMgr.setPartyId(newVen.id);
-            load();
-          }
-        });
+      $('#btn-pay-vendor-lookup', form)?.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (paymVendorSelect?._searchableInput) paymVendorSelect._searchableInput.value = '';
+        paymVendorSelect?._searchableInput?.focus();
+        paymVendorSelect?._searchableOpen?.();
       });
 
       form.elements.vendor.addEventListener('change', e => {
         if (e.target.value === '__new_vendor__') {
           partyForm('vendors', null, newVen => {
             if (newVen && newVen.id) {
-              parties.push(newVen);
-              const sel = form.elements.vendor;
-              sel.insertAdjacentHTML('beforeend', `<option value="${newVen.id}" selected>${esc(newVen.name)}</option>`);
-              sel.value = newVen.id;
-              paymAddrMgr.setPartyId(newVen.id);
-            } else {
-              form.elements.vendor.value = '';
+              addSearchableVendorOption(paymVendorSelect, newVen, parties);
             }
-            load();
           });
           return;
         }
@@ -20057,7 +20082,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
               <select class="in" id="bill-vendor" name="vendor" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
                 <option value="">Select or add a vendor</option>
                 <option value="__new_vendor__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Vendor…</option>
-                ${parties.map(p => `<option value="${p.id}" ${String(billVendor) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${parties.map(p => searchableVendorOptionHtml(p, billVendor)).join('')}
               </select>
               <button type="button" class="btn p" id="btn-bill-vendor-lookup" title="Search / Add Vendor" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
                 <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -20267,6 +20292,11 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
     parties,
     rec
   });
+  const billVendorSelect = $('#bill-vendor', form);
+  setupSearchableSelect(billVendorSelect, {
+    placeholder: 'Search vendors by name, company, code, email, or phone…',
+    onNew: () => partyForm('vendors', null, newVen => addSearchableVendorOption(billVendorSelect, newVen, parties))
+  });
   initCustomFieldHelp(form, 'bill');
 
   $('#bill-location-select', form)?.addEventListener('change', e => {
@@ -20437,35 +20467,18 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
     if (vendor && custTypeEl) custTypeEl.value = vendorCustomerType(vendor);
   };
 
-  $('#btn-bill-vendor-lookup', form)?.addEventListener('click', () => {
-    partyForm('vendors', null, newVen => {
-      if (newVen && newVen.id) {
-        parties.push(newVen);
-        const sel = $('#bill-vendor', form);
-        let opt = Array.from(sel.options).find(o => String(o.value) === String(newVen.id));
-        if (!opt) {
-          opt = document.createElement('option');
-          opt.value = newVen.id;
-          opt.textContent = newVen.name;
-          sel.appendChild(opt);
-        }
-        sel.value = newVen.id;
-        billAddrMgr.setPartyId(newVen.id);
-        if (newVen.state) $('#bill-pos', form).value = newVen.state;
-        setBillVendorDetails(newVen);
-        calcBill();
-      }
-    });
+  $('#btn-bill-vendor-lookup', form)?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (billVendorSelect?._searchableInput) billVendorSelect._searchableInput.value = '';
+    billVendorSelect?._searchableInput?.focus();
+    billVendorSelect?._searchableOpen?.();
   });
 
   $('#bill-vendor', form)?.addEventListener('change', e => {
     if (e.target.value === '__new_vendor__') {
       handleQuickCreateSelect(e.target, newVen => {
-        parties.push(newVen);
-        billAddrMgr.setPartyId(newVen.id);
-        if (newVen.state) $('#bill-pos', form).value = newVen.state;
-        setBillVendorDetails(newVen);
-        calcBill();
+        addSearchableVendorOption(billVendorSelect, newVen, parties);
       });
       return;
     }
@@ -20828,7 +20841,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
               <select class="in" id="po-vendor" name="vendor" required style="flex:1;min-width:0;padding:0 12px;height:38px !important;">
                 <option value="">Select or add a vendor</option>
                 <option value="__new_vendor__" style="color:var(--accent,#0284c7);font-weight:600;">+ Add New Vendor…</option>
-                ${parties.map(p => `<option value="${p.id}" ${String(poVendor) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${parties.map(p => searchableVendorOptionHtml(p, poVendor)).join('')}
               </select>
               <button type="button" class="btn p" id="btn-po-vendor-lookup" title="Search / Add Vendor" style="width:38px;height:38px;padding:0;display:flex;align-items:center;justify-content:center;background:#0284c7;color:#ffffff;border:none;border-radius:8px;cursor:pointer;flex-shrink:0;">
                 <i class="fa-solid fa-magnifying-glass" style="font-size:14px;"></i>
@@ -21053,6 +21066,11 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
     parties,
     rec
   });
+  const poVendorSelect = $('#po-vendor', form);
+  setupSearchableSelect(poVendorSelect, {
+    placeholder: 'Search vendors by name, company, code, email, or phone…',
+    onNew: () => partyForm('vendors', null, newVen => addSearchableVendorOption(poVendorSelect, newVen, parties))
+  });
   initCustomFieldHelp(form, 'po');
 
   setupProjectSelectorForCustomer($('#po-project', form), poVendor, poProject);
@@ -21249,29 +21267,18 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
     if (vendor && custTypeEl) custTypeEl.value = vendorCustomerType(vendor);
   };
 
-  $('#btn-po-vendor-lookup', form)?.addEventListener('click', () => {
-    partyForm('vendors', null, newVen => {
-      if (newVen && newVen.id) {
-        parties.push(newVen);
-        const sel = $('#po-vendor', form);
-        sel.insertAdjacentHTML('beforeend', `<option value="${newVen.id}" selected>${esc(newVen.name)}</option>`);
-        sel.value = newVen.id;
-        poAddrMgr.setPartyId(newVen.id);
-        if (newVen.state) $('#po-pos', form).value = newVen.state;
-        setPoVendorDetails(newVen);
-        calcPo();
-      }
-    });
+  $('#btn-po-vendor-lookup', form)?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (poVendorSelect?._searchableInput) poVendorSelect._searchableInput.value = '';
+    poVendorSelect?._searchableInput?.focus();
+    poVendorSelect?._searchableOpen?.();
   });
 
   $('#po-vendor', form)?.addEventListener('change', e => {
     if (e.target.value === '__new_vendor__') {
       handleQuickCreateSelect(e.target, newVen => {
-        parties.push(newVen);
-        poAddrMgr.setPartyId(newVen.id);
-        if (newVen.state) $('#po-pos', form).value = newVen.state;
-        setPoVendorDetails(newVen);
-        calcPo();
+        addSearchableVendorOption(poVendorSelect, newVen, parties);
       });
       return;
     }

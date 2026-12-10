@@ -123,15 +123,30 @@ class AddNewFunctionalitiesTestCase(TestCase):
             '/api/vendors/',
             data=json.dumps({
                 'name': 'Convosis Global Tech Supplies',
+                'company': 'Convosis Supplies Ltd',
+                'code': 'VEND-LOOKUP-001',
                 'email': 'supplies@example.com',
+                'phone': '+91 98765 43210',
+                'mobile': '+91 98765 43211',
                 'state': 'Kerala',
                 'gst_treatment': 'unregistered',
                 'active': True
             }),
             content_type='application/json'
         )
-        self.assertEqual(resp_v.status_code, 201)
+        self.assertEqual(resp_v.status_code, 201, resp_v.content.decode())
         self.assertTrue(Vendor.objects.filter(organization=self.org, name='Convosis Global Tech Supplies').exists())
+        vendor_lookup = self.client.get('/api/lookup/vendors/')
+        self.assertEqual(vendor_lookup.status_code, 200)
+        vendor_entry = next(
+            item for item in vendor_lookup.json()
+            if item['id'] == resp_v.json()['id']
+        )
+        self.assertEqual(vendor_entry['code'], 'VEND-LOOKUP-001')
+        self.assertEqual(vendor_entry['company'], 'Convosis Supplies Ltd')
+        self.assertEqual(vendor_entry['email'], 'supplies@example.com')
+        self.assertEqual(vendor_entry['phone'], '+91 98765 43210')
+        self.assertEqual(vendor_entry['mobile'], '+91 98765 43211')
 
         resp_c = self.client.post(
             '/api/customers/',
@@ -255,7 +270,7 @@ class AddNewFunctionalitiesTestCase(TestCase):
             with self.subTest(bundle=bundle_name):
                 self.assertIn("entity = 'bank_account'", forms_content)
                 self.assertIn("selName.includes('vendor')", forms_content)
-                self.assertIn("$('#btn-bill-vendor-lookup', form)?.addEventListener('click', () => {", forms_content)
+                self.assertIn("$('#btn-bill-vendor-lookup', form)?.addEventListener('click', event => {", forms_content)
                 self.assertIn("partyForm('vendors', null, newVen => {", forms_content)
                 self.assertNotIn("option value=\"__new_warehouse__\"", forms_content)
                 self.assertNotIn("adjWhSelect.value === '__new_warehouse__'", forms_content)
