@@ -1,0 +1,117 @@
+/* Keep document previews within the application viewport. The list and
+   document canvas own separate scroll positions; toolbar actions stay fixed. */
+main:has(> #pg > .document-split-view) {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg:has(> .document-split-view) {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: calc(100vh - 50px);
+  height: calc(100dvh - 50px);
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+#pg > .document-split-view {
+  display: flex;
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg > .document-split-view > .master-col {
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg > .document-split-view > .master-col > .master-list-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
+#pg > .document-split-view.has-selection > .detail-col {
+  flex: 1 1 0;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#pg > .document-split-view .doc-preview-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  flex: 0 0 auto;
+}
+
+#pg > .document-split-view .doc-canvas-scroll {
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
+@media (max-width: 900px) {
+  #pg > .document-split-view {
+    flex-direction: column;
+  }
+
+  #pg > .document-split-view > .master-col,
+  #pg > .document-split-view.has-selection > .master-col {
+    display: flex;
+    flex: 0 1 35%;
+    width: 100%;
+    min-width: 0;
+    min-height: 120px;
+    max-width: none;
+    border-right: 0;
+    border-bottom: 1px solid var(--bd-glass);
+  }
+
+  #pg > .document-split-view.has-selection > .detail-col {
+    display: flex;
+    flex: 1 1 0;
+    width: 100%;
+    min-height: 0;
+  }
+
+  #pg > .document-split-view .doc-canvas-scroll {
+    overflow-x: auto;
+  }
+}
+
+@media print {
+  main:has(> #pg > .document-split-view),
+  #pg:has(> .document-split-view),
+  #pg > .document-split-view,
+  #pg > .document-split-view > .detail-col,
+  #pg > .document-split-view .doc-canvas-scroll {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    display: block;
+    position: static;
+  }
+}

@@ -4651,7 +4651,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   }
 
   root.innerHTML = `
-    <div class="split-view-container">
+    <div class="split-view-container document-split-view">
       <div class="master-col">
         <div class="master-col-hd">
           <div class="master-filter-wrap">

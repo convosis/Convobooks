@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const frontendJs = await readFile(new URL('../js/pages.js', import.meta.url), 'utf8');
+const backendJs = await readFile(new URL('../../books/static/books/js/pages.js', import.meta.url), 'utf8');
+const frontendCss = await readFile(new URL('../css/document-preview-scroll.css', import.meta.url), 'utf8');
+const backendCss = await readFile(new URL('../../books/static/books/css/document-preview-scroll.css', import.meta.url), 'utf8');
+const frontendHtml = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+const backendHtml = await readFile(new URL('../../books/templates/index.html', import.meta.url), 'utf8');
+
+test('the shared Sales and Purchases document preview uses the scoped split layout in both app shells', () => {
+  assert.match(frontendJs, /async function docMasterDetail\([\s\S]*?<div class="split-view-container document-split-view">/);
+  assert.match(backendJs, /async function docMasterDetail\([\s\S]*?<div class="split-view-container document-split-view">/);
+  assert.match(frontendHtml, /css\/document-preview-scroll\.css/);
+  assert.match(backendHtml, /books\/css\/document-preview-scroll\.css/);
+  assert.equal(frontendCss, backendCss);
+});
+
+test('record list and document canvas have independent bounded vertical scrolling', () => {
+  assert.match(frontendCss, /\.document-split-view > \.master-col > \.master-list-scroll\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s);
+  assert.match(frontendCss, /\.document-split-view\.has-selection > \.detail-col\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
+  assert.match(frontendCss, /\.document-split-view \.doc-canvas-scroll\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s);
+  assert.match(frontendCss, /\.document-split-view \.doc-preview-toolbar\s*\{[^}]*position:\s*sticky/s);
+  assert.match(frontendCss, /overscroll-behavior-y:\s*contain/);
+  assert.match(frontendCss, /scrollbar-gutter:\s*stable/);
+});
+
+test('mobile stacking retains both panes and printing is not clipped by screen scrollers', () => {
+  assert.match(frontendCss, /@media \(max-width:\s*900px\)[\s\S]*?\.document-split-view\.has-selection > \.master-col\s*\{[^}]*display:\s*flex/s);
+  assert.match(frontendCss, /@media print[\s\S]*?overflow:\s*visible/s);
+});
