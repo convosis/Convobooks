@@ -83,6 +83,52 @@ class SettingsAndAdjustmentTests(TestCase):
         self.assertEqual(mv.change, Decimal('5.000'))
         self.assertIn('Annual Audit', mv.notes)
 
+    def test_stock_adjustment_absolute_quantity_uses_selected_warehouse_balance(self):
+        warehouse_a = Warehouse.objects.create(organization=self.org, name='Warehouse A', code='WH-A')
+        warehouse_b = Warehouse.objects.create(organization=self.org, name='Warehouse B', code='WH-B')
+        item = Item.objects.create(
+            organization=self.org, name='Warehouse Count Item', track_inventory=True,
+            stock=Decimal('250.000'), purchase_price=Decimal('2.00'),
+        )
+        for warehouse, qty in ((warehouse_a, Decimal('100.000')), (warehouse_b, Decimal('150.000'))):
+            StockMovement.objects.create(
+                organization=self.org, item=item, date=datetime.date(2026, 11, 6),
+                warehouse=warehouse, warehouse_code=warehouse.code, kind='opening',
+                change=qty, balance_after=item.stock, reference=f'OPEN-{warehouse.code}',
+            )
+
+        response = self.client.post('/api/stock-adjustments/', data=json.dumps({
+            'date': '2026-11-06', 'warehouse': warehouse_a.pk, 'account': 'Cost of Goods Sold',
+            'reason': 'Stock recount', 'status': 'adjusted',
+            'items': [{'item': item.pk, 'new_quantity': '95.000'}],
+        }), content_type='application/json')
+
+        self.assertEqual(response.status_code, 201, msg=response.content.decode('utf-8'))
+        item.refresh_from_db()
+        self.assertEqual(item.stock, Decimal('245.000'))
+        self.assertEqual(services.get_item_warehouse_stock(item, warehouse_a, org=self.org), Decimal('95.000'))
+        self.assertEqual(services.get_item_warehouse_stock(item, warehouse_b, org=self.org), Decimal('150.000'))
+
+    def test_stock_adjustment_rejects_blank_quantities_and_rolls_back_all_lines(self):
+        warehouse = Warehouse.objects.create(organization=self.org, name='Main Warehouse', code='WH-ROLLBACK')
+        first = Item.objects.create(organization=self.org, name='First Count Item', sku='ROLLBACK-1', track_inventory=True, stock=Decimal('10.000'))
+        second = Item.objects.create(organization=self.org, name='Second Count Item', sku='ROLLBACK-2', track_inventory=True, stock=Decimal('5.000'))
+        payload = {
+            'date': '2026-11-06', 'warehouse': warehouse.pk, 'account': 'Cost of Goods Sold',
+            'reason': 'Stock recount', 'status': 'adjusted',
+            'items': [
+                {'item': first.pk, 'new_quantity': '12.000'},
+                {'item': second.pk, 'new_quantity': ''},
+            ],
+        }
+
+        response = self.client.post('/api/stock-adjustments/', data=json.dumps(payload), content_type='application/json')
+
+        self.assertEqual(response.status_code, 400)
+        first.refresh_from_db()
+        self.assertEqual(first.stock, Decimal('10.000'))
+        self.assertFalse(StockMovement.objects.filter(kind='adjustment', item__in=[first, second]).exists())
+
     def test_adjustment_requires_active_org_expense_account(self):
         wh = Warehouse.objects.create(organization=self.org, name='Main Warehouse', code='WH-MAIN')
         item = Item.objects.create(

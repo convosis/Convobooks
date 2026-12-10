@@ -7945,6 +7945,7 @@ class StockAdjustmentResource(StockMovementResource):
     def base_qs(self):
         return StockMovement.objects.select_related('item', 'warehouse').filter(kind='adjustment')
 
+    @transaction.atomic
     def create(self, data, user):
         user_org = get_user_org(user)
         items_data = data.get('items') or data.get('lines')
@@ -8039,6 +8040,8 @@ class StockAdjustmentResource(StockMovementResource):
             if not wh:
                 raise ApiError(400, 'Choose an active warehouse in this organization.')
         wh_code = wh.code if wh else (str(data.get('warehouse_code') or '').strip()[:30])
+        if wh and wh.business_location and not services.user_can_access_business_location(user, wh.business_location):
+            raise ApiError(403, 'You are not assigned to the business location for this warehouse.')
 
         # Header fields
         mode = (str(data.get('mode_of_adjustment') or data.get('mode') or 'quantity')).strip()
@@ -8063,14 +8066,18 @@ class StockAdjustmentResource(StockMovementResource):
         created_movements = []
 
         if isinstance(items_data, list) and len(items_data) > 0:
+            seen_items = set()
             for row in items_data:
                 iid = row.get('item') or row.get('item_id')
                 if not iid:
-                    continue
+                    raise ApiError(400, 'Every adjustment row must include an item.')
                 try:
                     iid_int = int(iid)
                 except (ValueError, TypeError):
-                    continue
+                    raise ApiError(400, 'Choose a valid inventory item for every adjustment row.')
+                if iid_int in seen_items:
+                    raise ApiError(400, 'An item can appear only once in a stock adjustment.')
+                seen_items.add(iid_int)
 
                 item_qs = Item.objects.select_for_update().filter(pk=iid_int, item_type='goods', track_inventory=True)
                 if user_org:
@@ -8079,19 +8086,33 @@ class StockAdjustmentResource(StockMovementResource):
                     item = None
 
                 if not item:
-                    continue
+                    raise ApiError(400, 'Select an inventory-tracked goods item in your organization.')
 
                 new_val = row.get('new_quantity')
                 adj_val = row.get('quantity_adjusted')
 
                 if new_val is not None and str(new_val).strip() != '':
-                    new_qty = Decimal(str(new_val))
-                    change = new_qty - item.stock
+                    try:
+                        new_qty = Decimal(str(new_val))
+                    except Exception as exc:
+                        raise ApiError(400, 'Enter a valid physical quantity.') from exc
+                    if not new_qty.is_finite() or new_qty < 0 or new_qty.as_tuple().exponent < -3:
+                        raise ApiError(400, 'Physical quantity must be non-negative and use at most 3 decimal places.')
+                    system_qty = (
+                        services.get_item_warehouse_stock(item, wh, org=user_org)
+                        if wh else item.stock
+                    )
+                    change = new_qty - system_qty
                 elif adj_val is not None and str(adj_val).strip() != '':
-                    adj_str = str(adj_val).replace('+', '').strip()
-                    change = Decimal(adj_str)
+                    try:
+                        adj_str = str(adj_val).replace('+', '').strip()
+                        change = Decimal(adj_str)
+                    except Exception as exc:
+                        raise ApiError(400, 'Enter a valid adjustment quantity.') from exc
+                    if not change.is_finite() or change.as_tuple().exponent < -3:
+                        raise ApiError(400, 'Adjustment quantity must use at most 3 decimal places.')
                 else:
-                    change = Decimal('0')
+                    raise ApiError(400, 'Enter a physical quantity or an adjustment quantity for every item.')
 
                 row_notes_parts = []
                 if desc:
@@ -8117,6 +8138,8 @@ class StockAdjustmentResource(StockMovementResource):
                     )
                     created_movements.append(mv)
                 else:
+                    if wh and services.get_item_warehouse_stock(item, wh, org=user_org) + change < 0:
+                        raise ApiError(400, f'Adjustment would make warehouse {wh.code} stock negative for {item.name}.')
                     if change != 0:
                         mv = services.move_stock(item.pk, change, 'adjustment', ref, on, user, reason, row_notes,
                                                  warehouse=wh, warehouse_code=wh_code, adjusted_at=adjusted_at)
@@ -8151,7 +8174,8 @@ class StockAdjustmentResource(StockMovementResource):
                 c.err('item', 'Select an inventory-tracked goods item.')
             c.done()
 
-            change = new - item.stock
+            system_qty = services.get_item_warehouse_stock(item, wh, org=user_org) if wh else item.stock
+            change = new - system_qty
             if change == 0 and status != 'draft':
                 raise ApiError(400, 'The new quantity equals the current stock; nothing to adjust.', {'new_quantity': 'No change.'})
 
@@ -8172,6 +8196,8 @@ class StockAdjustmentResource(StockMovementResource):
                     created_by=user
                 )
             else:
+                if wh and system_qty + change < 0:
+                    raise ApiError(400, f'Adjustment would make warehouse {wh.code} stock negative for {item.name}.')
                 primary_mv = services.move_stock(item.pk, change, 'adjustment', ref, on, user, reason, notes_str,
                                                  warehouse=wh, warehouse_code=wh_code, adjusted_at=adjusted_at)
 
