@@ -8201,6 +8201,16 @@ class AccountResource(Resource):
         t = request.GET.get('type')
         if t:
             qs = qs.filter(account_type=t)
+        parent_for_type = request.GET.get('parent_for_type')
+        parent_for_sub_type = request.GET.get('parent_for_sub_type')
+        if parent_for_type or parent_for_sub_type:
+            if parent_for_type not in {choice[0] for choice in Account.TYPES} or not parent_for_sub_type:
+                return qs.none()
+            qs = qs.filter(
+                active=True,
+                account_type=parent_for_type,
+                sub_type__in=self.compatible_parent_subtypes(parent_for_sub_type),
+            )
         v = (request.GET.get('view') or '').strip().lower()
         if v == 'active':
             qs = qs.filter(active=True)
@@ -8327,32 +8337,81 @@ class AccountResource(Resource):
 
     def clean(self, data):
         c = Cleaner(data)
+        account_type = c.text('account_type', True, 20)
+        parent_id = c.integer('parent_id')
         out = {
             'code': c.text('code', max_len=30),
             'name': c.text('name', True, 150),
-            'account_type': c.text('account_type', True, 20),
-            'sub_type': c.text('sub_type', max_len=60),
+            'account_type': account_type,
+            'sub_type': c.text('sub_type', max_len=60) or account_type,
             'description': c.text('description', max_len=1000),
-            'parent_id': c.integer('parent_id'),
+            'parent_id': parent_id,
+            'is_sub_account': c.boolean('is_sub_account', default=bool(parent_id)),
             'watchlist': c.boolean('watchlist', False),
             'active': c.boolean('active', True)
         }
+        if out['is_sub_account'] and not out['parent_id']:
+            c.err('parent_id', 'Select a parent account for this sub-account.')
+        if 'is_sub_account' in data and not out['is_sub_account'] and out['parent_id']:
+            c.err('parent_id', 'Clear the parent account when sub-account mode is unchecked.')
         c.done()
         return out
+
+    @staticmethod
+    def compatible_parent_subtypes(sub_type):
+        # Older/default accounts use a few equivalent subtype identifiers. Keep
+        # those aliases within their same financial classification.
+        aliases = {
+            'current_asset': {'current_asset', 'other_current_asset'},
+            'other_current_asset': {'current_asset', 'other_current_asset'},
+            'other_current_liability': {'other_current_liability', 'current_liability'},
+            'current_liability': {'other_current_liability', 'current_liability'},
+            'long_term_liability': {'long_term_liability', 'non_current_liability'},
+            'non_current_liability': {'long_term_liability', 'non_current_liability'},
+            'cost_of_goods_sold': {'cost_of_goods_sold', 'cogs'},
+            'cogs': {'cost_of_goods_sold', 'cogs'},
+        }
+        return aliases.get(sub_type, {sub_type})
+
+    def resolve_parent(self, parent_id, account_type, sub_type, user_org, *, current=None):
+        if not parent_id:
+            return None
+        parent = Account.objects.filter(
+            pk=parent_id, organization=user_org, active=True,
+        ).first()
+        if not parent:
+            raise ApiError(400, 'Select an active parent account in your organization.', {
+                'parent_id': 'Select an active parent account in your organization.'
+            })
+        if current and parent.pk == current.pk:
+            raise ApiError(400, 'An account cannot be its own parent.', {
+                'parent_id': 'An account cannot be its own parent.'
+            })
+        if parent.account_type != account_type or parent.sub_type not in self.compatible_parent_subtypes(sub_type):
+            raise ApiError(400, 'Parent and sub-account must have compatible account types.', {
+                'parent_id': 'Choose a parent with the same account type.'
+            })
+        visited = set()
+        cursor = parent
+        while cursor:
+            if current and cursor.pk == current.pk:
+                raise ApiError(400, 'Circular parent account relationships are not allowed.', {
+                    'parent_id': 'A descendant cannot be selected as the parent.'
+                })
+            if cursor.pk in visited:
+                raise ApiError(400, 'The existing account hierarchy contains a cycle.')
+            visited.add(cursor.pk)
+            cursor = cursor.parent
+        return parent
 
     def create(self, data, user):
         c = self.clean(data)
         user_org = get_user_org(user)
         if c['code'] and Account.objects.filter(organization=user_org, code=c['code']).exists():
             raise ApiError(400, 'Account code already exists.', {'code': 'Duplicate code.'})
-        parent = None
-        if c['parent_id']:
-            parent = Account.objects.filter(pk=c['parent_id'], organization=user_org).first()
-            if not parent:
-                raise ApiError(400, 'Parent account not found in your organization.')
-            if parent.account_type != c['account_type']:
-                raise ApiError(400, 'Sub-accounts must have the same account type as their parent.')
+        parent = self.resolve_parent(c['parent_id'], c['account_type'], c['sub_type'], user_org)
         c.pop('parent_id')
+        c.pop('is_sub_account')
         acc = Account.objects.create(organization=user_org, parent=parent, **c)
         services.log_audit(user, 'create', 'Account', acc.pk, f"Created account {acc.code or acc.name} - {acc.name}")
         return acc
@@ -8363,23 +8422,19 @@ class AccountResource(Resource):
         if c['code'] and c['code'] != obj.code and Account.objects.filter(organization=user_org, code=c['code']).exclude(pk=obj.pk).exists():
             raise ApiError(400, 'Account code already exists.', {'code': 'Duplicate code.'})
         parent_id = c.pop('parent_id')
-        parent = obj.parent
-        if parent_id:
-            parent = Account.objects.filter(pk=parent_id, organization=user_org).first()
-            if not parent:
-                raise ApiError(400, 'Parent account not found in your organization.')
-            if parent.pk == obj.pk:
-                raise ApiError(400, 'An account cannot be its own parent.')
-            if parent.account_type != c['account_type']:
-                raise ApiError(400, 'Sub-accounts must have the same account type as their parent.')
-            if parent.pk:
-                cursor = parent
-                while cursor.parent_id:
-                    if cursor.parent_id == obj.pk:
-                        raise ApiError(400, 'Circular parent account relationships are not allowed.')
-                    cursor = cursor.parent
-        elif 'parent_id' in data and not parent_id:
-            parent = None
+        c.pop('is_sub_account')
+        parent = self.resolve_parent(parent_id, c['account_type'], c['sub_type'], user_org, current=obj)
+        has_children = obj.children.exists()
+        if has_children and (c['account_type'] != obj.account_type or c['sub_type'] != obj.sub_type):
+            raise ApiError(400, 'Change or reparent this account’s sub-accounts before changing its account type.')
+        if obj.is_system and (
+            c['account_type'] != obj.account_type
+            or c['sub_type'] != obj.sub_type
+            or (parent.pk if parent else None) != obj.parent_id
+        ):
+            raise ApiError(403, 'System accounts cannot be reclassified or moved in the account hierarchy.')
+        if not c['active'] and obj.children.filter(active=True).exists():
+            raise ApiError(409, 'Reparent or deactivate active sub-accounts before deactivating this account.')
         c['parent'] = parent
         for k, v in c.items():
             setattr(obj, k, v)

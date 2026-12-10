@@ -10419,11 +10419,9 @@ function orgForm() {
 }
 
 async function accountForm(id, onDone, onCancel) {
-  const [o, allAccounts] = await Promise.all([
-    id ? api(`accounts/${id}/`) : Promise.resolve({ code: '', name: '', account_type: '', sub_type: '', description: '', parent_id: null, watchlist: false, active: true }),
-    api('accounts/?page_size=1000').catch(() => ({ results: [] }))
-  ]);
-  const accountOptions = (allAccounts.results || allAccounts || []).filter(a => !id || String(a.id) !== String(id));
+  const o = id
+    ? await api(`accounts/${id}/`)
+    : { code: '', name: '', account_type: '', sub_type: '', description: '', parent_id: null, watchlist: false, active: true };
 
   // Account type groups matching the reference screenshots exactly
   const ACCOUNT_SUB_TYPES = {
@@ -10539,7 +10537,6 @@ async function accountForm(id, onDone, onCancel) {
     return subType ? subType.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : '';
   }
 
-  const parentOpts = [['', '— No parent —'], ...accountOptions.map(a => [a.id, `${a.code ? a.code + ' - ' : ''}${a.name}`])];
   let cleanupAccountTypeDropdown = () => {};
 
   const modalEl = Modal.open({
@@ -10575,19 +10572,19 @@ async function accountForm(id, onDone, onCancel) {
             <label class="zb-form-label" for="acct-code">Account Code</label>
             <input class="in" id="acct-code" name="code" type="text" value="${esc(o.code || '')}" placeholder="e.g. 1001">
           </div>
-          ${o.parent_id || accountOptions.length ? `
           <div id="sub-account-row" style="display:${o.parent_id ? 'block' : 'none'};">
-            <label class="zb-form-label" for="acct-parent">Parent Account</label>
-            <select class="in" id="acct-parent" name="parent_id">
-              ${parentOpts.map(([v, l]) => `<option value="${esc(String(v))}" ${String(o.parent_id) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+            <label class="zb-form-label" for="acct-parent">Parent Account <span style="color:var(--danger,#dc2626);">*</span></label>
+            <select class="in" id="acct-parent" name="parent_id" aria-required="true">
+              <option value="">${o.parent_id ? 'Loading eligible parent accounts…' : 'Select a parent account'}</option>
             </select>
+            <div id="acct-parent-hint" class="exp-form-hint" role="status"></div>
+            <div id="acct-parent-error" class="er" role="alert"></div>
           </div>
           <div>
             <label class="in" style="display:flex;align-items:center;gap:6px;cursor:pointer;border:none;background:transparent;padding:0;">
               <input type="checkbox" id="acct-is-sub" ${o.parent_id ? 'checked' : ''}> Make this a sub-account
             </label>
           </div>
-          ` : ''}
           <div>
             <label class="zb-form-label" for="acct-desc">Description</label>
             <textarea class="in" id="acct-desc" name="description" maxlength="500" rows="3" placeholder="Max. 500 characters">${esc(o.description || '')}</textarea>
@@ -10623,6 +10620,55 @@ async function accountForm(id, onDone, onCancel) {
   const searchContainer = modalEl.el.querySelector('.account-type-search');
   const isSubCheck = modalEl.el.querySelector('#acct-is-sub');
   const subAccountRow = modalEl.el.querySelector('#sub-account-row');
+  const parentSelect = modalEl.el.querySelector('#acct-parent');
+  const parentHint = modalEl.el.querySelector('#acct-parent-hint');
+  const parentError = modalEl.el.querySelector('#acct-parent-error');
+  let parentOptionsRequest = 0;
+  const clearParentSelection = () => {
+    if (parentSelect) parentSelect.value = '';
+    if (parentError) parentError.textContent = '';
+    parentSelect?.removeAttribute('aria-invalid');
+  };
+  const reloadParentOptions = async preserveExisting => {
+    if (!parentSelect || !isSubCheck?.checked) return;
+    const requestId = ++parentOptionsRequest;
+    if (!hiddenType.value || !hiddenSubType.value) {
+      parentSelect.disabled = false;
+      parentSelect.replaceChildren(new Option('Select an account type first', ''));
+      if (parentHint) parentHint.textContent = 'Select an account type to load eligible parent accounts.';
+      return;
+    }
+    const previousParent = preserveExisting ? String(o.parent_id || '') : '';
+    parentSelect.disabled = true;
+    parentSelect.replaceChildren(new Option('Loading eligible parent accounts…', ''));
+    if (parentHint) parentHint.textContent = '';
+    try {
+      const response = await api(`accounts/?${qs({
+        parent_for_type: hiddenType.value,
+        parent_for_sub_type: hiddenSubType.value,
+        active: 1,
+        page_size: 1000,
+      })}`);
+      if (requestId !== parentOptionsRequest || !isSubCheck.checked) return;
+      const rows = Array.isArray(response) ? response : (response.results || []);
+      const eligible = rows.filter(account => String(account.id) !== String(id || ''));
+      parentSelect.replaceChildren(new Option('Select a parent account', ''));
+      eligible.forEach(account => parentSelect.add(new Option(
+        `${account.code ? account.code + ' - ' : ''}${account.name}`,
+        String(account.id),
+      )));
+      if (previousParent && eligible.some(account => String(account.id) === previousParent)) {
+        parentSelect.value = previousParent;
+      }
+      if (!eligible.length && parentHint) parentHint.textContent = 'No eligible parent accounts available.';
+    } catch (error) {
+      if (requestId !== parentOptionsRequest) return;
+      parentSelect.replaceChildren(new Option('Parent accounts unavailable', ''));
+      if (parentHint) parentHint.textContent = error.message || 'Could not load eligible parent accounts.';
+    } finally {
+      if (requestId === parentOptionsRequest) parentSelect.disabled = false;
+    }
+  };
 
   let accountTypeDropdownOpen = false;
   const positionAccountTypeDropdown = () => {
@@ -10712,6 +10758,8 @@ async function accountForm(id, onDone, onCancel) {
       labelSpan.textContent = opt.textContent.trim();
       closeAccountTypeDropdown();
       infoCallout.innerHTML = buildInfoCallout(st, at);
+      clearParentSelection();
+      if (isSubCheck?.checked) reloadParentOptions(false);
       // Highlight selected
       typeList.querySelectorAll('.acct-type-opt').forEach(o => o.style.cssText = o.style.cssText.replace(/background:[^;]+;color:[^;]+;/g, ''));
       opt.style.background = 'var(--accent)';
@@ -10722,14 +10770,30 @@ async function accountForm(id, onDone, onCancel) {
   if (isSubCheck && subAccountRow) {
     isSubCheck.addEventListener('change', () => {
       subAccountRow.style.display = isSubCheck.checked ? 'block' : 'none';
+      clearParentSelection();
+      if (isSubCheck.checked) reloadParentOptions(false);
     });
   }
 
-  modalEl.el.querySelector('#acct-save-btn').addEventListener('click', async () => {
+  if (o.parent_id && isSubCheck?.checked) reloadParentOptions(true);
+  parentSelect?.addEventListener('change', () => {
+    if (parentError) parentError.textContent = '';
+    parentSelect.removeAttribute('aria-invalid');
+  });
+
+  const saveButton = modalEl.el.querySelector('#acct-save-btn');
+  saveButton.addEventListener('click', async () => {
     const name = modalEl.el.querySelector('#acct-name')?.value?.trim();
     const accountType = hiddenType.value;
     if (!name) { toast('Account Name is required.'); return; }
     if (!accountType) { toast('Account Type is required.'); return; }
+    const parentId = isSubCheck?.checked ? parentSelect?.value : '';
+    if (isSubCheck?.checked && !parentId) {
+      if (parentError) parentError.textContent = 'Select a parent account for this sub-account.';
+      parentSelect?.setAttribute('aria-invalid', 'true');
+      parentSelect?.focus();
+      return;
+    }
     const payload = {
       name,
       code: modalEl.el.querySelector('#acct-code')?.value?.trim() || '',
@@ -10737,10 +10801,12 @@ async function accountForm(id, onDone, onCancel) {
       sub_type: hiddenSubType.value || accountType,
       description: modalEl.el.querySelector('#acct-desc')?.value?.trim() || '',
       watchlist: modalEl.el.querySelector('#acct-watchlist')?.checked || false,
-      parent_id: (isSubCheck?.checked && modalEl.el.querySelector('#acct-parent')?.value) ? parseInt(modalEl.el.querySelector('#acct-parent').value) : null,
+      is_sub_account: Boolean(isSubCheck?.checked),
+      parent_id: parentId ? parseInt(parentId, 10) : null,
       active: true,
     };
     try {
+      saveButton.disabled = true;
       let res;
       if (id) res = await api(`accounts/${id}/`, { method: 'PUT', body: payload });
       else res = await api('accounts/', { method: 'POST', body: payload });
@@ -10751,6 +10817,8 @@ async function accountForm(id, onDone, onCancel) {
       else refresh();
     } catch (e) {
       toast(e?.message || 'Failed to save account', true);
+    } finally {
+      saveButton.disabled = false;
     }
   });
 
