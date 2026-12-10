@@ -44,6 +44,7 @@ from .email_utils import UnauthorizedEmailSender
 from .financial_statements_excel import build_financial_statements_excel
 from .report_catalog import (
     REPORT_CATEGORIES,
+    REPORTS_BY_KEY,
     get_report_catalog,
     get_report_visibility,
     report_visibility_fields,
@@ -91,6 +92,7 @@ from .models import (
     PDFTemplate, PDFTemplateTheme, PurchaseOrder, PurchaseOrderLine, Quote, QuoteLine, ReceivedAllocation, RecurringInvoice,
     RetainerInvoice, RetainerInvoiceAllocation, RetainerInvoiceLine, RetainerPayment, SalesOrder,
     SalesOrderLine, SecurityBackupRecord, Sequence, StockMovement, SubscriptionInvoice, TenantSubscription, TimeLog, UserInvitation, UserProfile, OrganizationMembership, OTPVerification, Vendor, VendorCredit,
+    UserReportFavorite,
     VendorCreditLine, VendorPortalAccess, Warehouse, WebhookConfig, WorkflowRule,
     FixedAsset, DepreciationEntry, Budget, RecurringBill, RecurringExpense, ExchangeRate,
     MileageExpenseClaim, BalanceNetting, BillOfEntry, DirectTaxRuleSet
@@ -19924,11 +19926,74 @@ def financial_statements_excel_export(request):
 
 
 @api_view
+def report_favorites_view(request):
+    if request.method not in ('GET', 'POST', 'DELETE'):
+        raise ApiError(405, 'Method not allowed.')
+
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(403, 'Choose an active organization to manage report favorites.')
+
+    visible_reports = get_report_catalog(org)
+    visible_by_key = {report['key']: report for report in visible_reports}
+    favorites = UserReportFavorite.objects.filter(
+        user=request.user,
+        organization=org,
+    )
+
+    if request.method == 'GET':
+        favorite_keys = set(
+            favorites.filter(report_key__in=visible_by_key)
+            .values_list('report_key', flat=True)
+        )
+        visible_favorites = [
+            {**report, 'is_favorite': True}
+            for report in visible_reports
+            if report['key'] in favorite_keys
+        ]
+        return j({'favorites': visible_favorites, 'count': len(visible_favorites)})
+
+    data = body(request)
+    report_key = data.get('report_key') or request.GET.get('report_key')
+    if not isinstance(report_key, str) or not report_key.strip():
+        raise ApiError(400, 'A report key is required.')
+    report_key = report_key.strip()
+    if report_key not in REPORTS_BY_KEY:
+        raise ApiError(400, 'Choose a valid report.')
+
+    if request.method == 'POST':
+        if report_key not in visible_by_key:
+            raise ApiError(404, 'This report is not available in the current organization.')
+        _, created = UserReportFavorite.objects.get_or_create(
+            user=request.user,
+            organization=org,
+            report_key=report_key,
+        )
+        return j({'report_key': report_key, 'is_favorite': True}, 201 if created else 200)
+
+    favorites.filter(report_key=report_key).delete()
+    return j({'report_key': report_key, 'is_favorite': False})
+
+
+@api_view
 def reports_view(request, name):
     if request.method != 'GET':
         raise ApiError(405, 'Method not allowed.')
     if name == 'catalog':
-        return j({'categories': REPORT_CATEGORIES, 'reports': get_report_catalog(get_user_org(request.user, request))})
+        org = get_user_org(request.user, request)
+        reports = get_report_catalog(org)
+        favorite_keys = set()
+        if org:
+            favorite_keys = set(
+                UserReportFavorite.objects.filter(
+                    user=request.user,
+                    organization=org,
+                    report_key__in=[report['key'] for report in reports],
+                ).values_list('report_key', flat=True)
+            )
+        for report in reports:
+            report['is_favorite'] = report['key'] in favorite_keys
+        return j({'categories': REPORT_CATEGORIES, 'reports': reports})
     start, end = parse_range(request)
     user_org = get_user_org(request.user, request)
     def report_business_location():

@@ -2493,6 +2493,24 @@ class OrganizationMembership(models.Model):
     def __str__(self):
         return f'{self.user.username} @ {self.organization.name} ({self.role})'
 
+class UserReportFavorite(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='report_favorites')
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='report_favorites')
+    report_key = models.CharField(max_length=80)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'organization', 'report_key'],
+                name='uniq_user_org_report_fav',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.user.username} @ {self.organization.name}: {self.report_key}'
+
 class UserInvitation(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, null=True, db_index=True)
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='user_invitations')

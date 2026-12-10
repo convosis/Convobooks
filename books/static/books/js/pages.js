@@ -14888,7 +14888,10 @@ async function cashFlowPage(root) {
 
 function reportsCenterPage(root) {
   document.querySelector('#pg')?.classList.add('reports-center-page');
-  APP.reportsCenterState = APP.reportsCenterState || { activeCategory: '', query: '', sidebarTop: 0, listTop: 0 };
+  APP.reportsCenterState = Object.assign(
+    { activeCategory: '', activeView: 'home', query: '', sidebarTop: 0, listTop: 0 },
+    APP.reportsCenterState || {}
+  );
   root.innerHTML = `
   <div class="reports-center-shell">
     <div class="bc">Home / Reports</div>
@@ -14913,7 +14916,7 @@ function reportsCenterPage(root) {
       </aside>
       <section class="card reports-list-card" style="padding:0;">
         <div class="reports-list-heading" style="padding:14px 18px;border-bottom:1px solid var(--bd-glass-subtle);font-size:17px;font-weight:700;">
-          All Reports <span class="pastel-chip chip-sky" id="reportsCatalogCount" style="margin-left:6px;">0</span>
+          <span id="reportsCatalogTitle">All Reports</span> <span class="pastel-chip chip-sky" id="reportsCatalogCount" aria-live="polite" style="margin-left:6px;">0</span>
         </div>
         <div class="tw reports-list-scroll">
           <table style="width:100%;min-width:640px;">
@@ -14933,6 +14936,8 @@ function reportsCenterPage(root) {
   let catalog = [];
   let reportCategories = [];
   let activeCategory = APP.reportsCenterState.activeCategory || '';
+  let activeView = APP.reportsCenterState.activeView || 'home';
+  const pendingFavoriteKeys = new Set();
   search.value = APP.reportsCenterState.query || '';
   requestAnimationFrame(() => {
     if (navigationScroll) navigationScroll.scrollTop = APP.reportsCenterState.sidebarTop || 0;
@@ -14948,23 +14953,58 @@ function reportsCenterPage(root) {
     const query = search.value.trim().toLocaleLowerCase();
     APP.reportsCenterState.query = search.value;
     APP.reportsCenterState.activeCategory = activeCategory;
-    const visible = catalog.filter(report =>
+    APP.reportsCenterState.activeView = activeView;
+    const isFavoritesView = activeView === 'favorites';
+    const sourceReports = isFavoritesView ? catalog.filter(report => report.is_favorite) : catalog;
+    const visible = sourceReports.filter(report =>
       (!activeCategory || report.category === activeCategory) &&
       (!query || `${report.name} ${report.category}`.toLocaleLowerCase().includes(query))
     );
+    $('#reportsCatalogTitle', root).textContent = isFavoritesView ? 'Favorites' : 'All Reports';
     $('#reportsCatalogCount', root).textContent = String(visible.length);
     rows.innerHTML = visible.length
-      ? visible.map(report => `<tr><td><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></td><td>${esc(report.category)}</td><td>${esc(report.created_by || 'System Generated')}</td><td>—</td></tr>`).join('')
-      : '<tr><td colspan="4" class="empty">No enabled reports match this search.</td></tr>';
+      ? visible.map(report => `<tr><td><div class="reports-catalog-name"><button type="button" class="reports-favorite-toggle${report.is_favorite ? ' is-favorite' : ''}" data-report-favorite="${esc(report.key)}" aria-label="${report.is_favorite ? 'Remove' : 'Add'} ${esc(report.name)} ${report.is_favorite ? 'from' : 'to'} Favorites" aria-pressed="${!!report.is_favorite}" title="${report.is_favorite ? 'Remove from Favorites' : 'Mark as Favorite'}"${pendingFavoriteKeys.has(report.key) ? ' disabled' : ''}><i class="${report.is_favorite ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></div></td><td>${esc(report.category)}</td><td>${esc(report.created_by || 'System Generated')}</td><td>—</td></tr>`).join('')
+      : `<tr><td colspan="4" class="empty">${isFavoritesView ? (query ? 'No favorite reports match this search.' : 'No reports have been added to Favorites yet.') : 'No enabled reports match this search.'}</td></tr>`;
+    root.querySelectorAll('[data-report-nav]').forEach(button => {
+      button.classList.toggle('p', button.dataset.reportNav === (isFavoritesView ? 'favorites' : 'home'));
+    });
     categorySidebar.innerHTML = `<button type="button" class="btn ${activeCategory ? '' : 'p'}" data-report-category="" style="width:100%;text-align:left;margin-bottom:6px;">All Reports</button>` +
       reportCategories.map(category =>
         `<button type="button" class="btn ${activeCategory === category ? 'p' : ''}" data-report-category="${esc(category)}" style="width:100%;display:flex;justify-content:space-between;text-align:left;margin:3px 0;"><span>${esc(category)}</span><span class="sub">${catalog.filter(report => report.category === category).length}</span></button>`
       ).join('');
   }
   search.addEventListener('input', drawCatalog);
+  rows.addEventListener('click', async event => {
+    const button = event.target.closest('[data-report-favorite]');
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const reportKey = button.dataset.reportFavorite;
+    const report = catalog.find(entry => entry.key === reportKey);
+    if (!report || pendingFavoriteKeys.has(reportKey)) return;
+    const shouldFavorite = !report.is_favorite;
+    pendingFavoriteKeys.add(reportKey);
+    button.disabled = true;
+    try {
+      const result = await api('reports/favorites/', {
+        method: shouldFavorite ? 'POST' : 'DELETE',
+        body: { report_key: reportKey },
+      });
+      if (!result || result.is_favorite !== shouldFavorite) {
+        throw new Error('Could not confirm the updated favorite status.');
+      }
+      report.is_favorite = shouldFavorite;
+    } catch (error) {
+      toast(error.message || 'Could not update report favorite.', 'err');
+    } finally {
+      pendingFavoriteKeys.delete(reportKey);
+      if (root.isConnected) drawCatalog();
+    }
+  });
   categorySidebar.addEventListener('click', event => {
     const button = event.target.closest('[data-report-category]');
     if (!button) return;
+    activeView = 'home';
     activeCategory = button.dataset.reportCategory;
     drawCatalog();
   });
@@ -14972,8 +15012,13 @@ function reportsCenterPage(root) {
     const button = event.target.closest('[data-report-nav]');
     if (!button) return;
     if (button.dataset.reportNav === 'home') {
+      activeView = 'home';
       activeCategory = '';
       search.value = '';
+      drawCatalog();
+    } else if (button.dataset.reportNav === 'favorites') {
+      activeView = 'favorites';
+      activeCategory = '';
       drawCatalog();
     } else {
       rows.innerHTML = `<tr><td colspan="4" class="empty">${esc(button.textContent.trim())} has no custom entries yet.</td></tr>`;

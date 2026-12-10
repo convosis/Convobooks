@@ -662,6 +662,54 @@ body.modal-open {
   border-bottom: 1px solid var(--bd);
 }
 
+.reports-catalog-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.reports-favorite-toggle {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #a7b0b7;
+  cursor: pointer;
+}
+
+.reports-favorite-toggle:hover {
+  color: var(--accent);
+}
+
+.reports-favorite-toggle.is-favorite {
+  color: #f97316;
+}
+
+.reports-favorite-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.reports-favorite-toggle:disabled {
+  cursor: wait;
+  opacity: .6;
+}
+
+.reports-favorite-toggle i {
+  font-size: 17px;
+}
+
+.reports-catalog-name > a {
+  min-width: 0;
+}
+
 .cf-report-filter-card {
   margin-top: 14px;
   padding: 16px;

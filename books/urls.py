@@ -37,6 +37,7 @@ urlpatterns = [
     path('customers/<int:pk>/activity/', api.customer_activity_view),
     path('reports/customer-statement/email/', api.customer_statement_email_view),
     path('reports/financial-statements/export/', api.financial_statements_excel_export),
+    path('reports/favorites/', api.report_favorites_view),
     path('reports/<slug:name>/', api.reports_view),
     path('inventory/opening-stock-preview/', api.opening_stock_preview_view),
     path('inventory/stock-in-hand-preview/', api.stock_in_hand_preview_view),
