@@ -1514,7 +1514,14 @@ class Resource:
         raise ApiError(405, 'Method not allowed.')
 
     def handle_action(self, request, pk, name):
-        check_permission(request, resource_name=self.name, action_name=name)
+        mark_as_sent = self.name in ('quotes', 'sales-orders') and name in (
+            'send', 'mark-sent', 'mark-as-sent'
+        )
+        check_permission(
+            request,
+            resource_name=self.name,
+            action_name='edit' if mark_as_sent else name,
+        )
         if request.method not in ('POST', 'GET') if name in ('view-journal', 'journals', 'journal-entries', 'journal') else request.method != 'POST':
             raise ApiError(405, 'Method not allowed.')
         if request.method == 'POST':
@@ -1525,7 +1532,8 @@ class Resource:
         else:
             with transaction.atomic():
                 res = self.action(request, obj, name)
-        if self.name != 'stock-transfers':
+        skip_generic_audit = mark_as_sent
+        if self.name != 'stock-transfers' and not skip_generic_audit:
             try:
                 user_org = get_user_org(request.user, request)
                 ent_label = getattr(obj, 'number', getattr(obj, 'name', getattr(obj, 'code', f'#{pk}')))
@@ -5886,14 +5894,38 @@ class QuoteResource(DocResource):
 
     @transaction.atomic
     def action(self, request, obj, name):
-        if name == 'send':
-            if obj.status in ('invoiced', 'ordered'):
-                raise ApiError(400, 'Cannot mark converted quote as sent.')
+        if name in ('send', 'mark-sent', 'mark-as-sent'):
+            obj = Quote.objects.select_for_update().get(
+                pk=obj.pk, organization_id=obj.organization_id
+            )
+            if obj.sent_at:
+                return j({
+                    'id': obj.pk, 'status': obj.status, 'number': obj.number,
+                    'sent_at': obj.sent_at.isoformat(), 'already_sent': True,
+                })
+            if obj.status != 'draft' or obj.converted_to_invoice_id or obj.converted_to_sales_order_id:
+                raise ApiError(409, f'Quote {obj.number} cannot be marked as sent from status "{obj.status}".')
+            previous_status = obj.status
             obj.status = 'sent'
             obj.sent_at = timezone.now()
-            obj.save(update_fields=['status', 'sent_at'])
-            services.log_audit(request.user, 'update', 'quote', obj.pk, f'Quote {obj.number} marked as sent')
-            return j({'status': 'sent', 'number': obj.number})
+            obj.save(update_fields=['status', 'sent_at', 'updated_at'])
+            services.log_audit(
+                request.user, 'mark_as_sent', 'Quote', obj.pk,
+                f'Quote {obj.number} manually marked as sent; no email or SMS was transmitted.',
+                details={
+                    'document_type': 'quote', 'document_number': obj.number,
+                    'action': 'mark_as_sent', 'delivery_method': 'manual_acknowledgement',
+                    'electronic_delivery': False,
+                },
+                ip_address=get_client_ip(request), org=obj.organization,
+                module='sales', submodule='quotes',
+                previous_values={'status': previous_status},
+                new_values={'status': obj.status, 'sent_at': obj.sent_at.isoformat()},
+            )
+            return j({
+                'id': obj.pk, 'status': obj.status, 'number': obj.number,
+                'sent_at': obj.sent_at.isoformat(), 'already_sent': False,
+            })
         elif name in ('view', 'mark-as-viewed'):
             if obj.status == 'sent':
                 obj.status = 'viewed'
@@ -10172,6 +10204,7 @@ class SalesOrderResource(Resource):
             'tax_pricing_type': getattr(o, 'tax_pricing_type', 'tax_exclusive') or 'tax_exclusive',
             'customer_type': getattr(o, 'customer_type', 'b2b') or 'b2b',
             'status': o.status, 'subtotal': o.subtotal, 'total': o.total,
+            'sent_at': o.sent_at.isoformat() if o.sent_at else None,
             'cgst': o.cgst, 'sgst': o.sgst, 'igst': o.igst,
             'order_number': o.order_number or '',
             'reference_number': o.order_number or '',
@@ -10627,6 +10660,41 @@ class SalesOrderResource(Resource):
             return sign_document_action(obj, request)
         elif name == 'unsign':
             return unsign_document_action(obj, request)
+        elif name in ('mark-sent', 'mark-as-sent'):
+            obj = SalesOrder.objects.select_for_update().get(
+                pk=obj.pk, organization_id=obj.organization_id
+            )
+            if obj.sent_at:
+                return j({
+                    'id': obj.pk, 'status': obj.status, 'number': obj.number,
+                    'sent_at': obj.sent_at.isoformat(), 'already_sent': True,
+                })
+            if obj.status not in ('draft', 'confirmed', 'open', 'partially_invoiced'):
+                raise ApiError(409, f'Sales Order {obj.number} cannot be marked as sent from status "{obj.status}".')
+            if obj.converted_to_invoice_id or _sales_order_invoice_link(obj)[0]:
+                raise ApiError(409, f'Sales Order {obj.number} is already invoiced and cannot be marked as sent.')
+            if obj.business_location_id and not _user_can_access_business_location(request.user, obj.business_location):
+                raise ApiError(403, 'You are not assigned to this business location.')
+            previous_status = obj.status
+            obj.sent_at = timezone.now()
+            obj.save(update_fields=['sent_at', 'updated_at'])
+            services.log_audit(
+                request.user, 'mark_as_sent', 'SalesOrder', obj.pk,
+                f'Sales Order {obj.number} manually marked as sent; no email or SMS was transmitted.',
+                details={
+                    'document_type': 'sales_order', 'document_number': obj.number,
+                    'action': 'mark_as_sent', 'delivery_method': 'manual_acknowledgement',
+                    'electronic_delivery': False,
+                },
+                ip_address=get_client_ip(request), org=obj.organization,
+                module='sales', submodule='sales-orders',
+                previous_values={'status': previous_status, 'sent_at': None},
+                new_values={'status': obj.status, 'sent_at': obj.sent_at.isoformat()},
+            )
+            return j({
+                'id': obj.pk, 'status': obj.status, 'number': obj.number,
+                'sent_at': obj.sent_at.isoformat(), 'already_sent': False,
+            })
         elif name == 'confirm':
             obj.status = 'confirmed'
             obj.save(update_fields=['status'])

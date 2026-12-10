@@ -8854,3 +8854,98 @@ class TestDocumentJournalAdjustments(BaseAccountingTestCase):
                 organization=self.org, entry_type='invoice', reference=invoice.number
             ).exists()
         )
+
+class TestMarkAsSent(BaseAccountingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.admin_user)
+
+    def _quote(self, status='draft'):
+        return Quote.objects.create(
+            organization=self.org, customer=self.customer,
+            date=date(2026, 10, 31), due_date=date(2026, 11, 30),
+            number=f'QT-SENT-{status.upper()}', status=status,
+            total=Decimal('100.00'),
+        )
+
+    def _sales_order(self, status='confirmed'):
+        return SalesOrder.objects.create(
+            organization=self.org, customer=self.customer,
+            date=date(2026, 10, 31), due_date=date(2026, 11, 30),
+            number=f'SO-SENT-{status.upper()}', status=status,
+            total=Decimal('100.00'),
+        )
+
+    def test_quote_mark_as_sent_is_persistent_idempotent_and_audited(self):
+        quote = self._quote()
+        url = f'/api/quotes/{quote.pk}/mark-as-sent/'
+        first = self.client.post(url)
+        self.assertEqual(first.status_code, 200, first.content)
+        payload = first.json()
+        self.assertEqual(payload['status'], 'sent')
+        self.assertFalse(payload['already_sent'])
+        quote.refresh_from_db()
+        self.assertEqual(quote.status, 'sent')
+        self.assertIsNotNone(quote.sent_at)
+        second = self.client.post(url)
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.json()['already_sent'])
+        entries = AuditLog.objects.filter(entity_type='Quote', entity_id=str(quote.pk), action='mark_as_sent')
+        self.assertEqual(entries.count(), 1)
+        audit = entries.get()
+        self.assertEqual(audit.user, self.admin_user)
+        self.assertEqual(audit.organization, self.org)
+        self.assertFalse(audit.details['electronic_delivery'])
+        self.assertEqual(audit.details['delivery_method'], 'manual_acknowledgement')
+
+    def test_quote_non_draft_transition_is_rejected(self):
+        quote = self._quote('accepted')
+        response = self.client.post(f'/api/quotes/{quote.pk}/mark-as-sent/')
+        self.assertEqual(response.status_code, 409)
+        quote.refresh_from_db()
+        self.assertEqual(quote.status, 'accepted')
+        self.assertFalse(AuditLog.objects.filter(entity_id=str(quote.pk), action='mark_as_sent').exists())
+
+    def test_sales_order_mark_sent_preserves_order_status_and_is_idempotent(self):
+        order = self._sales_order('confirmed')
+        url = f'/api/sales-orders/{order.pk}/mark-as-sent/'
+        first = self.client.post(url)
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(first.json()['status'], 'confirmed')
+        self.assertFalse(first.json()['already_sent'])
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'confirmed')
+        self.assertIsNotNone(order.sent_at)
+        second = self.client.post(url)
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.json()['already_sent'])
+        self.assertEqual(AuditLog.objects.filter(entity_type='SalesOrder', entity_id=str(order.pk), action='mark_as_sent').count(), 1)
+        listing = self.client.get('/api/sales-orders/').json()
+        row = next(item for item in listing['results'] if item['id'] == order.pk)
+        self.assertIsNotNone(row['sent_at'])
+
+    def test_sales_order_closed_or_void_cannot_be_marked_sent(self):
+        for status in ('closed', 'void', 'invoiced'):
+            with self.subTest(status=status):
+                order = self._sales_order(status)
+                response = self.client.post(f'/api/sales-orders/{order.pk}/mark-as-sent/')
+                self.assertEqual(response.status_code, 409)
+                order.refresh_from_db()
+                self.assertIsNone(order.sent_at)
+
+    def test_mark_as_sent_respects_role_and_organization_boundaries(self):
+        quote = self._quote()
+        self.client.force_login(self.auditor_user)
+        denied = self.client.post(f'/api/quotes/{quote.pk}/mark-as-sent/')
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_login(self.admin_user)
+        other_org = Organization.objects.create(name='Another Tenant')
+        foreign = SalesOrder.objects.create(
+            organization=other_org, customer=self.customer,
+            date=date(2026, 10, 31), due_date=date(2026, 11, 30),
+            number='SO-FOREIGN', status='draft', total=Decimal('100.00'),
+        )
+        response = self.client.post(f'/api/sales-orders/{foreign.pk}/mark-as-sent/')
+        self.assertEqual(response.status_code, 404)
+        foreign.refresh_from_db()
+        self.assertIsNone(foreign.sent_at)

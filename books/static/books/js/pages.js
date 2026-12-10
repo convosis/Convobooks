@@ -3541,7 +3541,7 @@ const LISTS = {
           void: ['chip-rose', 'VOID']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        return `<span class="pastel-chip ${cls}">${label}</span>${r.has_linked_invoice ? `<div class="sub" style="margin-top:3px;">Invoice: <button class="lk" type="button" data-act="view-linked-invoice" data-id="${r.converted_to_invoice_id}">${esc(r.converted_to_invoice_number || '')}</button></div>` : ''}`;
+        return `<span class="pastel-chip ${cls}">${label}</span>${r.sent_at ? ' <span class="pastel-chip chip-mint" title="Manually marked as sent">SENT</span>' : ''}${r.has_linked_invoice ? `<div class="sub" style="margin-top:3px;">Invoice: <button class="lk" type="button" data-act="view-linked-invoice" data-id="${r.converted_to_invoice_id}">${esc(r.converted_to_invoice_number || '')}</button></div>` : ''}`;
       }},
       { h: 'Expected Ship', s: 'expected_shipment_date', f: r => r.expected_shipment_date ? fd(r.expected_shipment_date) : (r.due_date ? fd(r.due_date) : '—') },
       { h: 'Total', s: 'total', ...money(r => inr(r.total)) }
@@ -6055,6 +6055,8 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
                 <button class="btn" type="button" data-pop-toggle="send-pop"><i class="fa-regular fa-envelope" style="font-size:11px;margin-right:4px;"></i> Send ▾</button>
                 <div class="pop right tb-pop-menu" id="send-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:160px;z-index:120;padding:6px;background:var(--surface-glass-solid,#fff);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd-glass,#cbd5e1);">
+                  ${d.raw_status === 'draft' && !d.sent_at && !d.converted_to_invoice_id && !d.converted_to_sales_order_id ? `<button type="button" class="btn" data-act="mark-sent" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-check" style="color:#059669;"></i> Mark as Sent</button>` : ''}
+
                   <button type="button" class="btn" data-act="send-email" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-envelope" style="color:#2563eb;"></i> Send Email</button>
                   <button type="button" class="btn" data-act="send-sms" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-comment-sms" style="color:#10b981;"></i> Send SMS</button>
                 </div>
@@ -6085,6 +6087,8 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
                 <button class="btn" type="button" data-pop-toggle="send-pop"><i class="fa-regular fa-envelope" style="font-size:11px;margin-right:4px;"></i> Send ▾</button>
                 <div class="pop right tb-pop-menu" id="send-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:160px;z-index:120;padding:6px;background:var(--surface-glass-solid,#fff);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd-glass,#cbd5e1);">
+                  ${['draft', 'confirmed', 'open', 'partially_invoiced'].includes(d.raw_status) && !d.sent_at && !d.converted_to_invoice_id ? `<button type="button" class="btn" data-act="mark-sent" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-check" style="color:#059669;"></i> Mark as Sent</button>` : ''}
+
                   <button type="button" class="btn" data-act="send-email" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-envelope" style="color:#2563eb;"></i> Send Email</button>
                   <button type="button" class="btn" data-act="send-sms" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-comment-sms" style="color:#10b981;"></i> Send SMS</button>
                 </div>
@@ -6523,12 +6527,26 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (act === 'print-delivery') return printDocument(d, kind, 'delivery');
       if (act === 'print-packing') return printDocument(d, kind, 'packing');
       if (act === 'mark-sent') {
+        const markButton = e.target.closest('[data-act="mark-sent"]');
+        const originalMarkup = markButton?.innerHTML;
+        if (markButton) { markButton.disabled = true; markButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin" style="color:#059669;"></i> Marking as Sent...'; }
+        const sendMenu = markButton?.closest('.tb-pop-menu');
+        if (sendMenu) sendMenu.style.display = 'none';
         try {
-          await api(`invoices/${d.id}/mark-sent/`, { method: 'POST', body: {} });
-          toast(`Invoice ${d.number} marked as sent!`, 'ok');
-          loadList();
-          loadDetail(d.id);
-        } catch (err) { toast(err.message, 'err'); }
+          if (inv) {
+            await api(`invoices/${d.id}/mark-sent/`, { method: 'POST', body: {} });
+            toast(`Invoice ${d.number} marked as sent!`, 'ok');
+            await Promise.all([loadList(), loadDetail(d.id)]);
+          } else {
+            const label = isQuote ? 'Quote' : 'Sales order';
+            const response = await api(`${kind}/${d.id}/mark-as-sent/`, { method: 'POST', body: {} });
+            toast(response.already_sent ? `${label} is already marked as sent.` : `${label} marked as sent successfully.`, 'ok');
+            await Promise.all([loadList(), loadDetail(d.id)]);
+          }
+        } catch (err) {
+          if (markButton) { markButton.disabled = false; markButton.innerHTML = originalMarkup; }
+          toast(err.message || 'Unable to mark this document as sent.', 'err');
+        }
         return;
       }
       if (act === 'send-email') return openSendEmailModal(d, kind, () => loadDetail(d.id));

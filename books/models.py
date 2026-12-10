@@ -1233,6 +1233,7 @@ class SalesOrder(Document):
     source_quote = models.ForeignKey('Quote', null=True, blank=True, on_delete=models.SET_NULL, related_name='derived_sales_orders')
     converted_to_invoice = models.ForeignKey('Invoice', null=True, blank=True, on_delete=models.SET_NULL, related_name='originating_sales_orders')
     converted_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
     status_before_conversion = models.CharField(max_length=20, blank=True, default='')
     expected_shipment_date = models.DateField(null=True, blank=True)
     custom_fields_data = models.JSONField(default=dict, blank=True)
