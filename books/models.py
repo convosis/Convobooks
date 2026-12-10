@@ -2305,6 +2305,103 @@ class GSTRegistration(models.Model):
     def __str__(self):
         return f'{self.gstin} ({self.organization.name})'
 
+class GSTComplianceProviderConfiguration(models.Model):
+    EINVOICE, EWAY_BILL = 'einvoice', 'eway_bill'
+    SERVICES = [(EINVOICE, 'e-Invoice'), (EWAY_BILL, 'e-Way Bill')]
+    SANDBOX, PRODUCTION = 'sandbox', 'production'
+    ENVIRONMENTS = [(SANDBOX, 'Sandbox'), (PRODUCTION, 'Production')]
+    TEST_STATUSES = [
+        ('not_tested', 'Not tested'),
+        ('passed', 'Passed'),
+        ('failed', 'Failed'),
+        ('unavailable', 'Unavailable'),
+    ]
+
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name='gst_compliance_provider_configs'
+    )
+    registration = models.ForeignKey(
+        GSTRegistration, on_delete=models.CASCADE, related_name='compliance_provider_configs'
+    )
+    service = models.CharField(max_length=20, choices=SERVICES)
+    provider = models.SlugField(max_length=60)
+    environment = models.CharField(max_length=12, choices=ENVIRONMENTS, default=SANDBOX)
+    credentials_ciphertext = models.TextField(blank=True, default='')
+    enabled = models.BooleanField(default=False)
+    test_status = models.CharField(max_length=16, choices=TEST_STATUSES, default='not_tested')
+    last_tested_at = models.DateTimeField(null=True, blank=True)
+    production_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='approved_gst_compliance_configs',
+    )
+    production_approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['registration__gstin', 'service', 'provider', 'environment']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'registration', 'service', 'provider', 'environment'],
+                name='uniq_gst_compliance_provider_config',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.registration_id and self.organization_id != self.registration.organization_id:
+            raise ValidationError({'registration': 'The GST registration must belong to this organization.'})
+
+    def __str__(self):
+        return f'{self.registration.gstin} {self.service} via {self.provider} ({self.environment})'
+
+class GSTAggregateTurnoverHistory(models.Model):
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name='gst_aggregate_turnover_history'
+    )
+    pan = models.CharField(max_length=10)
+    financial_year_start = models.PositiveSmallIntegerField()
+    aggregate_turnover = models.DecimalField(max_digits=18, decimal_places=2)
+    source_reference = models.CharField(max_length=255)
+    entered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name='entered_gst_turnover_history',
+    )
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name='verified_gst_turnover_history',
+    )
+    verified_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['pan', '-financial_year_start']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'pan', 'financial_year_start'],
+                name='uniq_org_pan_turnover_fy',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(aggregate_turnover__gte=0),
+                name='gst_turnover_nonnegative',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        self.pan = (self.pan or '').strip().upper()
+        if not re.fullmatch(r'[A-Z]{5}\d{4}[A-Z]', self.pan):
+            raise ValidationError({'pan': 'Enter the PAN derived from the associated GST registration.'})
+        if self.financial_year_start < 2017:
+            raise ValidationError({'financial_year_start': 'GST turnover history cannot start before FY 2017-18.'})
+        if self.verified_by_id and self.verified_by_id == self.entered_by_id:
+            raise ValidationError({'verified_by': 'Turnover history must be verified by a different user.'})
+        if bool(self.verified_by_id) != bool(self.verified_at):
+            raise ValidationError({'verified_by': 'Verifier and verification timestamp must be set together.'})
+
 class GSTRReturnApproval(models.Model):
     APPROVED, REJECTED = 'approved', 'rejected'
     DECISIONS = [(APPROVED, 'Approved'), (REJECTED, 'Rejected')]

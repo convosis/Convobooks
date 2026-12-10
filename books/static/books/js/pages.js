@@ -6650,6 +6650,13 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (act === 'vportal') return customerPortalModal(d.vendor_id || d.party_id || d.id);
       if (act === 'irn') {
         try {
+          const applicability = await api(`compliance/invoices/${d.id}/einvoice-applicability/`);
+          if (applicability.status !== 'applicable') {
+            throw new Error(`e-Invoice status: ${applicability.status}. ${applicability.reason}`);
+          }
+          if (applicability.statutory_verification !== 'verified') {
+            throw new Error('IRN generation is blocked until the applicable statutory rules are verified against current official sources.');
+          }
           const res = await api(`einvoice/authenticated/${d.id}/`, { method: 'POST' });
           toast('IRN response received. Verify it directly with the authorized portal before use.', 'success');
           refresh();

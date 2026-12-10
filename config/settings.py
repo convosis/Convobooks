@@ -40,6 +40,9 @@ if not SECRET_KEY:
     if not DEBUG:
         raise ImproperlyConfigured('Set DJANGO_SECRET_KEY when DJANGO_DEBUG=0.')
     SECRET_KEY = 'dev-only-insecure-key-change-me'
+COMPLIANCE_CREDENTIAL_ENCRYPTION_KEY = os.environ.get(
+    'COMPLIANCE_CREDENTIAL_ENCRYPTION_KEY', ''
+).strip()
 
 raw_hosts = os.environ.get('DJANGO_ALLOWED_HOSTS') or os.environ.get('ALLOWED_HOSTS') or 'localhost,127.0.0.1,testserver,convosisbooks.onrender.com,books-d8i1.onrender.com,api.convosis.com,convosis.com,www.convosis.com,staging.convosis.com'
 ALLOWED_HOSTS = []

@@ -40,6 +40,19 @@ slug = slugify
 REQUIRED = 'This field is required.'
 
 from . import services
+from .compliance.credentials import (
+    ComplianceCredentialError,
+    decrypt_credentials,
+    encrypt_credentials,
+    has_legacy_gst_credentials,
+    without_legacy_gst_credentials,
+)
+from .compliance.applicability import evaluate_einvoice_applicability
+from .compliance.providers import (
+    ProviderOperationError,
+    available_providers,
+    get_provider,
+)
 from .email_utils import UnauthorizedEmailSender
 from .financial_statements_excel import build_financial_statements_excel
 from .report_catalog import (
@@ -95,7 +108,9 @@ from .models import (
     UserReportFavorite,
     VendorCreditLine, VendorPortalAccess, Warehouse, WebhookConfig, WorkflowRule,
     FixedAsset, DepreciationEntry, Budget, RecurringBill, RecurringExpense, ExchangeRate,
-    MileageExpenseClaim, BalanceNetting, BillOfEntry, DirectTaxRuleSet
+    MileageExpenseClaim, BalanceNetting, BillOfEntry, DirectTaxRuleSet,
+    GSTComplianceProviderConfiguration, GSTAggregateTurnoverHistory,
+    gstin_check_digit_is_valid,
 )
 from .services import bill_qs, invoice_qs, next_number, paid_expr, retainer_qs
 from .direct_tax_registry import ensure_pending_rule_set, serialize_rule_set, serialize_rule
@@ -16722,6 +16737,7 @@ def org_json(o):
             key: value for key, value in general_settings.items()
             if key != 'enterprise_preferences'
         }
+        general_settings = without_legacy_gst_credentials(general_settings)
     else:
         general_settings = {}
     return {
@@ -21301,6 +21317,452 @@ def document_purge_view(request, pk):
     doc.delete()
     return HttpResponse(status=204)
 
+def _gst_compliance_provider_configuration_json(configuration):
+    registration = configuration.registration
+    return {
+        'id': configuration.pk,
+        'registration_id': configuration.registration_id,
+        'gstin': registration.gstin,
+        'business_location': registration.business_location.name if registration.business_location_id else '',
+        'service': configuration.service,
+        'provider': configuration.provider,
+        'environment': configuration.environment,
+        'credentials_configured': bool(configuration.credentials_ciphertext),
+        'enabled': configuration.enabled,
+        'test_status': configuration.test_status,
+        'last_tested_at': configuration.last_tested_at.isoformat() if configuration.last_tested_at else None,
+        'production_approved': bool(configuration.production_approved_at and configuration.production_approved_by_id),
+        'production_approved_at': (
+            configuration.production_approved_at.isoformat()
+            if configuration.production_approved_at else None
+        ),
+        'created_at': configuration.created_at.isoformat(),
+        'updated_at': configuration.updated_at.isoformat(),
+    }
+
+
+@api_view
+def gst_compliance_provider_configurations_view(request, configuration_id=None):
+    check_permission(request, allowed_roles=[UserProfile.ADMIN])
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An active organization is required to configure GST providers.')
+
+    if request.method == 'GET':
+        configurations = GSTComplianceProviderConfiguration.objects.filter(
+            organization=org
+        ).select_related('registration', 'registration__business_location')
+        return j({
+            'configurations': [
+                _gst_compliance_provider_configuration_json(config)
+                for config in configurations
+            ],
+            'available_providers': list(available_providers()),
+        })
+
+    if request.method == 'DELETE':
+        if not configuration_id:
+            raise ApiError(400, 'A provider configuration ID is required.')
+        configuration = GSTComplianceProviderConfiguration.objects.filter(
+            pk=configuration_id, organization=org
+        ).first()
+        if not configuration:
+            raise ApiError(404, 'GST provider configuration not found.')
+        configuration.delete()
+        services.log_audit(
+            request.user, 'delete', 'GSTComplianceProviderConfiguration', configuration_id,
+            'Removed a GST provider configuration.',
+        )
+        return HttpResponse(status=204)
+
+    if request.method != 'POST' or configuration_id is not None:
+        raise ApiError(405, 'Method not allowed.')
+
+    data = body(request)
+    registration_id = data.get('registration_id')
+    if not str(registration_id or '').isdigit():
+        raise ApiError(400, 'Select a valid GST registration.')
+    registration = GSTRegistration.objects.filter(
+        pk=int(registration_id), organization=org, active=True
+    ).select_related('business_location').first()
+    if not registration:
+        raise ApiError(404, 'Active GST registration not found for this organization.')
+
+    service = str(data.get('service') or '').strip().lower()
+    if service not in {choice[0] for choice in GSTComplianceProviderConfiguration.SERVICES}:
+        raise ApiError(400, 'Select e-Invoice or e-Way Bill.')
+    provider = str(data.get('provider') or '').strip().lower()
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{1,59}', provider):
+        raise ApiError(400, 'Provider ID must be 2–60 lowercase letters, digits, hyphens, or underscores.')
+    environment = str(data.get('environment') or '').strip().lower()
+    if environment not in {choice[0] for choice in GSTComplianceProviderConfiguration.ENVIRONMENTS}:
+        raise ApiError(400, 'Select sandbox or production.')
+
+    credentials = data.get('credentials')
+    if credentials is not None:
+        if not isinstance(credentials, dict) or len(credentials) > 30:
+            raise ApiError(400, 'Credentials must be an object with no more than 30 fields.')
+        for key, value in credentials.items():
+            if (
+                not isinstance(key, str)
+                or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,59}', key)
+                or not isinstance(value, str)
+                or len(value) > 4096
+            ):
+                raise ApiError(400, 'Credential field names or values are invalid.')
+        credentials = {key: value for key, value in credentials.items() if value}
+        if not credentials:
+            raise ApiError(400, 'Enter at least one non-empty credential value.')
+
+    enabled = data.get('enabled', False)
+    if not isinstance(enabled, bool):
+        raise ApiError(400, 'enabled must be a boolean.')
+
+    with transaction.atomic():
+        configuration, created = GSTComplianceProviderConfiguration.objects.select_for_update().get_or_create(
+            organization=org,
+            registration=registration,
+            service=service,
+            provider=provider,
+            environment=environment,
+        )
+        changed_credentials = credentials is not None
+        if changed_credentials:
+            try:
+                configuration.credentials_ciphertext = encrypt_credentials(credentials)
+            except ComplianceCredentialError as error:
+                raise ApiError(503, str(error))
+            configuration.test_status = 'not_tested'
+            configuration.last_tested_at = None
+            configuration.production_approved_by = None
+            configuration.production_approved_at = None
+
+        if enabled and configuration.test_status != 'passed':
+            raise ApiError(409, 'A successful provider connection test is required before enabling this configuration.')
+        if environment == GSTComplianceProviderConfiguration.PRODUCTION and enabled:
+            if not configuration.production_approved_at or not configuration.production_approved_by_id:
+                raise ApiError(409, 'Production configuration requires a successful sandbox test and explicit administrator approval.')
+        configuration.enabled = enabled
+        configuration.full_clean()
+        configuration.save()
+
+    services.log_audit(
+        request.user, 'create' if created else 'update',
+        'GSTComplianceProviderConfiguration', configuration.pk,
+        f"{'Created' if created else 'Updated'} {service} provider configuration for GSTIN {registration.gstin}; credentials "
+        f"{'updated' if changed_credentials else 'unchanged'}.",
+    )
+    return j(_gst_compliance_provider_configuration_json(configuration), 201 if created else 200)
+
+
+@api_view
+def gst_compliance_provider_test_view(request, configuration_id):
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN])
+    org = get_user_org(request.user, request)
+    configuration = GSTComplianceProviderConfiguration.objects.filter(
+        pk=configuration_id, organization=org
+    ).select_related('registration').first()
+    if not configuration:
+        raise ApiError(404, 'GST provider configuration not found.')
+    adapter = get_provider(configuration.provider)
+    if adapter is None:
+        configuration.test_status = 'unavailable'
+        configuration.enabled = False
+        configuration.last_tested_at = timezone.now()
+        configuration.save(update_fields=['test_status', 'enabled', 'last_tested_at', 'updated_at'])
+        raise ApiError(
+            503,
+            f"No authorized adapter is installed for provider '{configuration.provider}'. No request was sent.",
+        )
+    try:
+        credentials = decrypt_credentials(configuration.credentials_ciphertext)
+    except ComplianceCredentialError as error:
+        raise ApiError(503, str(error))
+    if not credentials:
+        raise ApiError(400, 'Configure provider credentials before testing the connection.')
+    try:
+        result = adapter.test_connection(credentials, configuration.environment)
+    except ProviderOperationError as error:
+        configuration.test_status = 'failed'
+        configuration.enabled = False
+        configuration.last_tested_at = timezone.now()
+        configuration.save(update_fields=['test_status', 'enabled', 'last_tested_at', 'updated_at'])
+        raise ApiError(
+            502,
+            f'Provider connection failed ({error.code}). Check the authorized provider configuration and retry.',
+        )
+    if not isinstance(result, dict) or result.get('connected') is not True:
+        configuration.test_status = 'failed'
+        configuration.enabled = False
+        configuration.last_tested_at = timezone.now()
+        configuration.save(update_fields=['test_status', 'enabled', 'last_tested_at', 'updated_at'])
+        raise ApiError(502, 'The provider did not confirm a successful authenticated connection.')
+
+    configuration.test_status = 'passed'
+    configuration.last_tested_at = timezone.now()
+    configuration.save(update_fields=['test_status', 'last_tested_at', 'updated_at'])
+    services.log_audit(
+        request.user, 'test', 'GSTComplianceProviderConfiguration', configuration.pk,
+        f"Provider connection test succeeded for {configuration.service} and GSTIN {configuration.registration.gstin}.",
+    )
+    return j({'connected': True, 'test_status': configuration.test_status})
+
+
+@api_view
+def gst_compliance_provider_production_approval_view(request, configuration_id):
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN])
+    org = get_user_org(request.user, request)
+    configuration = GSTComplianceProviderConfiguration.objects.filter(
+        pk=configuration_id, organization=org
+    ).select_related('registration').first()
+    if not configuration:
+        raise ApiError(404, 'GST provider configuration not found.')
+    if configuration.environment != GSTComplianceProviderConfiguration.PRODUCTION:
+        raise ApiError(400, 'Only production configurations require production approval.')
+    if body(request).get('confirm') is not True:
+        raise ApiError(400, 'Explicit administrator confirmation is required.')
+    sandbox_test_passed = GSTComplianceProviderConfiguration.objects.filter(
+        organization=org,
+        registration=configuration.registration,
+        service=configuration.service,
+        provider=configuration.provider,
+        environment=GSTComplianceProviderConfiguration.SANDBOX,
+        test_status='passed',
+        credentials_ciphertext__gt='',
+    ).exists()
+    if not sandbox_test_passed:
+        raise ApiError(409, 'A successful sandbox connection test for this GSTIN, service, and provider is required.')
+    if not configuration.credentials_ciphertext:
+        raise ApiError(409, 'Production credentials must be configured before approval.')
+    if get_provider(configuration.provider) is None:
+        raise ApiError(503, 'No authorized provider adapter is installed; production remains disabled.')
+
+    configuration.production_approved_by = request.user
+    configuration.production_approved_at = timezone.now()
+    configuration.enabled = True
+    configuration.save(update_fields=[
+        'production_approved_by', 'production_approved_at', 'enabled', 'updated_at',
+    ])
+    services.log_audit(
+        request.user, 'approve', 'GSTComplianceProviderConfiguration', configuration.pk,
+        f"Explicitly approved production {configuration.service} configuration for GSTIN {configuration.registration.gstin}.",
+    )
+    return j(_gst_compliance_provider_configuration_json(configuration))
+
+
+def _gst_turnover_history_json(record):
+    return {
+        'id': record.pk,
+        'pan': record.pan,
+        'financial_year_start': record.financial_year_start,
+        'financial_year_label': f'{record.financial_year_start}-{str(record.financial_year_start + 1)[-2:]}',
+        'aggregate_turnover': str(record.aggregate_turnover),
+        'source_reference': record.source_reference,
+        'verification_status': 'verified' if record.verified_at else 'unverified',
+        'entered_by': record.entered_by.get_full_name() or record.entered_by.username,
+        'verified_by': (
+            record.verified_by.get_full_name() or record.verified_by.username
+            if record.verified_by_id else ''
+        ),
+        'verified_at': record.verified_at.isoformat() if record.verified_at else None,
+    }
+
+
+@api_view
+def gst_aggregate_turnover_history_view(request):
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An active organization is required to manage PAN turnover history.')
+
+    if request.method == 'GET':
+        records = GSTAggregateTurnoverHistory.objects.filter(
+            organization=org
+        ).select_related('entered_by', 'verified_by')
+        today = timezone.localdate()
+        current_fy_start = today.year if today.month >= 4 else today.year - 1
+        return j({
+            'records': [_gst_turnover_history_json(record) for record in records],
+            'latest_completed_financial_year': current_fy_start - 1,
+        })
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+
+    data = body(request)
+    registration_id = data.get('registration_id')
+    if not str(registration_id or '').isdigit():
+        raise ApiError(400, 'Select an active GST registration to identify its PAN.')
+    registration = GSTRegistration.objects.filter(
+        pk=int(registration_id), organization=org, active=True
+    ).first()
+    if not registration:
+        raise ApiError(404, 'Active GST registration not found for this organization.')
+    pan = registration.gstin[2:12]
+
+    year = data.get('financial_year_start')
+    if isinstance(year, bool) or not str(year or '').isdigit():
+        raise ApiError(400, 'financial_year_start must be a four-digit year.')
+    year = int(year)
+    today = timezone.localdate()
+    current_fy_start = today.year if today.month >= 4 else today.year - 1
+    if year < 2017 or year >= current_fy_start:
+        raise ApiError(400, 'Enter a completed financial year from FY 2017-18 onward.')
+
+    raw_amount = data.get('aggregate_turnover')
+    try:
+        amount = Decimal(str(raw_amount))
+        if not amount.is_finite() or amount < 0:
+            raise InvalidOperation
+        amount = amount.quantize(Decimal('0.01'))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ApiError(400, 'aggregate_turnover must be a non-negative decimal amount.')
+    source_reference = data.get('source_reference')
+    if not isinstance(source_reference, str) or not source_reference.strip() or len(source_reference) > 255:
+        raise ApiError(400, 'Provide a source reference no longer than 255 characters.')
+
+    with transaction.atomic():
+        record, created = GSTAggregateTurnoverHistory.objects.select_for_update().get_or_create(
+            organization=org,
+            pan=pan,
+            financial_year_start=year,
+            defaults={
+                'aggregate_turnover': amount,
+                'source_reference': source_reference.strip(),
+                'entered_by': request.user,
+            },
+        )
+        if not created:
+            if record.verified_at:
+                raise ApiError(409, 'Verified PAN turnover history cannot be changed; contact an administrator to correct it.')
+            record.aggregate_turnover = amount
+            record.source_reference = source_reference.strip()
+            record.entered_by = request.user
+            record.save(update_fields=[
+                'aggregate_turnover', 'source_reference', 'entered_by', 'updated_at',
+            ])
+
+    services.log_audit(
+        request.user, 'create' if created else 'update',
+        'GSTAggregateTurnoverHistory', record.pk,
+        f"{'Recorded' if created else 'Updated'} PAN-level aggregate turnover for FY {year}-{str(year + 1)[-2:]}.",
+    )
+    return j(_gst_turnover_history_json(record), 201 if created else 200)
+
+
+@api_view
+def gst_aggregate_turnover_history_verify_view(request, record_id):
+    if request.method != 'POST':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(request, allowed_roles=[UserProfile.ADMIN, UserProfile.ACCOUNTANT])
+    org = get_user_org(request.user, request)
+    record = GSTAggregateTurnoverHistory.objects.filter(
+        pk=record_id, organization=org
+    ).select_related('entered_by', 'verified_by').first()
+    if not record:
+        raise ApiError(404, 'PAN turnover history record not found.')
+    if record.verified_at:
+        return j(_gst_turnover_history_json(record))
+    if record.entered_by_id == request.user.pk:
+        raise ApiError(409, 'A different administrator or accountant must verify this turnover history.')
+    record.verified_by = request.user
+    record.verified_at = timezone.now()
+    record.full_clean()
+    record.save(update_fields=['verified_by', 'verified_at', 'updated_at'])
+    services.log_audit(
+        request.user, 'verify', 'GSTAggregateTurnoverHistory', record.pk,
+        f"Verified PAN-level aggregate turnover for FY {record.financial_year_start}-{str(record.financial_year_start + 1)[-2:]}.",
+    )
+    return j(_gst_turnover_history_json(record))
+
+
+@api_view
+def gst_einvoice_applicability_view(request, invoice_id):
+    if request.method != 'GET':
+        raise ApiError(405, 'Method not allowed.')
+    check_permission(request, resource_name='invoices', action_name='view')
+    org = get_user_org(request.user, request)
+    if not org:
+        raise ApiError(400, 'An active organization is required for e-Invoice applicability.')
+    invoice = Invoice.objects.filter(
+        pk=invoice_id, organization=org
+    ).select_related('customer', 'business_location').first()
+    if not invoice:
+        raise ApiError(404, 'Invoice not found.')
+    if invoice.status == 'void':
+        raise ApiError(409, 'Voided invoices cannot be assessed for e-Invoice generation.')
+
+    supplier_gstin = (
+        invoice.business_location.gstin
+        if invoice.business_location_id and invoice.business_location.gstin
+        else org.gstin
+    )
+    registration = GSTRegistration.objects.filter(
+        organization=org, gstin=supplier_gstin, active=True
+    ).first() if supplier_gstin else None
+    if not registration:
+        return j({
+            'status': 'review_required',
+            'reason': 'An active supplier GST registration must be associated with the invoice branch.',
+            'rule_version': 'cgst-rule-48-4-2026-12-review',
+            'statutory_verification': 'pending_primary_source_review',
+            'source_references': [
+                'https://einvoice.gst.gov.in/',
+                'CGST Rules, Rule 48(4), and applicable CBIC notifications.',
+            ],
+        })
+
+    customer_gstin = (invoice.customer.gstin or '').strip().upper()
+    if customer_gstin:
+        recipient_type = 'b2b' if gstin_check_digit_is_valid(customer_gstin) else 'unknown'
+    else:
+        recipient_type = 'b2c' if invoice.customer.customer_type == 'individual' else 'unknown'
+
+    financial_year_start = invoice.date.year if invoice.date.month >= 4 else invoice.date.year - 1
+    turnover_records = GSTAggregateTurnoverHistory.objects.filter(
+        organization=org,
+        pan=registration.gstin[2:12],
+        verified_at__isnull=False,
+        financial_year_start__lt=financial_year_start,
+    )
+    history = [
+        {
+            'financial_year_start': record.financial_year_start,
+            'aggregate_turnover': str(record.aggregate_turnover),
+        }
+        for record in turnover_records
+    ]
+    recorded_years = {record['financial_year_start'] for record in history}
+    complete_history = all(
+        year in recorded_years for year in range(2017, financial_year_start)
+    )
+    result = evaluate_einvoice_applicability(
+        document_date=invoice.date,
+        document_type='invoice',
+        recipient_type=recipient_type,
+        pan_turnover_history=history,
+        turnover_history_complete=complete_history,
+        supplier_registered=registration.registration_type == GSTRegistration.REGULAR,
+        today=timezone.localdate(),
+    )
+    if invoice.status == 'draft' and result['status'] == 'applicable':
+        result.update(
+            status='review_required',
+            reason='Draft invoices cannot receive an IRN. Finalize the accounting document before statutory submission.',
+        )
+    return j({
+        **result,
+        'invoice_id': invoice.pk,
+        'invoice_number': invoice.number,
+        'registration_id': registration.pk,
+        'gstin': registration.gstin,
+        'turnover_history_complete': complete_history,
+    })
+
+
 @api_view
 def einvoice_generate_view(request, inv_id):
     if request.method != 'POST':
@@ -24408,6 +24870,11 @@ def settings_organization_view(request):
     general_settings_update = data.get('general_settings')
     if isinstance(general_settings_update, dict) and 'enterprise_preferences' in general_settings_update:
         raise ApiError(400, 'Update enterprise preferences through their organization-scoped settings endpoint.')
+    if has_legacy_gst_credentials(general_settings_update):
+        raise ApiError(
+            400,
+            'GST provider credentials cannot be written through general settings. Configure them in GST Compliance settings.',
+        )
 
     for f_name, f_getter in updatable_fields:
         if f_name in data:

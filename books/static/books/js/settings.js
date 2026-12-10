@@ -5370,204 +5370,271 @@ async function renderNotificationsPage(container) {
 // =========================================================================
 
 async function renderEwayBillsPage(container) {
-  let org = {};
-  try { org = await api('/settings/organization/'); } catch(e) { org = APP.org || {}; }
-  const gen = org.general_settings || {};
-  const ewb = gen.eway_bill || {};
-
-  container.innerHTML = `
-    <div class="settings-page-header">
-      <div class="settings-page-header-left">
-        <h1>e-Way Bills</h1>
-        <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Local preferences only. No authorized GSTN/GSP connection or e-Way Bill generation is configured.</p>
-      </div>
-      <div class="settings-page-header-right">
-        <button type="button" class="btn-primary" id="btnSaveEwayBill">Save Changes</button>
-      </div>
-    </div>
-
-    <div class="settings-form-card" style="margin-bottom:18px;">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:12px;">General e-Way Bill Preferences</h3>
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        <label class="custom-checkbox-label">
-          <input type="checkbox" id="ewbEnabled" ${ewb.enabled !== false ? 'checked' : ''}>
-          <span><b>e-Way Bill preference</b> (This setting does not generate or submit e-way bills)</span>
-        </label>
-        <label class="custom-checkbox-label">
-          <input type="checkbox" id="ewbAutoGenerate" ${ewb.auto_generate ? 'checked' : ''}>
-          <span><b>Automatic generation preference</b> (Inactive until an authorized portal integration is configured)</span>
-        </label>
-        <label class="custom-checkbox-label">
-          <input type="checkbox" id="ewbAutoDistance" ${ewb.auto_distance !== false ? 'checked' : ''}>
-          <span><b>Distance preference</b> (Distance is not calculated or applied by this build)</span>
-        </label>
-      </div>
-    </div>
-
-    <div class="settings-form-card" style="margin-bottom:18px;">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:14px;">Consignment Threshold References</h3>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Inter-State Reference Limit (₹)*</label>
-          <input type="number" id="ewbInterThreshold" value="${ewb.inter_state_threshold || 50000}" class="form-control" style="max-width:320px;">
-          <small style="color:#6b7280;">Local reference only; verify current applicability and limits with the GST portal.</small>
-        </div>
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Intra-State Reference Limit (₹)*</label>
-          <input type="number" id="ewbIntraThreshold" value="${ewb.intra_state_threshold || 100000}" class="form-control" style="max-width:320px;">
-          <small style="color:#6b7280;">Local reference only; state-specific applicability is not assessed here.</small>
-        </div>
-      </div>
-    </div>
-
-    <div class="settings-form-card">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:6px;">e-Way Bill Portal Credentials (inactive)</h3>
-      <p style="font-size:12.5px; color:#6b7280; margin-bottom:14px;">No portal connection is configured. Values entered here are stored as organization settings only and are not used to communicate with a government portal.</p>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Portal Username</label>
-          <input type="text" id="ewbUsername" value="${esc(ewb.username || '')}" placeholder="GSP Portal Username" class="form-control">
-        </div>
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Portal Password</label>
-          <input type="password" id="ewbPassword" value="${esc(ewb.password || '')}" placeholder="••••••••••••" class="form-control">
-        </div>
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Client ID</label>
-          <input type="text" id="ewbClientId" value="${esc(ewb.client_id || '')}" placeholder="GSP Client ID" class="form-control">
-        </div>
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Client Secret</label>
-          <input type="password" id="ewbClientSecret" value="${esc(ewb.client_secret || '')}" placeholder="••••••••••••" class="form-control">
-        </div>
-      </div>
-    </div>
-  `;
-
-  container.querySelector('#btnSaveEwayBill').addEventListener('click', async () => {
-    const eway_bill = {
-      enabled: container.querySelector('#ewbEnabled').checked,
-      auto_generate: container.querySelector('#ewbAutoGenerate').checked,
-      auto_distance: container.querySelector('#ewbAutoDistance').checked,
-      inter_state_threshold: parseFloat(container.querySelector('#ewbInterThreshold').value) || 50000,
-      intra_state_threshold: parseFloat(container.querySelector('#ewbIntraThreshold').value) || 100000,
-      username: container.querySelector('#ewbUsername').value.trim(),
-      password: container.querySelector('#ewbPassword').value.trim(),
-      client_id: container.querySelector('#ewbClientId').value.trim(),
-      client_secret: container.querySelector('#ewbClientSecret').value.trim(),
-    };
-    try {
-      const genUpdated = { ...(org.general_settings || {}), eway_bill };
-      await api('/settings/organization/', { method: 'POST', body: { general_settings: genUpdated } });
-      toast('e-Way Bill settings saved successfully.', 'success');
-    } catch(err) {
-      toast(err.message || 'Failed to save e-Way Bill settings.', 'error');
-    }
-  });
+  return renderGSTComplianceProviderPage(container, 'eway_bill');
 }
 
 async function renderEinvoicingPage(container) {
-  let org = {};
-  try { org = await api('/settings/organization/'); } catch(e) { org = APP.org || {}; }
-  const gen = org.general_settings || {};
-  const einv = gen.einvoicing || {};
+  return renderGSTComplianceProviderPage(container, 'einvoice');
+}
+
+async function renderGSTComplianceProviderPage(container, service) {
+  const isEwayBill = service === 'eway_bill';
+  const title = isEwayBill ? 'e-Way Bill' : 'e-Invoice';
+  let settingsData;
+  let providerData;
+  let turnoverData;
+  try {
+    [settingsData, providerData, turnoverData] = await Promise.all([
+      api('/settings/taxes/'),
+      api('/compliance/provider-configurations/'),
+      api('/compliance/turnover-history/'),
+    ]);
+  } catch (error) {
+    container.innerHTML = errBox(error.message || `Unable to load ${title} provider settings.`, true);
+    return;
+  }
+
+  const registrations = (settingsData.gst_registrations || []).filter(registration => registration.active);
+  const providerIds = providerData.available_providers || [];
+  const configurations = (providerData.configurations || []).filter(config => config.service === service);
+  const turnoverRecords = turnoverData.records || [];
+  const turnoverYearOptions = Array.from(
+    { length: Math.max(0, turnoverData.latest_completed_financial_year - 2017 + 1) },
+    (_, index) => 2017 + index,
+  ).map(year => `<option value="${year}">${year}-${String(year + 1).slice(-2)}</option>`).join('');
+  const registrationOptions = registrations.map(registration => (
+    `<option value="${registration.id}">${esc(registration.gstin)}${registration.business_location ? ` · ${esc(registration.business_location)}` : ''}</option>`
+  )).join('');
+  const statusLabel = status => ({
+    not_tested: 'Not tested',
+    passed: 'Connection verified',
+    failed: 'Connection failed',
+    unavailable: 'Adapter unavailable',
+  }[status] || 'Unknown');
 
   container.innerHTML = `
     <div class="settings-page-header">
       <div class="settings-page-header-left">
-        <h1>e-Invoicing Settings</h1>
-        <p style="font-size:13px; color:#6b7280; margin:4px 0 0;">Local e-invoicing preferences only. No Invoice Registration Portal connection, IRN issuance, or signed QR generation is configured.</p>
-      </div>
-      <div class="settings-page-header-right">
-        <button type="button" class="btn-primary" id="btnSaveEinvoice">Save Changes</button>
+        <h1>${title} Provider Configuration</h1>
+        <p style="font-size:13px;color:var(--tx-dim);margin:4px 0 0;">Provider credentials are encrypted server-side and scoped to one GST registration. No government document is created by saving configuration.</p>
       </div>
     </div>
-
-    <div class="settings-form-card" style="margin-bottom:18px;">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:12px;">e-Invoicing Preferences (not verified)</h3>
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        <label class="custom-checkbox-label">
-          <input type="checkbox" id="einvEnabled" ${einv.enabled ? 'checked' : ''}>
-          <span><b>e-Invoicing preference</b> (Does not establish statutory eligibility or enable portal submission)</span>
-        </label>
-        <label class="custom-checkbox-label">
-          <input type="checkbox" id="einvAutoIrn" ${einv.auto_irn ? 'checked' : ''}>
-          <span><b>Automatic IRN preference</b> (Inactive until an authorized IRP integration is configured)</span>
-        </label>
-        <label class="custom-checkbox-label">
-          <input type="checkbox" id="einvEwbTogether" ${einv.ewb_together !== false ? 'checked' : ''}>
-          <span><b>Generate e-Way Bill with e-Invoice preference</b> (Inactive without authorized portal integrations)</span>
-        </label>
-      </div>
+    <div class="info-alert-card" style="margin-bottom:18px;">
+      <b>Production is locked.</b> Use sandbox first. Production remains disabled until an authorized provider adapter is installed, sandbox connectivity succeeds, and an administrator explicitly approves it.
+      ${providerIds.length ? `<div style="margin-top:6px;">Installed adapters: ${providerIds.map(esc).join(', ')}</div>` : '<div style="margin-top:6px;">No authorized provider adapters are installed in this build. Connection tests and submissions will fail closed.</div>'}
     </div>
-
     <div class="settings-form-card" style="margin-bottom:18px;">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:14px;">Eligibility Reference (verify current official criteria)</h3>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+      <h3 style="font-size:15px;font-weight:600;margin-bottom:12px;">Configure ${title} Provider</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;">
         <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Aggregate Annual Turnover Threshold (₹)</label>
-          <select id="einvThreshold" class="form-control" style="max-width:320px;">
-            <option value="5cr" ${einv.threshold === '5cr' ? 'selected' : ''}>₹5 Crore reference (not verified)</option>
-            <option value="10cr" ${einv.threshold === '10cr' ? 'selected' : ''}>₹10 Crore reference (not verified)</option>
-            <option value="20cr" ${einv.threshold === '20cr' ? 'selected' : ''}>₹20 Crore reference (not verified)</option>
-            <option value="voluntary" ${einv.threshold === 'voluntary' ? 'selected' : ''}>Voluntary preference (not eligibility)</option>
+          <label>GST Registration*</label>
+          <select id="gstProviderRegistration" class="form-control" ${registrations.length ? '' : 'disabled'}>
+            ${registrationOptions || '<option value="">Add an active GST registration first</option>'}
           </select>
         </div>
         <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Preferred IRP Portal</label>
-          <select id="einvPortal" class="form-control" style="max-width:320px;">
-            <option value="einvoice1" ${einv.portal === 'einvoice1' ? 'selected' : ''}>NIC IRP Portal 1 (einvoice1.gst.gov.in)</option>
-            <option value="einvoice2" ${einv.portal === 'einvoice2' ? 'selected' : ''}>NIC IRP Portal 2 (einvoice2.gst.gov.in)</option>
-            <option value="cleartax" ${einv.portal === 'cleartax' ? 'selected' : ''}>ClearTax GSP IRP</option>
-            <option value="iris" ${einv.portal === 'iris' ? 'selected' : ''}>IRIS IRP</option>
+          <label>Authorized Provider ID*</label>
+          <input id="gstProviderId" class="form-control" maxlength="60" placeholder="Provider contract identifier" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label>Environment*</label>
+          <select id="gstProviderEnvironment" class="form-control">
+            <option value="sandbox">Sandbox</option>
+            <option value="production">Production (locked until approved)</option>
           </select>
         </div>
+        <div class="form-group"><label>API Username</label><input id="gstProviderUsername" class="form-control" autocomplete="off"></div>
+        <div class="form-group"><label>API Password</label><input id="gstProviderPassword" type="password" class="form-control" autocomplete="new-password"></div>
+        <div class="form-group"><label>Client ID</label><input id="gstProviderClientId" class="form-control" autocomplete="off"></div>
+        <div class="form-group"><label>Client Secret</label><input id="gstProviderClientSecret" type="password" class="form-control" autocomplete="new-password"></div>
+        <div class="form-group"><label>API Key</label><input id="gstProviderApiKey" type="password" class="form-control" autocomplete="new-password"></div>
+        <div class="form-group"><label>API Secret</label><input id="gstProviderApiSecret" type="password" class="form-control" autocomplete="new-password"></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+        <button type="button" class="btn-primary" id="btnSaveGstProvider" ${registrations.length ? '' : 'disabled'}>Save Encrypted Configuration</button>
       </div>
     </div>
-
     <div class="settings-form-card">
-      <h3 style="font-size:15px; font-weight:600; margin-bottom:6px;">IRP Credentials (inactive)</h3>
-      <p style="font-size:12.5px; color:#6b7280; margin-bottom:14px;">No IRP connection is configured. Values entered here are stored as organization settings only and are not used to communicate with a portal.</p>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">API Username</label>
-          <input type="text" id="einvUsername" value="${esc(einv.username || '')}" placeholder="API User" class="form-control">
-        </div>
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">API Password</label>
-          <input type="password" id="einvPassword" value="${esc(einv.password || '')}" placeholder="••••••••••••" class="form-control">
-        </div>
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Client ID</label>
-          <input type="text" id="einvClientId" value="${esc(einv.client_id || '')}" placeholder="Client ID" class="form-control">
-        </div>
-        <div class="form-group">
-          <label style="font-weight:600; font-size:13px;">Client Secret</label>
-          <input type="password" id="einvClientSecret" value="${esc(einv.client_secret || '')}" placeholder="••••••••••••" class="form-control">
-        </div>
+      <h3 style="font-size:15px;font-weight:600;margin-bottom:12px;">${title} Provider History</h3>
+      <div class="table-wrap" style="overflow-x:auto;">
+        <table class="data-table">
+          <thead><tr><th>GSTIN / BRANCH</th><th>PROVIDER</th><th>ENVIRONMENT</th><th>CREDENTIALS</th><th>CONNECTION</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
+          <tbody>
+            ${configurations.length ? configurations.map(config => `
+              <tr>
+                <td><b>${esc(config.gstin)}</b><div class="sub">${esc(config.business_location || 'Organization registration')}</div></td>
+                <td>${esc(config.provider)}</td>
+                <td>${esc(config.environment)}</td>
+                <td>${config.credentials_configured ? 'Configured (write-only)' : 'Not configured'}</td>
+                <td>${esc(statusLabel(config.test_status))}</td>
+                <td>${config.enabled ? 'Enabled' : config.production_approved ? 'Approved' : 'Disabled'}</td>
+                <td style="white-space:nowrap;">
+                  <button type="button" class="btn-outline" data-test-gst-provider="${config.id}">Test Connection</button>
+                  ${config.environment === 'sandbox' && config.test_status === 'passed' && !config.enabled ? `<button type="button" class="btn-outline" data-enable-gst-provider="${config.id}">Enable</button>` : ''}
+                  ${config.environment === 'production' && !config.production_approved ? `<button type="button" class="btn-outline" data-approve-gst-provider="${config.id}">Approve Production</button>` : ''}
+                  <button type="button" class="btn-outline" data-delete-gst-provider="${config.id}">Remove</button>
+                </td>
+              </tr>
+            `).join('') : `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--tx-dim);">No ${esc(title)} provider configurations.</td></tr>`}
+          </tbody>
+        </table>
       </div>
     </div>
+    ${!isEwayBill ? `
+      <div class="settings-form-card" style="margin-top:18px;">
+        <h3 style="font-size:15px;font-weight:600;margin-bottom:6px;">PAN-Level Aggregate Turnover History</h3>
+        <p class="sub" style="margin-bottom:14px;">Enter each completed financial year’s PAN-level turnover from supporting records. A second administrator/accountant must verify each entry; unverified or incomplete history cannot establish non-applicability.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;">
+          <div class="form-group"><label>GST Registration / PAN*</label><select id="gstTurnoverRegistration" class="form-control" ${registrations.length ? '' : 'disabled'}>${registrationOptions}</select></div>
+          <div class="form-group"><label>Financial Year*</label><select id="gstTurnoverYear" class="form-control">${turnoverYearOptions || '<option value="">No completed years available</option>'}</select></div>
+          <div class="form-group"><label>Aggregate Turnover (₹)*</label><input id="gstTurnoverAmount" class="form-control" type="number" min="0" step="0.01"></div>
+          <div class="form-group"><label>Supporting Record Reference*</label><input id="gstTurnoverSource" class="form-control" maxlength="255" placeholder="For example: audited financial statements"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="btn-primary" id="btnSaveGstTurnover" ${registrations.length && turnoverYearOptions ? '' : 'disabled'}>Save Turnover Record</button></div>
+        <div class="table-wrap" style="overflow-x:auto;margin-top:14px;">
+          <table class="data-table">
+            <thead><tr><th>PAN</th><th>FINANCIAL YEAR</th><th>AGGREGATE TURNOVER</th><th>SOURCE</th><th>VERIFICATION</th><th></th></tr></thead>
+            <tbody>${turnoverRecords.length ? turnoverRecords.map(record => `
+              <tr>
+                <td>${esc(record.pan)}</td><td>${esc(record.financial_year_label)}</td>
+                <td>${esc(record.aggregate_turnover)}</td><td>${esc(record.source_reference)}</td>
+                <td>${record.verification_status === 'verified' ? `Verified by ${esc(record.verified_by)}` : `Unverified · entered by ${esc(record.entered_by)}`}</td>
+                <td>${record.verification_status !== 'verified' ? `<button type="button" class="btn-outline" data-verify-turnover="${record.id}">Verify</button>` : ''}</td>
+              </tr>
+            `).join('') : '<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--tx-dim);">No turnover history has been recorded.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
   `;
 
-  container.querySelector('#btnSaveEinvoice').addEventListener('click', async () => {
-    const einvoicing = {
-      enabled: container.querySelector('#einvEnabled').checked,
-      auto_irn: container.querySelector('#einvAutoIrn').checked,
-      ewb_together: container.querySelector('#einvEwbTogether').checked,
-      threshold: container.querySelector('#einvThreshold').value,
-      portal: container.querySelector('#einvPortal').value,
-      username: container.querySelector('#einvUsername').value.trim(),
-      password: container.querySelector('#einvPassword').value.trim(),
-      client_id: container.querySelector('#einvClientId').value.trim(),
-      client_secret: container.querySelector('#einvClientSecret').value.trim(),
-    };
+  const credentialFields = [
+    ['api_username', 'gstProviderUsername'],
+    ['api_password', 'gstProviderPassword'],
+    ['client_id', 'gstProviderClientId'],
+    ['client_secret', 'gstProviderClientSecret'],
+    ['api_key', 'gstProviderApiKey'],
+    ['api_secret', 'gstProviderApiSecret'],
+  ];
+  container.querySelector('#btnSaveGstProvider').addEventListener('click', async () => {
+    const credentials = Object.fromEntries(credentialFields
+      .map(([key, id]) => [key, container.querySelector(`#${id}`).value.trim()])
+      .filter(([, value]) => value));
     try {
-      const genUpdated = { ...(org.general_settings || {}), einvoicing };
-      await api('/settings/organization/', { method: 'POST', body: { general_settings: genUpdated } });
-      toast('e-Invoicing settings saved successfully.', 'success');
-    } catch(err) {
-      toast(err.message || 'Failed to save e-Invoicing settings.', 'error');
+      await api('/compliance/provider-configurations/', {
+        method: 'POST',
+        body: {
+          registration_id: container.querySelector('#gstProviderRegistration').value,
+          service,
+          provider: container.querySelector('#gstProviderId').value.trim(),
+          environment: container.querySelector('#gstProviderEnvironment').value,
+          credentials,
+          enabled: false,
+        },
+      });
+      toast('Provider configuration encrypted and saved. No government document was submitted.', 'success');
+      renderGSTComplianceProviderPage(container, service);
+    } catch (error) {
+      toast(error.message || 'Provider configuration could not be saved.', 'error');
     }
+  });
+
+  container.querySelectorAll('[data-test-gst-provider]').forEach(button => {
+    button.addEventListener('click', async () => {
+      try {
+        await api(`/compliance/provider-configurations/${button.dataset.testGstProvider}/test/`, {
+          method: 'POST', body: {},
+        });
+        toast('Provider connection verified.', 'success');
+        renderGSTComplianceProviderPage(container, service);
+      } catch (error) {
+        toast(error.message || 'Provider connection test failed.', 'error');
+        renderGSTComplianceProviderPage(container, service);
+      }
+    });
+  });
+  container.querySelectorAll('[data-enable-gst-provider]').forEach(button => {
+    button.addEventListener('click', async () => {
+      const config = configurations.find(item => item.id === Number(button.dataset.enableGstProvider));
+      try {
+        await api('/compliance/provider-configurations/', {
+          method: 'POST',
+          body: {
+            registration_id: config.registration_id,
+            service,
+            provider: config.provider,
+            environment: config.environment,
+            enabled: true,
+          },
+        });
+        toast('Sandbox provider configuration enabled.', 'success');
+        renderGSTComplianceProviderPage(container, service);
+      } catch (error) {
+        toast(error.message || 'Provider configuration could not be enabled.', 'error');
+      }
+    });
+  });
+  container.querySelectorAll('[data-approve-gst-provider]').forEach(button => {
+    button.addEventListener('click', async () => {
+      if (!window.confirm('Approve this provider for production submissions? This does not submit a tax document.')) return;
+      try {
+        await api(`/compliance/provider-configurations/${button.dataset.approveGstProvider}/production-approval/`, {
+          method: 'POST', body: { confirm: true },
+        });
+        toast('Production provider explicitly approved.', 'success');
+        renderGSTComplianceProviderPage(container, service);
+      } catch (error) {
+        toast(error.message || 'Production approval was not completed.', 'error');
+      }
+    });
+  });
+  container.querySelectorAll('[data-delete-gst-provider]').forEach(button => {
+    button.addEventListener('click', async () => {
+      if (!window.confirm('Remove this encrypted provider configuration?')) return;
+      try {
+        await api(`/compliance/provider-configurations/${button.dataset.deleteGstProvider}/`, {
+          method: 'DELETE',
+        });
+        toast('Provider configuration removed.', 'success');
+        renderGSTComplianceProviderPage(container, service);
+      } catch (error) {
+        toast(error.message || 'Provider configuration could not be removed.', 'error');
+      }
+    });
+  });
+  const saveTurnover = container.querySelector('#btnSaveGstTurnover');
+  if (saveTurnover) {
+    saveTurnover.addEventListener('click', async () => {
+      try {
+        await api('/compliance/turnover-history/', {
+          method: 'POST',
+          body: {
+            registration_id: container.querySelector('#gstTurnoverRegistration').value,
+            financial_year_start: container.querySelector('#gstTurnoverYear').value,
+            aggregate_turnover: container.querySelector('#gstTurnoverAmount').value,
+            source_reference: container.querySelector('#gstTurnoverSource').value.trim(),
+          },
+        });
+        toast('Turnover record saved as unverified. A different administrator/accountant must verify it.', 'success');
+        renderGSTComplianceProviderPage(container, service);
+      } catch (error) {
+        toast(error.message || 'Turnover record could not be saved.', 'error');
+      }
+    });
+  }
+  container.querySelectorAll('[data-verify-turnover]').forEach(button => {
+    button.addEventListener('click', async () => {
+      if (!window.confirm('Verify this PAN-level turnover record against its supporting source?')) return;
+      try {
+        await api(`/compliance/turnover-history/${button.dataset.verifyTurnover}/verify/`, {
+          method: 'POST', body: {},
+        });
+        toast('Turnover history verified.', 'success');
+        renderGSTComplianceProviderPage(container, service);
+      } catch (error) {
+        toast(error.message || 'Turnover record could not be verified.', 'error');
+      }
+    });
   });
 }
 

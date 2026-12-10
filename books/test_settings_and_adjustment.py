@@ -213,7 +213,7 @@ class SettingsAndAdjustmentTests(TestCase):
         payload = {
             'opening_cash': 25000.50,
             'general_settings': {
-                'eway_bill': {'enabled': True, 'inter_state_threshold': 50000, 'username': 'ewb_user'},
+                'eway_bill': {'enabled': True, 'inter_state_threshold': 50000},
                 'einvoicing': {'enabled': True, 'threshold': '5cr', 'portal': 'einvoice1'},
                 'msme': {'registered': True, 'udyam_number': 'UDYAM-MH-01-0012345', 'enterprise_type': 'small'},
                 'opening_balances': {'migration_date': '2026-04-01', 'is_locked': False}
@@ -225,7 +225,7 @@ class SettingsAndAdjustmentTests(TestCase):
         self.assertEqual(self.org.opening_cash, Decimal('25000.50'))
         gen = self.org.general_settings
         self.assertTrue(gen.get('eway_bill', {}).get('enabled'))
-        self.assertEqual(gen.get('eway_bill', {}).get('username'), 'ewb_user')
+        self.assertNotIn('username', gen.get('eway_bill', {}))
         self.assertTrue(gen.get('einvoicing', {}).get('enabled'))
         self.assertEqual(gen.get('msme', {}).get('udyam_number'), 'UDYAM-MH-01-0012345')
         self.assertEqual(gen.get('opening_balances', {}).get('migration_date'), '2026-04-01')
