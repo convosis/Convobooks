@@ -15151,6 +15151,40 @@ function transactionItemRowData(row) {
   };
 }
 
+function transactionDiscountPreview(row, discountType, discountValue) {
+  const parseScaled = (value, scale) => {
+    const text = String(value ?? '').trim();
+    if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+    const [whole, fraction = ''] = text.split('.');
+    const digits = String(scale).length - 1;
+    if (fraction.length > digits) return null;
+    return BigInt(whole) * BigInt(scale) + BigInt((fraction + '0'.repeat(digits)).slice(0, digits) || '0');
+  };
+  const roundDivide = (numerator, denominator) => (numerator + denominator / 2n) / denominator;
+  const quantityMilli = parseScaled(row.querySelector('.l-qty')?.value || '0', 1000);
+  const rateCents = parseScaled(row.querySelector('.l-rate')?.value || '0', 100);
+  const value = parseScaled(discountValue, discountType === 'amount' ? 100 : 100);
+  if (quantityMilli === null || rateCents === null || value === null) return null;
+  const grossCents = roundDivide(quantityMilli * rateCents, 1000n);
+  const discountCents = discountType === 'amount'
+    ? value
+    : roundDivide(grossCents * value, 10000n);
+  return {
+    grossCents,
+    valueCents: value,
+    discountCents: discountCents > grossCents ? grossCents : discountCents,
+    netCents: grossCents - (discountCents > grossCents ? grossCents : discountCents)
+  };
+}
+
+function formatTransactionDiscountCents(cents) {
+  const absolute = cents < 0n ? -cents : cents;
+  const whole = absolute / 100n;
+  const fraction = String(absolute % 100n).padStart(2, '0');
+  const formattedWhole = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(whole);
+  return `${cents < 0n ? '-' : ''}₹${formattedWhole}.${fraction}`;
+}
+
 function ensureTransactionItemToolsStyles() {
   if (document.getElementById('transaction-item-tools-styles')) return;
   const style = document.createElement('style');
@@ -15173,6 +15207,15 @@ function ensureTransactionItemToolsStyles() {
     .txn-row-menu button:hover,.txn-row-menu button:focus-visible{background:var(--bg-hover,#f1f5f9)}
     .txn-row-menu button i{width:15px;color:var(--tx-muted,#64748b);text-align:center}
     .txn-row-menu .txn-row-menu-danger{color:#dc2626}
+    .txn-discount-editor{display:flex;flex-direction:column;gap:12px}
+    .txn-discount-field{display:grid;grid-template-columns:145px minmax(0,1fr);align-items:center;gap:10px;font-size:12px;font-weight:600}
+    .txn-discount-field select,.txn-discount-field input{width:100%;min-width:0;height:36px;box-sizing:border-box;padding:6px 9px;border:1px solid var(--bd,#cbd5e1);border-radius:7px;background:var(--bg-card,#fff);color:var(--tx,#0f172a);font:inherit;font-weight:400}
+    .txn-discount-summary{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--bd,#e2e8f0);border-radius:8px;background:var(--bg-hover,#f8fafc);font-size:12px}
+    .txn-discount-summary>div:not(.txn-discount-error){display:flex;justify-content:space-between;gap:12px}
+    .txn-discount-error{color:#b91c1c;font-size:11px}
+    .txn-discount-actions{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;align-items:center}
+    .txn-discount-actions button{white-space:nowrap}
+    .txn-discount-actions button:disabled{opacity:.5;cursor:not-allowed}
     .txn-item-dialog-backdrop{position:fixed;inset:0;z-index:10090;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,23,42,.42)}
     .txn-item-dialog{width:min(520px,100%);max-height:min(80vh,680px);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--bd,#cbd5e1);border-radius:14px;background:var(--bg-card,#fff);color:var(--tx,#0f172a);box-shadow:0 20px 55px rgba(15,23,42,.25)}
     .txn-item-dialog-header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--bd,#e2e8f0)}
@@ -15266,6 +15309,7 @@ function bindTransactionItemRowTools(tbody, options) {
         ]
       : [
           ['details', 'fa-list', detailsVisible ? 'Hide Additional Information' : 'Show Additional Information'],
+          ['discount', 'fa-percent', 'Discount'],
           ['insert-row', 'fa-plus', 'Insert New Row Below'],
           ['insert-header', 'fa-heading', 'Insert New Header'],
           ['bulk', 'fa-layer-group', 'Insert Items in Bulk'],
@@ -15318,6 +15362,112 @@ function bindTransactionItemRowTools(tbody, options) {
           const label = actionButton.querySelector('span');
           if (label) label.textContent = details.hidden ? 'Show Additional Information' : 'Hide Additional Information';
         }
+      } else if (action === 'discount' && !header) {
+        const discountInput = row.querySelector('.l-disc');
+        const discountTypeInput = row.querySelector('.l-disc-type');
+        if (!discountInput || !discountTypeInput) {
+          toast('Discount cannot be edited for this row.', 'err');
+          return;
+        }
+        const initialType = discountTypeInput.value === 'amount' ? 'amount' : 'percentage';
+        const initialValue = discountInput.value;
+        const dialog = showTransactionItemDialog('Line Discount', `
+          <div class="txn-discount-editor">
+            <label class="txn-discount-field"><span>Discount Type</span>
+              <select data-discount-type aria-label="Discount Type">
+                <option value="percentage" ${initialType === 'percentage' ? 'selected' : ''}>Percentage (%)</option>
+                <option value="amount" ${initialType === 'amount' ? 'selected' : ''}>Fixed Amount (₹)</option>
+              </select>
+            </label>
+            <label class="txn-discount-field"><span>Discount Value</span>
+              <input data-discount-value type="number" min="0" step="0.01" value="${esc(initialValue)}" aria-label="Discount Value">
+            </label>
+            <div class="txn-discount-summary" aria-live="polite">
+              <div><span>Calculated Discount Amount</span><strong data-discount-amount>—</strong></div>
+              <div><span>Amount After Discount</span><strong data-discount-net>—</strong></div>
+              <div class="txn-discount-error" data-discount-error role="alert" hidden></div>
+            </div>
+            <div class="txn-item-dialog-actions txn-discount-actions">
+              <button type="button" data-discount-remove ${Number(initialValue) > 0 ? '' : 'disabled'}>Remove Discount</button>
+              <span></span>
+              <button type="button" data-dialog-close>Cancel</button>
+              <button type="button" class="txn-item-dialog-primary" data-discount-apply>Apply</button>
+            </div>
+          </div>
+        `);
+        const typeSelect = dialog.backdrop.querySelector('[data-discount-type]');
+        const valueInput = dialog.backdrop.querySelector('[data-discount-value]');
+        const discountAmount = dialog.backdrop.querySelector('[data-discount-amount]');
+        const discountNet = dialog.backdrop.querySelector('[data-discount-net]');
+        const errorBox = dialog.backdrop.querySelector('[data-discount-error]');
+        const applyButton = dialog.backdrop.querySelector('[data-discount-apply]');
+        const removeButton = dialog.backdrop.querySelector('[data-discount-remove]');
+        const refreshPreview = () => {
+          const type = typeSelect.value === 'amount' ? 'amount' : 'percentage';
+          const value = valueInput.value.trim();
+          const parsedValue = Number(value);
+          const preview = transactionDiscountPreview(row, type, value);
+          let message = '';
+          if (!value || !Number.isFinite(parsedValue) || parsedValue < 0) {
+            message = 'Enter a valid discount value greater than or equal to zero.';
+          } else if (type === 'percentage' && parsedValue > 100) {
+            message = 'Percentage discount cannot exceed 100%.';
+          } else if (!preview) {
+            message = 'Enter valid quantity, rate and discount values.';
+          } else if (type === 'amount' && preview.valueCents > preview.grossCents) {
+            message = 'Fixed discount cannot exceed the line amount.';
+          }
+          const valid = !message && !!preview;
+          errorBox.textContent = message;
+          errorBox.hidden = !message;
+          applyButton.disabled = !valid;
+          removeButton.disabled = Number(discountInput.value || 0) <= 0;
+          if (preview) {
+            const amountCents = type === 'amount' ? preview.valueCents : preview.discountCents;
+            discountAmount.textContent = formatTransactionDiscountCents(amountCents);
+            discountNet.textContent = formatTransactionDiscountCents(
+              type === 'amount' ? (preview.grossCents - amountCents) : preview.netCents
+            );
+          } else {
+            discountAmount.textContent = '—';
+            discountNet.textContent = '—';
+          }
+        };
+        typeSelect.addEventListener('change', refreshPreview);
+        valueInput.addEventListener('input', refreshPreview);
+        refreshPreview();
+        dialog.backdrop.querySelector('[data-discount-apply]')?.addEventListener('click', () => {
+          if (applyButton.disabled) return;
+          const type = typeSelect.value === 'amount' ? 'amount' : 'percent';
+          discountTypeInput.value = type;
+          discountInput.value = valueInput.value.trim();
+          const cell = discountInput.closest('.disc-cell-wrap');
+          const symbol = cell?.querySelector('.disc-current-symbol');
+          if (symbol) symbol.textContent = type === 'amount' ? '₹' : '%';
+          cell?.querySelectorAll('.disc-opt-btn').forEach(option => {
+            const selected = option.dataset.type === type;
+            option.classList.toggle('active', selected);
+            option.style.background = selected ? '#2563eb' : 'transparent';
+            option.style.color = selected ? '#ffffff' : '#334155';
+          });
+          dialog.close();
+          if (options.onChange) options.onChange();
+        });
+        removeButton.addEventListener('click', () => {
+          discountInput.value = '0';
+          discountTypeInput.value = 'percent';
+          const cell = discountInput.closest('.disc-cell-wrap');
+          const symbol = cell?.querySelector('.disc-current-symbol');
+          if (symbol) symbol.textContent = '%';
+          cell?.querySelectorAll('.disc-opt-btn').forEach(option => {
+            const selected = option.dataset.type === 'percent';
+            option.classList.toggle('active', selected);
+            option.style.background = selected ? '#2563eb' : 'transparent';
+            option.style.color = selected ? '#ffffff' : '#334155';
+          });
+          dialog.close();
+          if (options.onChange) options.onChange();
+        });
       } else if (action === 'insert-row') {
         const inserted = insertAfter(row, options.renderRow({ quantity: 1, rate: 0, gst_rate: 18 }));
         runAfterInsert(inserted);

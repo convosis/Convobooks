@@ -11,6 +11,7 @@ from io import StringIO
 import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
+import unittest
 from unittest.mock import patch
 
 from django.conf import settings
@@ -37,6 +38,47 @@ from books.models import (
 )
 
 User = get_user_model()
+
+
+class LineDiscountCalculationTests(unittest.TestCase):
+    def test_percentage_discount_reduces_tax_exclusive_gst_base_once(self):
+        from books.calc import compute
+
+        lines, totals = compute([{
+            'quantity': Decimal('1'), 'rate': Decimal('1000'),
+            'discount_percent': Decimal('10'), 'gst_rate': Decimal('18'),
+        }], intra=True)
+
+        self.assertEqual(lines[0]['taxable'], Decimal('900.00'))
+        self.assertEqual(lines[0]['line_total'], Decimal('1062.00'))
+        self.assertEqual(totals['cgst'], Decimal('81.00'))
+        self.assertEqual(totals['sgst'], Decimal('81.00'))
+
+    def test_fixed_discount_is_line_total_and_reduces_tax_exclusive_gst_base(self):
+        from books.calc import compute
+
+        lines, _totals = compute([{
+            'quantity': Decimal('1'), 'rate': Decimal('1000'),
+            'discount_type': 'amount', 'discount_amount': Decimal('150'),
+            'gst_rate': Decimal('18'),
+        }], intra=True)
+
+        self.assertEqual(lines[0]['discount_amount'], Decimal('150.00'))
+        self.assertEqual(lines[0]['taxable'], Decimal('850.00'))
+        self.assertEqual(lines[0]['line_total'], Decimal('1003.00'))
+
+    def test_fixed_discount_on_tax_inclusive_line_preserves_discounted_gross(self):
+        from books.calc import compute
+
+        lines, _totals = compute([{
+            'quantity': Decimal('2'), 'rate': Decimal('1180'),
+            'discount_type': 'amount', 'discount_amount': Decimal('236'),
+            'gst_rate': Decimal('18'),
+        }], intra=False, is_tax_inclusive=True)
+
+        self.assertEqual(lines[0]['taxable'], Decimal('1800.00'))
+        self.assertEqual(lines[0]['tax_amount'], Decimal('324.00'))
+        self.assertEqual(lines[0]['line_total'], Decimal('2124.00'))
 
 class BaseAccountingTestCase(TestCase):
     def setUp(self):
