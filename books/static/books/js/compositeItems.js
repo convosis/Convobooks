@@ -27,7 +27,7 @@ function compositeNumber(value) {
 
 function compositeDateTime(value) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value || '') : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? String(value || '') : formatDateTime(date);
 }
 
 async function compositeFetchAll(path) {

@@ -4831,9 +4831,7 @@ async function renderGeneralSettingsPage(container) {
         <div class="form-group">
           <label>Date Format</label>
           <select id="genDateFormat" class="form-control">
-            <option value="dd/MM/yyyy" ${g.date_format === 'dd/MM/yyyy' ? 'selected' : ''}>dd/MM/yyyy (e.g. 06/11/2026)</option>
-            <option value="MM/dd/yyyy" ${g.date_format === 'MM/dd/yyyy' ? 'selected' : ''}>MM/dd/yyyy (e.g. 11/06/2026)</option>
-            <option value="yyyy-MM-dd" ${g.date_format === 'yyyy-MM-dd' ? 'selected' : ''}>yyyy-MM-dd (e.g. 2026-11-06)</option>
+            <option value="dd/MM/yyyy" selected>DD/MM/YYYY (e.g. 06/11/2026)</option>
           </select>
         </div>
         <div class="form-group">

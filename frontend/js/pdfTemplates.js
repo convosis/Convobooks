@@ -548,9 +548,7 @@ window.renderPdfTemplatesPage = async function renderPdfTemplatesPage(container)
   const themeRecentKey = 'pdf-template-recent-themes';
 
   function displayDate(value) {
-    if (!value) return '—';
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString();
+    return fd(value);
   }
 
   async function loadTemplates() {

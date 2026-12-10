@@ -58,9 +58,9 @@ def _insert_detail_rows(sheet, start_row, count, style_row):
 
 def _set_company_and_period(workbook, org, as_of, start, end):
     company = (getattr(org, 'name', '') or getattr(org, 'display_name', '') or 'Organization').strip()
-    period_text = f'{end.strftime("%d %B %Y")}'
+    period_text = end.strftime('%d/%m/%Y')
     if hasattr(start, 'strftime'):
-        start_text = start.strftime('%d %B %Y')
+        start_text = start.strftime('%d/%m/%Y')
     else:
         start_text = str(start)
     workbook['Trial Balance']['A1'] = company

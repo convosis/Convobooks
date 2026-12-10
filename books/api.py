@@ -622,12 +622,44 @@ def _apply_report_listing(request, data):
 def _flatten_report_row(row):
     return {str(key): value for key, value in row.items()}
 
+def _report_export_date(value):
+    """Return a date/datetime for recognized ISO report values, else None."""
+    if isinstance(value, datetime.datetime):
+        if timezone.is_aware(value):
+            return timezone.localtime(value).replace(tzinfo=None)
+        return value
+    if isinstance(value, datetime.date):
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', text):
+        try:
+            return datetime.date.fromisoformat(text)
+        except ValueError:
+            return None
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?', text):
+        try:
+            parsed = datetime.datetime.fromisoformat(text.replace('Z', '+00:00'))
+            if timezone.is_aware(parsed):
+                parsed = timezone.localtime(parsed).replace(tzinfo=None)
+            return parsed
+        except ValueError:
+            return None
+    return None
+
+def _report_export_csv_value(value):
+    parsed = _report_export_date(value)
+    if isinstance(parsed, datetime.datetime):
+        return parsed.strftime('%d/%m/%Y %H:%M')
+    if isinstance(parsed, datetime.date):
+        return parsed.strftime('%d/%m/%Y')
+    return str(value) if isinstance(value, (Decimal, datetime.date, datetime.datetime)) else value
+
 def _excel_report_value(value):
     if isinstance(value, (dict, list, tuple)):
         return json.dumps(value, cls=DjangoJSONEncoder, ensure_ascii=False)
-    if isinstance(value, (Decimal, datetime.date, datetime.datetime)):
-        return str(value)
-    return value
+    return _report_export_date(value) or value
 
 def _report_export_response(request, name, data):
     export_format = (request.GET.get('export') or '').lower()
@@ -644,7 +676,7 @@ def _report_export_response(request, name, data):
         writer = csv.DictWriter(output, fieldnames=columns)
         writer.writeheader()
         for row in rows:
-            writer.writerow({key: str(value) if isinstance(value, (Decimal, datetime.date, datetime.datetime)) else value
+            writer.writerow({key: _report_export_csv_value(value)
                              for key, value in _flatten_report_row(row).items()})
         response = HttpResponse(output.getvalue(), content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = f'attachment; filename="{name}.csv"'
@@ -661,6 +693,11 @@ def _report_export_response(request, name, data):
         sheet.append(columns)
         for row in rows:
             sheet.append([_excel_report_value(row.get(column)) for column in columns])
+            for cell in sheet[sheet.max_row]:
+                if isinstance(cell.value, datetime.datetime):
+                    cell.number_format = 'dd/mm/yyyy hh:mm'
+                elif isinstance(cell.value, datetime.date):
+                    cell.number_format = 'dd/mm/yyyy'
         output = io.BytesIO()
         workbook.save(output)
         response = HttpResponse(
@@ -682,7 +719,7 @@ def _report_export_response(request, name, data):
     styles = getSampleStyleSheet()
     elements = [Paragraph(name.replace('-', ' ').title(), styles['Title'])]
     table_data = [columns]
-    table_data.extend([[str(row.get(column, '')) for column in columns] for row in rows])
+    table_data.extend([[_report_export_csv_value(row.get(column, '')) for column in columns] for row in rows])
     table = Table(table_data, repeatRows=1)
     table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#334155')),

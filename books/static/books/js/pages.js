@@ -2157,7 +2157,7 @@ async function openPaymentHistoryDrawer(payment) {
     );
     drawer.body.innerHTML = logs.length ? logs.map(log => `
       <div class="pr-history-row">
-        <div class="pr-history-meta"><span>${esc(log.username || 'System')} · ${esc(log.action || '')}</span><span>${esc(new Date(log.timestamp).toLocaleString())}</span></div>
+        <div class="pr-history-meta"><span>${esc(log.username || 'System')} · ${esc(log.action || '')}</span><span>${esc(formatDateTime(log.timestamp))}</span></div>
         <div style="font-size:12px;">${esc(log.summary || '')}</div>
       </div>`).join('') : '<div class="pr-empty">No payment history is available.</div>';
   } catch (error) {
@@ -13996,11 +13996,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
 }
 
 function fmtBankDate(dStr) {
-  if (!dStr) return '—';
-  if (dStr.includes('/')) return dStr;
-  const parts = dStr.split('-');
-  if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
-  return dStr;
+  return fd(dStr);
 }
 
 async function bankingDashboardPage(root) { return renderBankingModule(root, 'dashboard'); }
@@ -14976,7 +14972,7 @@ function reportsCenterPage(root) {
       ? '<tr><th>Report Name</th><th>Created By</th><th>Last Visited</th></tr>'
       : '<tr><th>Report Name</th><th>Report Category</th><th>Created By</th><th>Last Visited</th></tr>';
     rows.innerHTML = visible.length
-      ? visible.map(report => `<tr><td><div class="reports-catalog-name"><button type="button" class="reports-favorite-toggle${report.is_favorite ? ' is-favorite' : ''}" data-report-favorite="${esc(report.key)}" aria-label="${report.is_favorite ? 'Remove' : 'Add'} ${esc(report.name)} ${report.is_favorite ? 'from' : 'to'} Favorites" aria-pressed="${!!report.is_favorite}" title="${report.is_favorite ? 'Remove from Favorites' : 'Mark as Favorite'}"${pendingFavoriteKeys.has(report.key) ? ' disabled' : ''}><i class="${report.is_favorite ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></div></td>${activityView ? '' : `<td>${esc(report.category)}</td>`}<td>${esc(report.created_by || 'System Generated')}</td><td>${report.last_visited ? esc(new Date(report.last_visited).toLocaleString()) : '—'}</td></tr>`).join('')
+      ? visible.map(report => `<tr><td><div class="reports-catalog-name"><button type="button" class="reports-favorite-toggle${report.is_favorite ? ' is-favorite' : ''}" data-report-favorite="${esc(report.key)}" aria-label="${report.is_favorite ? 'Remove' : 'Add'} ${esc(report.name)} ${report.is_favorite ? 'from' : 'to'} Favorites" aria-pressed="${!!report.is_favorite}" title="${report.is_favorite ? 'Remove from Favorites' : 'Mark as Favorite'}"${pendingFavoriteKeys.has(report.key) ? ' disabled' : ''}><i class="${report.is_favorite ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></div></td>${activityView ? '' : `<td>${esc(report.category)}</td>`}<td>${esc(report.created_by || 'System Generated')}</td><td>${report.last_visited ? esc(formatDateTime(report.last_visited)) : '—'}</td></tr>`).join('')
       : `<tr><td colspan="${activityView ? 3 : 4}" class="empty">${isFavoritesView ? (query ? 'No favorite reports match this search.' : 'No reports have been added to Favorites yet.') : 'No enabled reports match this search.'}</td></tr>`;
     root.querySelectorAll('[data-report-nav]').forEach(button => {
       button.classList.toggle('p', button.dataset.reportNav === (isFavoritesView ? 'favorites' : 'home'));
@@ -15271,19 +15267,11 @@ async function activityReportPage(root, reportKey, title) {
   }
   function formatActivityDate(value) {
     if (!value) return '—';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return esc(value);
     const timeZoneMatch = (APP.org?.time_zone || '').match(/\(([^()]+\/[^()]+)\)\s*$/);
-    const options = { dateStyle: 'short', timeStyle: 'short' };
-    if (timeZoneMatch) options.timeZone = timeZoneMatch[1];
-    return esc(date.toLocaleString(undefined, options));
+    return esc(formatDateTime(value, timeZoneMatch ? { timeZone: timeZoneMatch[1] } : {}));
   }
   function formatPeriodDate(value) {
-    if (!value) return '';
-    const date = new Date(`${value}T00:00:00Z`);
-    return Number.isNaN(date.getTime())
-      ? esc(value)
-      : esc(date.toLocaleDateString(undefined, { timeZone: 'UTC' }));
+    return value ? esc(fd(value)) : '';
   }
   function rangeParams(sourceState = state) {
     const params = new URLSearchParams({ range: sourceState.range || 'this_month' });
