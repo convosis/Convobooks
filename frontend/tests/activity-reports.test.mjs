@@ -48,6 +48,13 @@ for (const asset of assets) {
     assert.match(renderer, /class="activity-report-filter-controls" data-filter-panel hidden/);
     assert.match(renderer, /Date Range/);
     assert.match(renderer, /data-customize-columns/);
+    assert.match(renderer, /data-search-available-columns/);
+    assert.match(renderer, /data-add-columns/);
+    assert.match(renderer, /data-move-column-up/);
+    assert.match(renderer, /data-print-preferences/);
+    assert.match(renderer, /data-export="xls"/);
+    assert.match(renderer, /filterOptions\.user_statuses/);
+    assert.match(renderer, /draftFilters/);
     assert.ok(renderer.includes('reports/${reportKey}/?${params.toString()}'));
     assert.match(renderer, /response\.availability === 'unavailable'/);
     assert.match(renderer, /reports\/audit-trail\//);

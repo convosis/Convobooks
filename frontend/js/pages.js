@@ -11418,6 +11418,7 @@ async function activityReportPage(root, reportKey, title) {
     page: 1,
   };
   APP.activityReportState[reportKey] = state;
+  let draftFilters = (state.filters || []).map(filter => ({ ...filter }));
   let generation = 0;
   const isAuditReport = reportKey === 'activity-logs-audit-trail';
   const hasDataSource = !['customer-reviews', 'api-usage', 'pending-inventory-valuations'].includes(reportKey);
@@ -11437,9 +11438,16 @@ async function activityReportPage(root, reportKey, title) {
     ['previous_month', 'Previous Month'], ['previous_quarter', 'Previous Quarter'],
     ['previous_year', 'Previous Year'], ['custom', 'Custom'],
   ];
-  const selectedColumns = () => definition.columns.filter(column => state.columns.includes(column[0]));
+  const selectedColumns = (columnKeys = state.columns) => columnKeys
+    .map(key => definition.columns.find(column => column[0] === key))
+    .filter(Boolean);
   const rangeSelect = (id, value) => `<select class="in" id="${id}" style="max-width:230px;">${rangeOptions.map(([key, label]) => `<option value="${key}"${key === value ? ' selected' : ''}>${label}</option>`).join('')}</select>`;
-  const customRangeInputs = (prefix) => `<div data-custom-range="${prefix}" style="display:${state.range === 'custom' ? 'flex' : 'none'};gap:8px;align-items:end;flex-wrap:wrap;"><label class="activity-filter-field">From<input class="in" type="date" id="${prefix}-start" value="${esc(state.start)}"></label><label class="activity-filter-field">To<input class="in" type="date" id="${prefix}-end" value="${esc(state.end)}"></label></div>`;
+  const customRangeInputs = (prefix, range = state.range, start = state.start, end = state.end) => `<div data-custom-range="${prefix}" style="display:${range === 'custom' ? 'flex' : 'none'};gap:8px;align-items:end;flex-wrap:wrap;"><label class="activity-filter-field">From<input class="in" type="date" id="${prefix}-start" value="${esc(start)}"></label><label class="activity-filter-field">To<input class="in" type="date" id="${prefix}-end" value="${esc(end)}"></label></div>`;
+  const exportOptions = reportKey === 'system-mails'
+    ? '<button type="button" class="btn" data-export="pdf">PDF</button>'
+    : isAuditReport
+      ? '<button type="button" class="btn" data-export="pdf">PDF</button><button type="button" class="btn" data-export="xls">XLS (Microsoft Excel 1997-2004 Compatible)</button><button type="button" class="btn" data-export="xlsx">XLSX (Microsoft Excel)</button><button type="button" class="btn" data-export="csv">CSV (Comma Separated Value)</button>'
+      : '<button type="button" class="btn" data-export="pdf">PDF</button><button type="button" class="btn" data-export="xlsx">XLSX (Microsoft Excel)</button><button type="button" class="btn" data-export="csv">CSV (Comma Separated Value)</button>';
 
   root.innerHTML = `
     <section class="activity-report-page">
@@ -11448,16 +11456,18 @@ async function activityReportPage(root, reportKey, title) {
         <div style="min-width:170px;flex:1;">
           <a href="#/reports" style="color:var(--tx-muted);text-decoration:none;">Activity</a>
           <h1 style="font-size:17px;margin:2px 0 0;">${esc(title)}</h1>
+          <span data-report-period class="sub"></span>
         </div>
         <button type="button" class="btn" data-customize-report><i class="fa-solid fa-sliders"></i><span class="activity-action-label"> Customize</span></button>
         <button type="button" class="btn" disabled title="Report scheduling is unavailable until a secure scheduled-report service is configured"><i class="fa-regular fa-clock"></i><span class="activity-action-label"> Schedule</span></button>
         <div style="position:relative;">
           <button type="button" class="btn" data-export-toggle${hasDataSource ? '' : ' disabled'}><i class="fa-solid fa-download"></i> Export <i class="fa-solid fa-chevron-down"></i></button>
           <div class="activity-export-menu card" data-export-menu hidden style="position:absolute;right:0;top:calc(100% + 6px);z-index:8;min-width:180px;padding:6px;">
-            <button type="button" class="btn" data-export="pdf" style="width:100%;text-align:left;">PDF</button>
-            <button type="button" class="btn" data-export="xlsx" style="width:100%;text-align:left;">XLSX (Microsoft Excel)</button>
-            <button type="button" class="btn" data-export="csv" style="width:100%;text-align:left;">CSV (Comma Separated Value)</button>
+            ${exportOptions.replace(/<button/g, '<button style="width:100%;text-align:left;"')}
+            <button type="button" class="btn" disabled title="Zoho Sheet integration is not configured for this organization." style="width:100%;text-align:left;">Export to Zoho Sheet</button>
+            <div class="sub" style="padding:6px 10px;">PRINT</div>
             <button type="button" class="btn" data-print-report style="width:100%;text-align:left;">Print</button>
+            <button type="button" class="btn" data-print-preferences style="width:100%;text-align:left;">Print Preference</button>
           </div>
         </div>
         <button type="button" class="btn" data-show-history title="Show History" aria-label="Show report activity history"><i class="fa-solid fa-clock-rotate-left"></i></button>
@@ -11487,6 +11497,7 @@ async function activityReportPage(root, reportKey, title) {
           <div style="text-align:center;padding:28px 16px 24px;">
             <div style="color:var(--tx-muted);">${esc(APP.org?.name || '')}</div>
             <h2 style="margin:12px 0 0;font-size:21px;">${esc(title)}</h2>
+            <div data-preview-period class="sub" style="margin-top:8px;"></div>
           </div>
           <div data-coverage-note hidden style="margin:0 16px 14px;padding:10px 12px;border-radius:8px;background:var(--surface-glass-subtle);color:var(--tx-muted);"></div>
           <div class="tw" style="overflow:auto;">
@@ -11524,13 +11535,17 @@ async function activityReportPage(root, reportKey, title) {
   let filterOptions = {};
   function drawFilters() {
     if (!filterRowsEl) return;
-    filterRowsEl.innerHTML = (state.filters || []).map((filter, index) => {
+    filterRowsEl.innerHTML = draftFilters.map((filter, index) => {
       const field = filterDefs[filter.field] ? filter.field : 'activity_details';
-      const options = (filterOptions[field] || []).map(value => `<option value="${esc(value)}"></option>`).join('');
+      const options = (filterOptions[field] || []).map(value => {
+        const status = field === 'user' ? filterOptions.user_statuses?.[value] : '';
+        const label = status ? `${value} · ${status}` : value;
+        return `<option value="${esc(value)}" label="${esc(label)}"></option>`;
+      }).join('');
       return `<div data-filter-index="${index}" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:8px 0;">
         <label class="activity-filter-field">Select a Field<input class="in" list="activity-filter-fields-${index}" data-filter-field value="${esc(filterDefs[field])}"><datalist id="activity-filter-fields-${index}">${Object.entries(filterDefs).map(([key,label]) => `<option value="${esc(label)}"></option>`).join('')}</datalist></label>
         <label class="activity-filter-field">Select a Condition<select class="in" data-filter-condition><option value="is_in"${filter.condition === 'is_in' ? ' selected' : ''}>Is in</option><option value="is_not_in"${filter.condition === 'is_not_in' ? ' selected' : ''}>Is not in</option></select></label>
-        <label class="activity-filter-field">Select a Value<input class="in" list="activity-filter-values-${index}" data-filter-value value="${esc(filter.value || '')}"><datalist id="activity-filter-values-${index}">${options}</datalist></label>
+        <label class="activity-filter-field">Select a Value<input class="in" list="activity-filter-values-${index}" data-filter-value value="${esc(filter.value || '')}" placeholder="Search or separate values with commas"><datalist id="activity-filter-values-${index}">${options}</datalist></label>
         <button type="button" class="btn" data-remove-filter="${index}" aria-label="Remove filter"><i class="fa-solid fa-trash"></i></button>
       </div>`;
     }).join('');
@@ -11539,18 +11554,18 @@ async function activityReportPage(root, reportKey, title) {
         const row = input.closest('[data-filter-index]');
         const index = Number(row.dataset.filterIndex);
         const key = Object.keys(filterDefs).find(value => value === input.value || filterDefs[value] === input.value);
-        if (key) state.filters[index].field = key;
+        if (key) draftFilters[index].field = key;
         drawFilters();
       });
     });
     filterRowsEl.querySelectorAll('[data-filter-condition]').forEach(input => {
       input.addEventListener('change', () => {
-        state.filters[Number(input.closest('[data-filter-index]').dataset.filterIndex)].condition = input.value;
+        draftFilters[Number(input.closest('[data-filter-index]').dataset.filterIndex)].condition = input.value;
       });
     });
     filterRowsEl.querySelectorAll('[data-filter-value]').forEach(input => {
       input.addEventListener('change', () => {
-        state.filters[Number(input.closest('[data-filter-index]').dataset.filterIndex)].value = input.value;
+        draftFilters[Number(input.closest('[data-filter-index]').dataset.filterIndex)].value = input.value;
       });
     });
   }
@@ -11563,31 +11578,47 @@ async function activityReportPage(root, reportKey, title) {
     if (timeZoneMatch) options.timeZone = timeZoneMatch[1];
     return esc(date.toLocaleString(undefined, options));
   }
-  function rangeParams() {
-    const params = new URLSearchParams({ range: state.range || 'this_month' });
-    if (state.range === 'custom') {
-      const start = root.querySelector('#activity-start')?.value || state.start;
-      const end = root.querySelector('#activity-end')?.value || state.end;
+  function formatPeriodDate(value) {
+    if (!value) return '';
+    const date = new Date(`${value}T00:00:00Z`);
+    return Number.isNaN(date.getTime())
+      ? esc(value)
+      : esc(date.toLocaleDateString(undefined, { timeZone: 'UTC' }));
+  }
+  function rangeParams(sourceState = state) {
+    const params = new URLSearchParams({ range: sourceState.range || 'this_month' });
+    if (sourceState.range === 'custom') {
+      const start = sourceState.start;
+      const end = sourceState.end;
       if (!start || !end) throw new Error('Choose both a From Date and a To Date.');
       if (start > end) throw new Error('From Date must not be after To Date.');
-      state.start = start;
-      state.end = end;
       params.set('start', start);
       params.set('end', end);
     }
-    if (isAuditReport && state.filters?.length) {
-      const filters = state.filters.filter(filter => filter.value && filterDefs[filter.field]);
-      if (filters.length !== state.filters.length) throw new Error('Complete or remove each advanced filter before running the report.');
+    if (isAuditReport && sourceState.filters?.length) {
+      const filters = sourceState.filters.map(filter => ({
+        ...filter,
+        value: typeof filter.value === 'string'
+          ? filter.value.split(',').map(value => value.trim()).filter(Boolean)
+          : filter.value,
+      })).filter(filter => filter.value?.length && filterDefs[filter.field]);
+      if (filters.length !== sourceState.filters.length) throw new Error('Complete or remove each advanced filter before running the report.');
       params.set('filters', JSON.stringify(filters));
     }
-    params.set('columns', state.columns.join(','));
-    params.set('page', String(state.page || 1));
+    params.set('columns', sourceState.columns.join(','));
+    params.set('page', String(sourceState.page || 1));
     params.set('page_size', '50');
     return params;
   }
   function renderRows(response) {
     const availability = root.querySelector('[data-coverage-note]');
     const columns = selectedColumns();
+    const period = response.period || {};
+    const periodText = period.start && period.end
+      ? `From ${formatPeriodDate(period.start)} To ${formatPeriodDate(period.end)}`
+      : '';
+    root.querySelector('[data-report-period]').textContent = periodText;
+    root.querySelector('[data-preview-period]').textContent = periodText;
     headEl.innerHTML = `<tr>${columns.map(([, label]) => `<th>${esc(label)}</th>`).join('')}${isAuditReport ? '<th></th>' : ''}</tr>`;
     if (response.availability === 'unavailable') {
       availability.hidden = false;
@@ -11609,30 +11640,46 @@ async function activityReportPage(root, reportKey, title) {
       }).join('')}${isAuditReport ? `<td><button type="button" class="btn" data-audit-trail="${esc(record.audit_id)}">View Audit Trail <i class="fa-solid fa-chevron-right"></i></button></td>` : ''}</tr>`).join('');
     }
     const pageInfo = response.pagination || {};
-    paginationEl.innerHTML = `<span class="sub">${Number(response.count || 0)} records${Number(response.count || 0) > 10000 ? ' (exports limited to 10,000 rows)' : ''}</span>
+    const exportLimitNote = Number(response.count || 0) > Number(response.export_limit || 10000)
+      ? ' (exports limited to 10,000 rows; narrow the date range)'
+      : '';
+    paginationEl.innerHTML = `<span class="sub">${Number(response.count || 0)} records${exportLimitNote}</span>
       <button type="button" class="btn" data-report-page="${Math.max(1, Number(pageInfo.page || 1) - 1)}"${Number(pageInfo.page || 1) <= 1 ? ' disabled' : ''}>Previous</button>
       <span class="sub">Page ${Number(pageInfo.page || 1)} of ${Math.max(1, Number(pageInfo.pages || 1))}</span>
       <button type="button" class="btn" data-report-page="${Number(pageInfo.page || 1) + 1}"${Number(pageInfo.page || 1) >= Number(pageInfo.pages || 1) ? ' disabled' : ''}>Next</button>`;
   }
-  async function loadReport() {
+  async function loadReport(sourceState = state, applyFilters = false) {
     const requestGeneration = ++generation;
     rowsEl.innerHTML = `<tr><td colspan="${Math.max(1, selectedColumns().length)}" class="empty">${spinner}</td></tr>`;
     try {
-      const params = rangeParams();
+      const params = rangeParams(sourceState);
       const response = await api(`reports/${reportKey}/?${params.toString()}`);
       if (!root.isConnected || requestGeneration !== generation) return;
+      if (applyFilters) {
+        Object.assign(state, {
+          range: sourceState.range,
+          start: sourceState.start,
+          end: sourceState.end,
+          filters: sourceState.filters.map(filter => ({ ...filter })),
+          columns: sourceState.columns.slice(),
+          page: sourceState.page,
+        });
+        APP.activityReportState[reportKey] = state;
+        draftFilters = state.filters.map(filter => ({ ...filter }));
+      }
       filterOptions = response.filter_options || filterOptions;
       renderRows(response);
-      if (isAuditReport && filterRowsEl && !filterRowsEl.children.length) drawFilters();
+      if (isAuditReport && filterRowsEl) drawFilters();
+      return true;
     } catch (error) {
       if (!root.isConnected || requestGeneration !== generation) return;
       rowsEl.innerHTML = `<tr><td colspan="${Math.max(1, selectedColumns().length)}">${errBox(error.message || 'Could not load the report.', true)}</td></tr>`;
       paginationEl.textContent = '';
+      return false;
     }
   }
   rangeInput.addEventListener('change', () => {
-    state.range = rangeInput.value;
-    root.querySelector('[data-custom-range="activity"]').style.display = state.range === 'custom' ? 'flex' : 'none';
+    root.querySelector('[data-custom-range="activity"]').style.display = rangeInput.value === 'custom' ? 'flex' : 'none';
   });
   root.querySelector('[data-toggle-filters]').addEventListener('click', () => {
     panel.hidden = !panel.hidden;
@@ -11640,30 +11687,43 @@ async function activityReportPage(root, reportKey, title) {
   });
   root.querySelector('[data-cancel-filters]')?.addEventListener('click', () => {
     panel.hidden = true;
-    state.filters = [];
+    rangeInput.value = state.range;
+    const startInput = root.querySelector('#activity-start');
+    const endInput = root.querySelector('#activity-end');
+    if (startInput) startInput.value = state.start;
+    if (endInput) endInput.value = state.end;
+    root.querySelector('[data-custom-range="activity"]').style.display = state.range === 'custom' ? 'flex' : 'none';
+    draftFilters = state.filters.map(filter => ({ ...filter }));
     drawFilters();
   });
   root.querySelector('[data-toggle-advanced]')?.addEventListener('click', () => {
     const advanced = root.querySelector('[data-advanced-panel]');
     advanced.hidden = !advanced.hidden;
-    if (!advanced.hidden && !state.filters.length) {
-      state.filters.push({ field: 'activity_details', condition: 'is_in', value: '' });
+    if (!advanced.hidden && !draftFilters.length) {
+      draftFilters.push({ field: 'activity_details', condition: 'is_in', value: '' });
       drawFilters();
     }
   });
   root.querySelector('[data-add-filter]')?.addEventListener('click', () => {
-    state.filters.push({ field: 'activity_details', condition: 'is_in', value: '' });
+    draftFilters.push({ field: 'activity_details', condition: 'is_in', value: '' });
     drawFilters();
   });
   filterRowsEl?.addEventListener('click', event => {
     const remove = event.target.closest('[data-remove-filter]');
     if (!remove) return;
-    state.filters.splice(Number(remove.dataset.removeFilter), 1);
+    draftFilters.splice(Number(remove.dataset.removeFilter), 1);
     drawFilters();
   });
   root.querySelector('[data-run-report]').addEventListener('click', () => {
-    state.page = 1;
-    loadReport();
+    const candidate = {
+      ...state,
+      range: rangeInput.value,
+      start: root.querySelector('#activity-start')?.value ?? state.start,
+      end: root.querySelector('#activity-end')?.value ?? state.end,
+      filters: draftFilters.map(filter => ({ ...filter })),
+      page: 1,
+    };
+    loadReport(candidate, true);
   });
   paginationEl.addEventListener('click', event => {
     const button = event.target.closest('[data-report-page]');
@@ -11687,7 +11747,7 @@ async function activityReportPage(root, reportKey, title) {
   });
   root.querySelector('[data-export-menu]').addEventListener('click', event => {
     const button = event.target.closest('[data-export]');
-    if (!button || !hasDataSource) return;
+    if (!button || !hasDataSource || button.disabled) return;
     try {
       const params = rangeParams();
       params.set('export', button.dataset.export);
@@ -11700,6 +11760,45 @@ async function activityReportPage(root, reportKey, title) {
     }
   });
   root.querySelector('[data-print-report]').addEventListener('click', () => window.print());
+  root.querySelector('[data-print-preferences]').addEventListener('click', () => {
+    const modal = Modal.open({
+      title: 'Print Preference',
+      dialog: true,
+      body: `<label class="activity-filter-field">Page orientation
+        <select class="in" data-print-orientation>
+          <option value="landscape">Landscape</option>
+          <option value="portrait">Portrait</option>
+        </select>
+      </label>`,
+      footer: '<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn p" data-apply-print>Print</button>',
+    });
+    modal.el.querySelector('[data-apply-print]')?.addEventListener('click', () => {
+      const orientation = modal.el.querySelector('[data-print-orientation]')?.value || 'landscape';
+      let printStyle = document.querySelector('#activity-report-print-style');
+      if (!printStyle) {
+        printStyle = document.createElement('style');
+        printStyle.id = 'activity-report-print-style';
+        document.head.appendChild(printStyle);
+      }
+      printStyle.textContent = `
+        @media print {
+          @page { size: A4 ${orientation}; margin: 12mm; }
+          header#top, #sidebar, nav[aria-label="Main navigation"],
+          .activity-report-toolbar, .activity-report-filterbar,
+          [data-report-sidebar], [data-report-history], [data-report-pagination],
+          [data-customize-columns] { display: none !important; }
+          #pg { height: auto !important; min-height: 0 !important; overflow: visible !important; }
+          .activity-report-page, .activity-report-layout, .activity-report-preview {
+            height: auto !important; min-height: 0 !important; overflow: visible !important;
+          }
+          .activity-report-preview { border: 0 !important; box-shadow: none !important; }
+          .activity-report-preview .tw { overflow: visible !important; }
+        }
+      `;
+      modal.close();
+      window.print();
+    });
+  });
   root.querySelector('[data-show-history]').addEventListener('click', async () => {
     const historyPanel = root.querySelector('[data-report-history]');
     const historyBody = root.querySelector('[data-history-body]');
@@ -11761,14 +11860,87 @@ async function activityReportPage(root, reportKey, title) {
           </section>
           <section data-custom-pane="columns" hidden>
             <h3>Show / Hide Columns</h3>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
-              <div><h4>Available Columns</h4>${definition.columns.map(([key,label]) => `<label style="display:flex;gap:8px;padding:7px 0;"><input type="checkbox" data-custom-column="${esc(key)}" ${state.columns.includes(key) ? 'checked' : ''} ${['date'].includes(key) ? 'disabled' : ''}>${esc(label)}</label>`).join('')}</div>
-              <div><h4>Selected Columns</h4><ol data-selected-column-list>${selectedColumns().map(([,label]) => `<li>${esc(label)}</li>`).join('')}</ol><small class="sub">Column ordering follows the report's default order.</small></div>
+            <div style="display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;">
+              <div>
+                <h4>Available Columns</h4>
+                <input class="in" type="search" data-search-available-columns placeholder="Search columns" aria-label="Search available columns">
+                <select class="in" data-available-columns multiple size="9" aria-label="Available Columns" style="width:100%;margin-top:8px;"></select>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <button type="button" class="btn" data-add-columns aria-label="Add selected columns">→</button>
+                <button type="button" class="btn" data-remove-columns aria-label="Remove selected columns">←</button>
+                <button type="button" class="btn" data-move-column-up aria-label="Move selected column up">↑</button>
+                <button type="button" class="btn" data-move-column-down aria-label="Move selected column down">↓</button>
+              </div>
+              <div>
+                <h4>Selected Columns</h4>
+                <input class="in" type="search" data-search-selected-columns placeholder="Search selected columns" aria-label="Search selected columns">
+                <select class="in" data-selected-columns multiple size="9" aria-label="Selected Columns" style="width:100%;margin-top:8px;"></select>
+                <small class="sub">Date is required. Column order controls the report and exports.</small>
+              </div>
             </div>
           </section>
         </div>
       </div>`,
       footer: '<button type="button" class="btn p" data-save-customize>Run Report</button><button type="button" class="btn" data-close>Cancel</button>',
+    });
+    let columnSelection = state.columns.filter(key => definition.columns.some(column => column[0] === key));
+    const availableColumns = modal.el.querySelector('[data-available-columns]');
+    const chosenColumns = modal.el.querySelector('[data-selected-columns]');
+    const drawColumns = () => {
+      const availableQuery = modal.el.querySelector('[data-search-available-columns]').value.trim().toLocaleLowerCase();
+      const selectedQuery = modal.el.querySelector('[data-search-selected-columns]').value.trim().toLocaleLowerCase();
+      availableColumns.innerHTML = definition.columns
+        .filter(([key, label]) => !columnSelection.includes(key) && `${key} ${label}`.toLocaleLowerCase().includes(availableQuery))
+        .map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`)
+        .join('');
+      chosenColumns.innerHTML = columnSelection
+        .map(key => definition.columns.find(column => column[0] === key))
+        .filter(column => column && `${column[0]} ${column[1]}`.toLocaleLowerCase().includes(selectedQuery))
+        .map(([key, label]) => `<option value="${esc(key)}">${esc(label)}${key === 'date' ? ' (Required)' : ''}</option>`)
+        .join('');
+      const dateOption = [...chosenColumns.options].find(option => option.value === 'date');
+      if (dateOption) dateOption.disabled = true;
+    };
+    const moveSelectedColumns = (from, to, removeRequired) => {
+      const selected = [...from.selectedOptions].map(option => option.value)
+        .filter(key => !removeRequired || key !== 'date');
+      selected.forEach(key => {
+        if (!to.includes(key)) to.push(key);
+      });
+      return selected;
+    };
+    drawColumns();
+    modal.el.querySelector('[data-search-available-columns]').addEventListener('input', drawColumns);
+    modal.el.querySelector('[data-search-selected-columns]').addEventListener('input', drawColumns);
+    modal.el.querySelector('[data-add-columns]').addEventListener('click', () => {
+      moveSelectedColumns(availableColumns, columnSelection, false);
+      drawColumns();
+    });
+    modal.el.querySelector('[data-remove-columns]').addEventListener('click', () => {
+      const remove = new Set(moveSelectedColumns(chosenColumns, [], true));
+      columnSelection = columnSelection.filter(key => !remove.has(key));
+      drawColumns();
+    });
+    modal.el.querySelector('[data-move-column-up]').addEventListener('click', () => {
+      const key = chosenColumns.selectedOptions[0]?.value;
+      const index = columnSelection.indexOf(key);
+      if (index > 0) {
+        [columnSelection[index - 1], columnSelection[index]] = [columnSelection[index], columnSelection[index - 1]];
+        drawColumns();
+        const option = [...chosenColumns.options].find(item => item.value === key);
+        if (option) option.selected = true;
+      }
+    });
+    modal.el.querySelector('[data-move-column-down]').addEventListener('click', () => {
+      const key = chosenColumns.selectedOptions[0]?.value;
+      const index = columnSelection.indexOf(key);
+      if (index >= 0 && index < columnSelection.length - 1) {
+        [columnSelection[index], columnSelection[index + 1]] = [columnSelection[index + 1], columnSelection[index]];
+        drawColumns();
+        const option = [...chosenColumns.options].find(item => item.value === key);
+        if (option) option.selected = true;
+      }
     });
     modal.el.querySelectorAll('[data-custom-tab]').forEach(button => button.addEventListener('click', () => {
       modal.el.querySelectorAll('[data-custom-tab]').forEach(tab => tab.classList.toggle('p', tab === button));
@@ -11777,31 +11949,46 @@ async function activityReportPage(root, reportKey, title) {
     modal.el.querySelector('[data-open-advanced-customize]')?.addEventListener('click', () => {
       modal.close();
       panel.hidden = false;
-      root.querySelector('[data-advanced-panel]')?.removeAttribute('hidden');
+      const advanced = root.querySelector('[data-advanced-panel]');
+      advanced?.removeAttribute('hidden');
+      if (advanced && !draftFilters.length) {
+        draftFilters.push({ field: 'activity_details', condition: 'is_in', value: '' });
+        drawFilters();
+      }
     });
     const customizeRange = modal.el.querySelector('#customize-range');
     customizeRange?.addEventListener('change', () => {
       const customInputs = modal.el.querySelector('[data-custom-range="customize"]');
       if (customInputs) customInputs.style.display = customizeRange.value === 'custom' ? 'flex' : 'none';
     });
-    modal.el.querySelector('[data-save-customize]')?.addEventListener('click', () => {
-      state.range = customizeRange.value;
-      state.start = modal.el.querySelector('#customize-start')?.value || state.start;
-      state.end = modal.el.querySelector('#customize-end')?.value || state.end;
+    modal.el.querySelector('[data-save-customize]')?.addEventListener('click', async () => {
+      const candidate = {
+        ...state,
+        range: customizeRange.value,
+        start: modal.el.querySelector('#customize-start')?.value ?? state.start,
+        end: modal.el.querySelector('#customize-end')?.value ?? state.end,
+        columns: columnSelection.slice(),
+        page: 1,
+      };
+      if (!candidate.columns.length || !candidate.columns.includes('date')) {
+        toast('Select at least one report column.', 'err');
+        return;
+      }
+      try {
+        rangeParams(candidate);
+      } catch (error) {
+        toast(error.message, 'err');
+        return;
+      }
+      const succeeded = await loadReport(candidate, true);
+      if (!succeeded) return;
       rangeInput.value = state.range;
       root.querySelector('[data-custom-range="activity"]').style.display = state.range === 'custom' ? 'flex' : 'none';
       const activityStart = root.querySelector('#activity-start');
       const activityEnd = root.querySelector('#activity-end');
       if (activityStart) activityStart.value = state.start;
       if (activityEnd) activityEnd.value = state.end;
-      const checked = [...modal.el.querySelectorAll('[data-custom-column]:checked')].map(input => input.dataset.customColumn);
-      state.columns = definition.columns.map(([key]) => key).filter(key => checked.includes(key));
-      if (!state.columns.length) {
-        toast('Select at least one report column.', 'err');
-        return;
-      }
       modal.close();
-      loadReport();
     });
   }
   root.querySelector('[data-customize-report]').addEventListener('click', openCustomize);

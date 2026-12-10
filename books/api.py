@@ -697,6 +697,39 @@ def _report_export_response(request, name, data):
     response['Content-Disposition'] = f'attachment; filename="{name}.pdf"'
     return response
 
+
+def _activity_spreadsheet_safe_value(value):
+    if not isinstance(value, str):
+        return value
+    if value.lstrip(' \t\r\n')[:1] in ('=', '+', '-', '@'):
+        return "'" + value
+    return value
+
+
+def _activity_xls_export_response(name, rows):
+    try:
+        import xlwt
+    except ImportError:
+        raise ApiError(501, 'XLS export is not installed in the server environment.')
+    if len(rows) > 65535:
+        raise ApiError(413, 'XLS supports up to 65,535 report rows. Use CSV or XLSX for larger exports.')
+
+    columns = list(rows[0].keys()) if rows else ['report']
+    workbook = xlwt.Workbook()
+    sheet = workbook.add_sheet(name[:31])
+    for column, heading in enumerate(columns):
+        sheet.write(0, column, heading)
+    for row_index, row in enumerate(rows, start=1):
+        for column, key in enumerate(columns):
+            value = _activity_spreadsheet_safe_value(row.get(key))
+            sheet.write(row_index, column, '' if value is None else str(value))
+    output = io.BytesIO()
+    workbook.save(output)
+    response = HttpResponse(output.getvalue(), content_type='application/vnd.ms-excel')
+    response['Content-Disposition'] = f'attachment; filename="{name}.xls"'
+    return response
+
+
 class Resource:
     name = ''
     module_key = None
@@ -20163,8 +20196,6 @@ def _activity_report_date_range(request, organization):
             start = end.replace(month=1, day=1)
     if start > end:
         raise ApiError(400, 'Start date must not be after end date.')
-    if (end.year - start.year) * 12 + end.month - start.month >= 24:
-        raise ApiError(400, 'Choose a range of less than 24 months.')
     return start, end
 
 
@@ -20227,11 +20258,11 @@ def _activity_report_result(request, name, organization, start, end):
             if not isinstance(filters, list) or len(filters) > 10:
                 raise ApiError(400, 'Provide no more than ten advanced filters.')
             allowed_fields = {
-                'activity_details': ('summary', 'icontains'),
-                'user': ('username', 'iexact'),
-                'customer_name': ('summary', 'icontains'),
-                'vendor': ('summary', 'icontains'),
-                'operation_type': ('action', 'iexact'),
+                'activity_details',
+                'user',
+                'customer_name',
+                'vendor',
+                'operation_type',
             }
             for entry in filters:
                 if not isinstance(entry, dict):
@@ -20240,19 +20271,38 @@ def _activity_report_result(request, name, organization, start, end):
                 condition = entry.get('condition')
                 value = entry.get('value')
                 if (
-                    field not in allowed_fields
+                    not isinstance(field, str)
+                    or field not in allowed_fields
                     or condition not in ('is_in', 'is_not_in')
-                    or not isinstance(value, str)
-                    or not value.strip()
-                    or len(value) > 200
+                    or not isinstance(value, (str, list))
+                    or (
+                        isinstance(value, list)
+                        and any(not isinstance(item, str) for item in value)
+                    )
                 ):
                     raise ApiError(400, 'An advanced filter contains an invalid field, condition, or value.')
-                model_field, lookup = allowed_fields[field]
-                predicate = {f'{model_field}__{lookup}': value.strip()}
+                values = value if isinstance(value, list) else value.split(',')
+                values = [str(item).strip() for item in values if str(item).strip()]
+                if not values or len(values) > 50 or any(len(item) > 200 for item in values):
+                    raise ApiError(400, 'Each advanced filter must contain between one and fifty valid values.')
+                predicate = Q()
+                for item in values:
+                    if field == 'activity_details':
+                        predicate |= (
+                            Q(summary__icontains=item)
+                            | Q(entity_type__icontains=item)
+                            | Q(action__icontains=item)
+                        )
+                    elif field in ('customer_name', 'vendor'):
+                        predicate |= Q(summary__icontains=item)
+                    elif field == 'user':
+                        predicate |= Q(username__iexact=item)
+                    else:
+                        predicate |= Q(action__iexact=item)
                 queryset = (
-                    queryset.filter(**predicate)
+                    queryset.filter(predicate)
                     if condition == 'is_in'
-                    else queryset.exclude(**predicate)
+                    else queryset.exclude(predicate)
                 )
         serializer = lambda row: {
             'audit_id': row['id'],
@@ -20331,13 +20381,29 @@ def _activity_report_result(request, name, organization, start, end):
 
     filter_options = None
     if name == 'activity-logs-audit-trail':
+        usernames = list(
+            AuditLog.objects.filter(organization=organization)
+            .order_by()
+            .values_list('username', flat=True)
+            .distinct()[:500]
+        )
+        user_statuses = {username: 'Historical' for username in usernames if username}
+        profiles = UserProfile.objects.filter(
+            organization=organization,
+        ).select_related('user').order_by('user__username')[:500]
+        for profile in profiles:
+            user_statuses[profile.user.username] = (
+                'Active' if profile.user.is_active else 'Inactive'
+            )
+        invitations = UserInvitation.objects.filter(
+            organization=organization,
+            status='invited',
+        ).values_list('email', flat=True)[:500]
+        for email in invitations:
+            user_statuses.setdefault(email, 'Invited')
         filter_options = {
-            'user': list(
-                AuditLog.objects.filter(organization=organization)
-                .order_by()
-                .values_list('username', flat=True)
-                .distinct()[:200]
-            ),
+            'user': list(user_statuses),
+            'user_statuses': user_statuses,
             'operation_type': list(
                 AuditLog.objects.filter(organization=organization)
                 .order_by()
@@ -20374,14 +20440,24 @@ def _activity_report_result(request, name, organization, start, end):
         )
         export_format = (request.GET.get('export') or '').lower()
         if export_format:
-            records = list(values[:10000])
+            if total > 10000:
+                raise ApiError(
+                    413,
+                    'Activity report exports are limited to 10,000 rows. Narrow the date range and try again.',
+                )
+            records = list(values.iterator(chunk_size=1000))
         else:
             offset = (page - 1) * page_size
             records = list(values[offset:offset + page_size])
         rows = [serializer(record) for record in records]
     else:
         export_format = (request.GET.get('export') or '').lower()
-        rows = rows[:10000] if export_format else rows[(page - 1) * page_size:page * page_size]
+        if export_format and total > 10000:
+            raise ApiError(
+                413,
+                'Activity report exports are limited to 10,000 rows. Narrow the date range and try again.',
+            )
+        rows = rows if export_format else rows[(page - 1) * page_size:page * page_size]
 
     requested_columns = request.GET.get('columns')
     if requested_columns:
@@ -20394,6 +20470,8 @@ def _activity_report_result(request, name, organization, start, end):
             raise ApiError(400, 'Choose valid columns for this Activity report.')
     else:
         selected_columns = list(available_columns)
+    if name == 'activity-logs-audit-trail' and 'date' not in selected_columns:
+        raise ApiError(400, 'The Date column is required for Activity Logs & Audit Trail.')
     rows = [
         {
             **({'audit_id': row['audit_id']} if name == 'activity-logs-audit-trail' and not export_format else {}),
@@ -20401,6 +20479,11 @@ def _activity_report_result(request, name, organization, start, end):
         }
         for row in rows
     ]
+    if export_format in ('csv', 'xlsx', 'excel'):
+        rows = [
+            {key: _activity_spreadsheet_safe_value(value) for key, value in row.items()}
+            for row in rows
+        ]
     result = {
         'report': name,
         'period': {'start': start, 'end': end},
@@ -20408,16 +20491,18 @@ def _activity_report_result(request, name, organization, start, end):
         'count': total,
         'availability': 'available',
         'coverage': coverage,
+        'export_limit': 10000,
         'pagination': {
             'page': page,
             'page_size': page_size,
             'total': total,
             'pages': (total + page_size - 1) // page_size,
         },
-        'export_limit': 10000,
     }
     if filter_options is not None:
         result['filter_options'] = filter_options
+    if export_format == 'xls':
+        return _activity_xls_export_response(name, rows)
     export = _report_export_response(request, name, result)
     return export if export is not None else j(result)
 

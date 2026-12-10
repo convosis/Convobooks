@@ -10,6 +10,7 @@ from books.models import (
     CommunicationEvent,
     FinancialAnomaly,
     Organization,
+    UserInvitation,
     UserProfile,
     UserReportVisit,
 )
@@ -159,11 +160,166 @@ class ActivityReportsApiTests(TestCase):
             'Updated Northwind contact details',
         )
 
+    def test_audit_filters_support_multiple_values_and_require_date_column(self):
+        AuditLog.objects.create(
+            organization=self.organization,
+            username='activity-report-admin',
+            action='update',
+            entity_type='Customer',
+            entity_id='123',
+            summary='Updated Northwind contact details',
+        )
+        AuditLog.objects.create(
+            organization=self.organization,
+            username='activity-report-admin',
+            action='create',
+            entity_type='Vendor',
+            entity_id='456',
+            summary='Created Alpine supplier',
+        )
+        filters = json.dumps([
+            {
+                'field': 'activity_details',
+                'condition': 'is_in',
+                'value': ['Northwind', 'Alpine'],
+            },
+            {
+                'field': 'operation_type',
+                'condition': 'is_not_in',
+                'value': ['delete'],
+            },
+        ])
+        response = self.client.get('/api/reports/activity-logs-audit-trail/', {
+            'filters': filters,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['count'], 2)
+        missing_date = self.client.get('/api/reports/activity-logs-audit-trail/', {
+            'columns': 'activity_details,description',
+        })
+        self.assertEqual(missing_date.status_code, 400)
+
+    def test_audit_filter_choices_include_active_invited_inactive_and_historical_users(self):
+        active = User.objects.create_user(username='active-auditor')
+        UserProfile.objects.create(
+            user=active,
+            organization=self.organization,
+            role=UserProfile.ADMIN,
+        )
+        inactive = User.objects.create_user(username='inactive-auditor', is_active=False)
+        UserProfile.objects.create(
+            user=inactive,
+            organization=self.organization,
+            role=UserProfile.ADMIN,
+        )
+        AuditLog.objects.create(
+            organization=self.organization,
+            username='former-auditor',
+            action='update',
+            entity_type='Customer',
+            entity_id='1',
+            summary='Updated customer',
+        )
+        UserInvitation.objects.create(
+            organization=self.organization,
+            email='invited-auditor@example.com',
+            token='activity-report-invite-token',
+        )
+
+        response = self.client.get('/api/reports/activity-logs-audit-trail/')
+
+        self.assertEqual(response.status_code, 200)
+        statuses = response.json()['filter_options']['user_statuses']
+        self.assertEqual(statuses['active-auditor'], 'Active')
+        self.assertEqual(statuses['inactive-auditor'], 'Inactive')
+        self.assertEqual(statuses['former-auditor'], 'Historical')
+        self.assertEqual(statuses['invited-auditor@example.com'], 'Invited')
+
+    def test_activity_report_accepts_date_ranges_longer_than_two_years(self):
+        response = self.client.get('/api/reports/system-mails/', {
+            'range': 'custom',
+            'start': '2000-01-01',
+            'end': '2099-12-31',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['period'], {
+            'start': '2000-01-01',
+            'end': '2099-12-31',
+        })
+
+    def test_audit_exports_support_xls_and_escape_spreadsheet_formulas(self):
+        AuditLog.objects.create(
+            organization=self.organization,
+            username='activity-report-admin',
+            action='update',
+            entity_type='Customer',
+            entity_id='123',
+            summary='=HYPERLINK("https://example.invalid","Open")',
+        )
+        csv_response = self.client.get('/api/reports/activity-logs-audit-trail/', {
+            'export': 'csv',
+            'columns': 'date,description',
+        })
+        self.assertEqual(csv_response.status_code, 200)
+        self.assertIn(
+            "'=HYPERLINK",
+            csv_response.content.decode('utf-8'),
+        )
+
+        xls_response = self.client.get('/api/reports/activity-logs-audit-trail/', {
+            'export': 'xls',
+            'columns': 'date,description',
+        })
+        self.assertEqual(xls_response.status_code, 200)
+        self.assertEqual(
+            xls_response['Content-Type'],
+            'application/vnd.ms-excel',
+        )
+        self.assertIn(b'.xls"', xls_response['Content-Disposition'].encode())
+
+    def test_activity_export_refuses_to_silently_truncate_large_reports(self):
+        created_at = datetime.datetime.now(datetime_timezone.utc)
+        CommunicationEvent.objects.bulk_create([
+            CommunicationEvent(
+                organization=self.organization,
+                channel='email',
+                status='sent',
+                resource_type='invoice',
+                resource_id=index,
+                subject='Export limit test',
+                created_at=created_at,
+            )
+            for index in range(10001)
+        ], batch_size=1000)
+
+        response = self.client.get('/api/reports/system-mails/', {
+            'range': 'custom',
+            'start': '2000-01-01',
+            'end': '2099-12-31',
+            'export': 'csv',
+        })
+
+        self.assertEqual(response.status_code, 413)
+        self.assertIn('limited to 10,000 rows', response.json()['error'])
+
     def test_rejects_malformed_audit_filters(self):
         response = self.client.get(
             '/api/reports/activity-logs-audit-trail/',
             {'filters': '[{"field":"ip_address","condition":"is_in","value":"1.2.3.4"}]'},
         )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_audit_filter_rejects_unhashable_field_values(self):
+        response = self.client.get('/api/reports/activity-logs-audit-trail/', {
+            'filters': json.dumps([{
+                'field': [],
+                'condition': 'is_in',
+                'value': 'customer',
+            }]),
+        })
 
         self.assertEqual(response.status_code, 400)
 
