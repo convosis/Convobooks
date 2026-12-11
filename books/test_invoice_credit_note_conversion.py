@@ -5,7 +5,7 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
-from books.models import CreditNote, CreditNoteLine, Customer, Invoice, InvoiceLine, Item, Organization, UserProfile
+from books.models import BankAccount, CreditNote, CreditNoteLine, Customer, Invoice, InvoiceLine, Item, Organization, UserProfile
 
 
 class InvoiceCreditNoteConversionTests(TestCase):
@@ -83,3 +83,50 @@ class InvoiceCreditNoteConversionTests(TestCase):
         response = self.client.put(f'/api/credit-notes/{draft}/', data=json.dumps(payload), content_type='application/json')
         self.assertEqual(response.status_code, 400)
         self.assertIn('remaining invoice quantity', response.json()['message'].lower())
+
+    def test_credit_note_send_is_idempotent_and_records_communication_metadata(self):
+        cn = CreditNote.objects.create(
+            organization=self.org, number='CN-SEND-001', customer=self.customer,
+            date=date(2026, 12, 4), due_date=date(2026, 12, 4), place_of_supply='Kerala',
+            status='open', subtotal=Decimal('100.00'), cgst=Decimal('9.00'),
+            sgst=Decimal('9.00'), total=Decimal('118.00'), gross_total=Decimal('118.00'),
+        )
+        first = self.client.post(f'/api/credit-notes/{cn.pk}/send/', data='{}', content_type='application/json')
+        second = self.client.post(f'/api/credit-notes/{cn.pk}/send/', data='{}', content_type='application/json')
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(second.status_code, 200, second.content)
+        cn.refresh_from_db()
+        self.assertEqual(cn.communication_status, 'sent')
+        self.assertIsNotNone(cn.sent_at)
+        self.assertEqual(cn.sent_by_id, self.user.pk)
+
+    def test_credit_note_adjustment_and_refund_update_authoritative_balance(self):
+        invoice = Invoice.objects.create(
+            organization=self.org, number='INV-CN-002', customer=self.customer,
+            date=date(2026, 12, 4), due_date=date(2026, 12, 31), place_of_supply='Kerala',
+            status='sent', total=Decimal('60.00'), gross_total=Decimal('60.00'),
+        )
+        cn = CreditNote.objects.create(
+            organization=self.org, number='CN-SETTLE-001', customer=self.customer,
+            date=date(2026, 12, 4), due_date=date(2026, 12, 4), place_of_supply='Kerala',
+            status='open', subtotal=Decimal('100.00'), total=Decimal('100.00'), gross_total=Decimal('100.00'),
+        )
+        BankAccount.objects.create(
+            organization=self.org, name='Settlement Bank', bank_name='Test Bank',
+            account_number='1234', current_balance=Decimal('500.00'), bank_balance=Decimal('500.00'),
+        )
+        adjusted = self.client.post(
+            f'/api/credit-notes/{cn.pk}/apply/',
+            data=json.dumps({'allocations': [{'invoice': invoice.pk, 'amount': '40.00'}], 'idempotency_key': 'adjust-1'}),
+            content_type='application/json',
+        )
+        self.assertEqual(adjusted.status_code, 200, adjusted.content)
+        refunded = self.client.post(
+            f'/api/credit-notes/{cn.pk}/refund/',
+            data=json.dumps({'amount': '20.00', 'account': 'Settlement Bank', 'idempotency_key': 'refund-1'}),
+            content_type='application/json',
+        )
+        self.assertEqual(refunded.status_code, 200, refunded.content)
+        cn.refresh_from_db()
+        self.assertEqual(cn.total - Decimal('40.00') - Decimal('20.00'), Decimal('40.00'))
+        self.assertEqual(refunded.json()['remaining_balance'], '40.00')

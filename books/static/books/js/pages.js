@@ -3780,7 +3780,7 @@ const LISTS = {
       if (a === 'sign') return openSignatureModal(r, 'credit-notes', () => refresh());
       if (a === 'send') {
         try {
-          await api(`credit-notes/${r.id}/send/`, { method: 'POST', body: {} });
+          await api(`credit-notes/${r.id}/send/`, { method: 'POST', body: { idempotency_key: `cn-send-${r.id}` } });
           toast(`Credit Note ${r.number} sent / opened`, 'ok');
           refresh();
         } catch (e) { toast(e.message, 'err'); }
@@ -4492,15 +4492,50 @@ async function openDocumentPreview(kind, id) {
   try {
     const doc = await api(`${kind}/${id}/`);
     const previewDoc = { ...doc, notes: doc.notes || doc.reason || '' };
+    const isCreditNote = kind === 'credit-notes';
+    const cnStatus = doc.raw_status || doc.status || '';
+    const settlement = isCreditNote ? (doc.settlement_summary || {}) : {};
+    const settlementHtml = isCreditNote ? `
+      <div class="doc-preview-toolbar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        ${cnStatus !== 'void' && cnStatus !== 'cancelled' && doc.communication_status !== 'sent' ? '<button class="btn p" type="button" data-cn-action="send"><i class="fa-solid fa-check"></i> Mark as Sent</button>' : ''}
+        ${Number(doc.available_credit ?? doc.balance ?? 0) > 0 && !['draft','void','cancelled'].includes(cnStatus) ? '<button class="btn" type="button" data-cn-action="apply"><i class="fa-solid fa-link"></i> Adjust to Invoice</button><button class="btn" type="button" data-cn-action="refund"><i class="fa-solid fa-money-bill-transfer"></i> Refund</button>' : ''}
+        <span style="margin-left:auto;font-size:12px;color:var(--sub);">Settlement: <b>${esc((settlement.status || doc.settlement_status || 'open').replaceAll('_', ' ').toUpperCase())}</b></span>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;padding:10px 12px;margin-bottom:12px;background:var(--surface-glass-subtle);font-size:12px;">
+        <span>Total credit <b>${inr(settlement.total_credit ?? doc.total)}</b></span>
+        <span>Adjusted <b>${inr(settlement.adjusted_amount ?? doc.applied_amount)}</b></span>
+        <span>Refunded <b>${inr(settlement.refunded_amount ?? doc.refunded_amount)}</b></span>
+        <span>Available <b style="color:#059669">${inr(settlement.available_credit ?? doc.balance)}</b></span>
+      </div>` : '';
     const modal = Modal.open({
       title: `Preview ${titles[kind] || 'Document'} ${doc.number || ''}`,
       wide: true,
       dialog: true,
-      body: `<div id="document-preview-sheet" style="display:flex;justify-content:center;background:rgba(0,0,0,0.02);padding:14px;border-radius:6px;max-height:75vh;overflow-y:auto;">${renderDocSheet(previewDoc, kind)}</div>`,
+      body: `${settlementHtml}<div id="document-preview-sheet" style="display:flex;justify-content:center;background:rgba(0,0,0,0.02);padding:14px;border-radius:6px;max-height:75vh;overflow-y:auto;">${renderDocSheet(previewDoc, kind)}</div>`,
       footer: `<button class="btn" type="button" data-close>Close</button><button class="btn p" type="button" data-preview-print><i class="fa-solid fa-print"></i> PDF / Print</button>`
     });
-    modal.el.addEventListener('click', event => {
+    modal.el.addEventListener('click', async event => {
       if (event.target.closest('[data-preview-print]')) printDocument(previewDoc, kind, 'standard', true);
+      const action = event.target.closest('[data-cn-action]')?.dataset.cnAction;
+      if (!action) {
+        const linked = event.target.closest('.workflow-doc-link-card');
+        if (linked) return openDocumentPreview(linked.dataset.kind, linked.dataset.id);
+        return;
+      }
+      try {
+        if (action === 'send') {
+          await api(`credit-notes/${id}/send/`, { method: 'POST', body: { idempotency_key: `cn-send-${id}` } });
+          toast(`Credit Note ${doc.number} marked as sent`, 'ok');
+        } else if (action === 'apply') {
+          return openCreditNoteApplyModal(previewDoc, async () => { modal.close(); openDocumentPreview(kind, id); });
+        } else if (action === 'refund') {
+          return openCreditNoteRefundModal(previewDoc, async () => { modal.close(); openDocumentPreview(kind, id); });
+        }
+        const fresh = await api(`${kind}/${id}/`);
+        Object.assign(previewDoc, fresh, { notes: fresh.notes || fresh.reason || '' });
+        modal.close();
+        openDocumentPreview(kind, id);
+      } catch (error) { toast(error.message || 'Credit Note action failed.', 'err'); }
     });
   } catch (error) {
     toast(error.message || `Could not preview ${titles[kind] || 'document'}.`, 'err');
@@ -7266,6 +7301,7 @@ async function refundRetainerModal(doc, onDone) {
       await api(`retainer-invoices/${doc.id}/refund/`, {
         method: 'POST',
         body: {
+          idempotency_key: `cn-refund-${doc.id}-${Date.now()}`,
           amount: refAmt,
           date: d.date,
           mode: d.mode,
@@ -7713,6 +7749,10 @@ async function openCreditNoteApplyModal(creditDoc, onDone) {
   });
 
   m.el.addEventListener('click', async e => {
+    if (e.target.id === 'm-cn-submit-apply') {
+      if (e.target.disabled) return;
+      e.target.disabled = true;
+    }
     const maxBtn = e.target.closest('.cn-alloc-max');
     if (maxBtn) {
       const invId = maxBtn.dataset.id;
@@ -7741,24 +7781,27 @@ async function openCreditNoteApplyModal(creditDoc, onDone) {
       });
       if (!allocs.length) {
         $('#m-cn-alloc-err', m.el).textContent = 'Please enter an amount to apply to at least one invoice.';
+        e.target.disabled = false;
         return;
       }
       let tot = allocs.reduce((a, b) => a + b.amount, 0);
       if (tot > avail + 0.009) {
         $('#m-cn-alloc-err', m.el).textContent = 'Total applied amount exceeds available credit note balance.';
+        e.target.disabled = false;
         return;
       }
 
       try {
         await api(`credit-notes/${creditDoc.id}/apply/`, {
           method: 'POST',
-          body: { allocations: allocs, date: dt }
+          body: { allocations: allocs, date: dt, idempotency_key: `cn-adjust-${creditDoc.id}-${Date.now()}` }
         });
         toast(`Credit note applied successfully to ${allocs.length} invoice(s)`);
         m.close();
         if (onDone) onDone();
       } catch (err) {
         $('#m-cn-alloc-err', m.el).textContent = err.message;
+        e.target.disabled = false;
       }
     }
   });

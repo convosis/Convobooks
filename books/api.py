@@ -4627,6 +4627,14 @@ class DocResource(Resource):
                     ),
                 })
             r['related_documents'] = related_documents
+        elif isinstance(o, Invoice):
+            r['related_documents'] = [{
+                'kind': 'credit-notes', 'type': 'Credit Note', 'id': cn.pk,
+                'number': cn.number, 'date': cn.date, 'total': cn.total,
+                'status': cn.status, 'relation': 'Credit Note',
+            } for cn in CreditNote.objects.filter(
+                invoice=o, organization=o.organization,
+            ).order_by('-date', '-pk')]
         etype = 'invoice' if isinstance(o, Invoice) else ('retainer_invoice' if isinstance(o, RetainerInvoice) else ('quote' if isinstance(o, Quote) else 'bill'))
         party = self.party(o)
         attachments = [
@@ -12769,12 +12777,55 @@ class CreditNoteResource(Resource):
     def _credit_balances(self, o):
         applied_sum = PaymentReceived.objects.filter(
             customer=o.customer, reference=f'Credit Note {o.number}', organization=o.organization
-        ).aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
+        ).exclude(status='void').aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
         refunded_sum = BankTransaction.objects.filter(
             matched_entity_type='credit_note_refund', matched_entity_id=o.pk, organization=o.organization
-        ).aggregate(s=Sum('withdrawal'))['s'] or Decimal('0.00')
-        remaining = max(Decimal('0.00'), o.total - applied_sum - refunded_sum)
-        return applied_sum, refunded_sum, remaining
+        ).exclude(status__in=('void', 'cancelled', 'reversed')).aggregate(s=Sum('withdrawal'))['s'] or Decimal('0.00')
+        total = getattr(o, 'gross_total', None) or o.total
+        remaining = max(Decimal('0.00'), q2(total) - q2(applied_sum) - q2(refunded_sum))
+        return q2(applied_sum), q2(refunded_sum), q2(remaining)
+
+    def _settlement_status(self, o, applied, refunded, remaining):
+        total = q2(getattr(o, 'gross_total', None) or o.total)
+        if remaining <= Decimal('0.00'):
+            if refunded > 0 and applied > 0:
+                return 'fully_settled'
+            if refunded >= total:
+                return 'fully_refunded'
+            return 'fully_adjusted'
+        if applied > 0 and refunded > 0:
+            return 'partially_settled'
+        if applied > 0:
+            return 'partially_adjusted'
+        if refunded > 0:
+            return 'partially_refunded'
+        return 'open'
+
+    def _settlement_history(self, o):
+        prefix = f'Credit Note {o.number}'
+        adjustments = []
+        for payment in PaymentReceived.objects.filter(
+            customer=o.customer, organization=o.organization, reference=prefix,
+        ).exclude(status='void').prefetch_related('allocations__invoice'):
+            for allocation in payment.allocations.all():
+                adjustments.append({
+                    'id': allocation.pk, 'invoice_id': allocation.invoice_id,
+                    'invoice_number': allocation.invoice.number,
+                    'date': payment.date, 'amount': q2(allocation.amount),
+                    'status': 'active',
+                })
+        refunds = []
+        for tx in BankTransaction.objects.filter(
+            matched_entity_type='credit_note_refund', matched_entity_id=o.pk,
+            organization=o.organization,
+        ).exclude(status__in=('void', 'cancelled', 'reversed')):
+            refunds.append({
+                'id': tx.pk, 'date': tx.date, 'amount': q2(tx.withdrawal),
+                'mode': tx.transaction_type, 'reference': tx.reference,
+                'account': tx.bank_account.name if tx.bank_account_id else '',
+                'status': 'active',
+            })
+        return adjustments, refunds
 
     def _validate_invoice_quantities(self, obj, candidate_lines):
         if not obj.invoice_id:
@@ -12841,6 +12892,11 @@ class CreditNoteResource(Resource):
             'shipping_address_data': getattr(o, 'shipping_address_data', {}) or {},
             'invoice_id': o.invoice_id, 'invoice_number': o.invoice.number if o.invoice else '',
             'total': o.total, 'balance': remaining, 'applied_amount': applied_sum, 'refunded_amount': refunded_sum,
+            'available_credit': remaining,
+            'settlement_status': self._settlement_status(o, applied_sum, refunded_sum, remaining),
+            'communication_status': getattr(o, 'communication_status', '') or ('sent' if getattr(o, 'sent_at', None) else 'draft'),
+            'sent_at': o.sent_at.isoformat() if getattr(o, 'sent_at', None) else None,
+            'sent_by': o.sent_by.get_username() if getattr(o, 'sent_by_id', None) else '',
             'reason': o.reason, 'status': o.status,
             'signature_data': getattr(o, 'signature_data', '') or '',
             'signed_by': getattr(o, 'signed_by', '') or '',
@@ -12898,6 +12954,14 @@ class CreditNoteResource(Resource):
             'status': o.invoice.status,
             'relation': 'Related Invoice',
         }] if o.invoice_id else []
+        adjustments, refunds = self._settlement_history(o)
+        r['adjustments'] = adjustments
+        r['refund_history'] = refunds
+        r['settlement_summary'] = {
+            'total_credit': r['total'], 'adjusted_amount': r['applied_amount'],
+            'refunded_amount': r['refunded_amount'], 'available_credit': r['balance'],
+            'status': r['settlement_status'],
+        }
         return r
 
     @transaction.atomic
@@ -13111,21 +13175,35 @@ class CreditNoteResource(Resource):
 
     @transaction.atomic
     def action(self, request, obj, name):
+        user_org = obj.organization or get_user_org(request.user, request)
+        obj = CreditNote.objects.select_for_update().select_related('customer', 'business_location').get(
+            pk=obj.pk, organization=user_org,
+        )
         if name == 'sign':
             return sign_document_action(obj, request)
         elif name == 'unsign':
             return unsign_document_action(obj, request)
         elif name == 'send':
-            if obj.status == 'draft':
-                obj.status = 'open'
-                obj.save(update_fields=['status'])
+            if obj.status in ('void', 'cancelled'):
+                raise ApiError(409, 'A void or cancelled credit note cannot be marked as sent.')
+            journal_exists = Journal.objects.filter(
+                organization=obj.organization, entry_type='credit_note', reference=obj.number,
+            ).exists()
+            if not journal_exists:
                 services.post_credit_note_journal(obj, request.user)
-                services.log_audit(request.user, 'send', 'CreditNote', obj.number, f"Sent credit note {obj.number}")
+            obj.status = 'open' if obj.status == 'draft' else obj.status
+            obj.communication_status = 'sent'
+            obj.sent_at = obj.sent_at or timezone.now()
+            obj.sent_by = obj.sent_by or request.user
+            obj.save(update_fields=['status', 'communication_status', 'sent_at', 'sent_by'])
+            services.log_audit(request.user, 'send', 'CreditNote', obj.number, f"Marked credit note {obj.number} as sent")
             return j(self.detail(obj))
         elif name == 'refund':
             b = dict(body(request))
             c = Cleaner(b)
             applied_sum, refunded_sum, remaining = self._credit_balances(obj)
+            if obj.status in ('draft', 'void', 'cancelled'):
+                raise ApiError(409, 'Only an issued, active credit note can be refunded.')
             if remaining <= Decimal('0.00'):
                 raise ApiError(400, 'This credit note has no available credit balance to refund.')
             amt = c.number('amount', lo=Decimal('0.01'), default=remaining)
@@ -13136,9 +13214,20 @@ class CreditNoteResource(Resource):
             account = c.text('account', default='Bank Account', max_len=60)
             ref = c.text('reference', max_len=80)
             notes = c.text('notes', max_len=2000)
+            idempotency_key = c.text('idempotency_key', max_len=120)
             c.done()
 
-            user_org = obj.organization or get_user_org(request.user, request)
+            if idempotency_key:
+                prior = BankTransaction.objects.filter(
+                    organization=user_org, matched_entity_type='credit_note_refund',
+                    matched_entity_id=obj.pk, match_metadata__idempotency_key=idempotency_key,
+                ).exclude(status__in=('void', 'cancelled', 'reversed')).first()
+                if prior:
+                    _, prior_refunded, prior_remaining = self._credit_balances(obj)
+                    return j({'status': 'ok', 'credit_note_status': obj.status,
+                               'refunded_amount': str(q2(prior.withdrawal)),
+                               'remaining_balance': str(prior_remaining), 'idempotent': True})
+
             bank_acc = BankAccount.objects.filter(name=account, organization=user_org).first() if user_org else BankAccount.objects.filter(name=account).first()
             if not bank_acc and account:
                 bank_acc = BankAccount.objects.filter(bank_name__iexact=account, organization=user_org).first()
@@ -13163,7 +13252,8 @@ class CreditNoteResource(Resource):
                     balance=bank_acc.current_balance,
                     status='categorized',
                     matched_entity_type='credit_note_refund',
-                    matched_entity_id=obj.pk
+                    matched_entity_id=obj.pk,
+                    match_metadata={'idempotency_key': idempotency_key, 'notes': notes},
                 )
             services.post_credit_note_refund_journal(obj, amt, dt, acc_code=acc_code, user=request.user, org=user_org)
             new_remaining = max(Decimal('0.00'), remaining - amt)
@@ -13182,17 +13272,30 @@ class CreditNoteResource(Resource):
             applied_sum, refunded_sum, remaining = self._credit_balances(obj)
             if remaining <= Decimal('0.00'):
                 raise ApiError(400, 'This credit note has no available credit balance to apply.')
+            if obj.status in ('draft', 'void', 'cancelled'):
+                raise ApiError(409, 'Only an issued, active credit note can be adjusted to invoices.')
             total_req = sum((q2(a.get('amount') or 0) for a in raw_allocs), Decimal('0.00'))
             if total_req <= Decimal('0.00'):
                 raise ApiError(400, 'Total applied amount must be positive.')
             if total_req > remaining:
                 raise ApiError(400, f'Total amount to apply (₹{total_req}) exceeds available credit balance (₹{remaining}).')
             dt = Cleaner(b).date('date') or timezone.localdate()
-            user_org = obj.organization or get_user_org(request.user, request)
+            idempotency_key = str(b.get('idempotency_key') or '').strip()[:120]
+            if idempotency_key:
+                prior = PaymentReceived.objects.filter(
+                    organization=user_org, customer=obj.customer,
+                    reference=f'Credit Note {obj.number}',
+                    notes__contains=f'[CN-ADJ:{idempotency_key}]',
+                ).exclude(status='void').first()
+                if prior:
+                    _, _, prior_remaining = self._credit_balances(obj)
+                    return j({'status': 'ok', 'credit_note_status': obj.status,
+                               'applied_amount': str(q2(prior.amount)),
+                               'remaining_balance': str(prior_remaining), 'idempotent': True})
 
             for item in raw_allocs:
                 inv_id = item.get('invoice') or item.get('invoice_id')
-                inv = inv_id if hasattr(inv_id, 'pk') else Invoice.objects.filter(pk=inv_id, organization=user_org).first()
+                inv = inv_id if hasattr(inv_id, 'pk') else Invoice.objects.select_for_update().filter(pk=inv_id, organization=user_org).first()
                 if not inv:
                     raise ApiError(404, 'Invoice not found in your organization.')
                 if inv.customer_id != obj.customer_id:
@@ -13232,7 +13335,7 @@ class CreditNoteResource(Resource):
                     account='Accounts Receivable',
                     amount=amt,
                     reference=f'Credit Note {obj.number}',
-                    notes=item.get('notes', '') or f'Applied from Credit Note {obj.number}',
+                    notes=(item.get('notes', '') or f'Applied from Credit Note {obj.number}') + (f' [CN-ADJ:{idempotency_key}]' if idempotency_key else ''),
                     status='paid'
                 )
                 ReceivedAllocation.objects.create(payment=pay, invoice=inv, amount=amt)

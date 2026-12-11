@@ -1452,6 +1452,10 @@ class CreditNote(Document):
     custom_fields_data = models.JSONField(default=dict, blank=True)
     billing_address_data = models.JSONField(default=dict, blank=True)
     shipping_address_data = models.JSONField(default=dict, blank=True)
+    communication_status = models.CharField(max_length=12, default='draft', blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    sent_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                on_delete=models.SET_NULL, related_name='+')
 
 class CreditNoteLine(Line):
     credit_note = models.ForeignKey(CreditNote, on_delete=models.CASCADE, related_name='lines')
