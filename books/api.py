@@ -5071,8 +5071,9 @@ class DocResource(Resource):
         business_location = head.get('business_location')
         if business_location is None and getattr(obj, 'business_location_id', None):
             business_location = obj.business_location
+        party = head.get(self.party_attr) or getattr(obj, self.party_attr, None)
         if self.Line is BillLine:
-            gst_decision = party_input_tax_treatment(getattr(obj, self.party_attr, None))
+            gst_decision = party_input_tax_treatment(party)
             gst_eligible = gst_decision['supplier_charges_gst']
             gst_message = '' if gst_eligible else 'The vendor is not a regular GST-registered supplier; GST has been removed from this purchase.'
         else:

@@ -1444,803 +1444,9 @@ function exportTableToCsv(containerEl, filename = 'report.csv') {
   toast('Exported to CSV!', 'ok');
 }
 
-const paymentReceivedListState = {
-  q: '', status: '', dateFrom: '', dateTo: '', page: 1, size: 10, ordering: '-date',
-  selected: new Set(), filtersOpen: false
-};
-
-function ensurePaymentReceivedStyles() {
-  if ($('#payment-received-page-styles')) return;
-  const style = document.createElement('style');
-  style.id = 'payment-received-page-styles';
-  style.textContent = `
-    main:has(> #pg > .payment-preview-page){display:flex;height:100vh;height:100dvh;min-height:0;flex-direction:column;overflow:hidden}
-    #pg:has(> .payment-preview-page){display:flex;flex:1 1 0;flex-direction:column;width:100%;height:auto;min-width:0;min-height:0;max-width:none;margin:0;padding:0;overflow:hidden}
-    #pg > .payment-preview-page{display:flex;flex:1 1 0;flex-direction:column;width:100%;min-width:0;min-height:0;overflow:hidden}
-    .pr-page{display:flex;flex:1 1 0;flex-direction:column;width:100%;height:auto;min-width:0;min-height:0;color:var(--tx,#1e293b)}
-    .pr-list-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 0 14px}
-    .pr-list-title{font-size:23px;font-weight:650;margin:0;color:var(--tx,#172033)}
-    .pr-list-actions,.pr-toolbar,.pr-detail-actions,.pr-document-heading{display:flex;align-items:center;gap:8px}
-    .pr-menu-wrap{position:relative}
-    .pr-popup{display:none;position:absolute;right:0;top:calc(100% + 5px);z-index:80;min-width:180px;padding:6px;background:var(--surface-glass-solid,#fff);border:1px solid var(--bd-glass,#cbd5e1);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.16)}
-    .pr-popup.on{display:block}
-    .pr-popup button{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:8px 10px;border-radius:5px;color:var(--tx,#334155);font-size:12px}
-    .pr-popup button:hover{background:var(--surface-glass-subtle,#f1f5f9)}
-    .pr-toolbar{justify-content:space-between;min-height:42px;padding:7px 10px;border:1px solid var(--bd-glass,#e2e8f0);border-bottom:0;background:var(--surface-glass-subtle,#f8fafc);border-radius:7px 7px 0 0}
-    .pr-filter-panel{display:flex;align-items:end;gap:10px;flex-wrap:wrap;padding:10px;border:1px solid var(--bd-glass,#e2e8f0);border-bottom:0;background:var(--surface-glass-subtle,#f8fafc)}
-    .pr-filter-panel[hidden]{display:none}
-    .pr-filter-field{display:grid;gap:4px;font-size:11px;color:var(--tx-muted,#64748b)}
-    .pr-filter-field .in{height:31px;min-width:150px}
-    .pr-table-scroll{width:100%;overflow:auto;border:1px solid var(--bd-glass,#e2e8f0);border-radius:0 0 7px 7px;background:var(--surface-glass-solid,#fff)}
-    .pr-table{width:100%;min-width:1120px;border-collapse:collapse;font-size:12px}
-    .pr-table th{height:40px;padding:0 12px;text-align:left;white-space:nowrap;color:var(--tx-muted,#64748b);font-weight:600;background:var(--surface-glass-subtle,#f8fafc);border-bottom:1px solid var(--bd-glass,#e2e8f0)}
-    .pr-table td{height:49px;padding:7px 12px;border-bottom:1px solid var(--bd-glass,#edf0f4);white-space:nowrap}
-    .pr-table tr:last-child td{border-bottom:0}
-    .pr-table tbody tr{cursor:pointer}
-    .pr-table tbody tr:hover{background:var(--surface-glass-subtle,#f8fafc)}
-    .pr-table .r{text-align:right}
-    .pr-sort{border:0;background:transparent;padding:0;color:inherit;font:inherit;cursor:pointer}
-    .pr-list-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 2px;color:var(--tx-muted,#64748b);font-size:12px}
-    .pr-pagination{display:flex;align-items:center;gap:8px}
-    .pr-empty{padding:42px 18px;text-align:center;color:var(--tx-muted,#64748b)}
-    .pr-payment-layout{display:grid;flex:1 1 auto;width:100%;height:auto;min-width:0;min-height:0;grid-template-columns:minmax(240px,28%) minmax(0,1fr);grid-template-rows:minmax(0,1fr);border:1px solid var(--bd-glass,#e2e8f0);background:var(--surface-glass-solid,#fff);overflow:hidden}
-    .pr-master-col{min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--bd-glass,#e2e8f0);background:var(--surface-glass-subtle,#f8fafc)}
-    .pr-master-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border-bottom:1px solid var(--bd-glass,#e2e8f0)}
-    .pr-master-head h2{font-size:14px;margin:0;font-weight:650}
-    .pr-master-search{padding:7px 9px;border-bottom:1px solid var(--bd-glass,#e2e8f0)}
-    .pr-master-search .in{height:32px;width:100%;font-size:12px}
-    .pr-master-list{overflow:auto;min-height:0;flex:1}
-    .pr-master-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:7px 9px;border-bottom:1px solid var(--bd-glass,#e8ebf0);cursor:pointer}
-    .pr-master-row:hover{background:#eef2f8}
-    .pr-master-row.active{background:#e8f0fe;border-left:3px solid #2563eb;padding-left:9px}
-    .pr-master-row-main{min-width:0}
-    .pr-master-row-num{font-size:12px;font-weight:650;color:var(--tx,#1e293b)}
-    .pr-master-row-party{font-size:12px;margin-top:4px;overflow:hidden;text-overflow:ellipsis}
-    .pr-master-row-meta{font-size:11px;color:var(--tx-muted,#64748b);margin-top:5px}
-    .pr-master-row-amount{font-size:12px;font-weight:650;white-space:nowrap}
-    .pr-detail-col{min-width:0;min-height:0;display:flex;flex-direction:column}
-    .pr-detail-heading{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;border-bottom:1px solid var(--bd-glass,#e2e8f0)}
-    .pr-detail-heading h1{font-size:18px;margin:0;font-weight:650}
-    .pr-detail-heading .sub{font-size:11px}
-    .pr-detail-actions{gap:6px;flex-wrap:wrap;justify-content:flex-end}
-    .pr-detail-actions .btn{font-size:11px;padding:5px 9px}
-    .pr-document-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--bd-glass,#e2e8f0);font-size:11px;color:var(--tx-muted,#64748b)}
-    .pr-document-frame-wrap{position:relative;z-index:0;flex:1 1 0;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;background:#e8ebef;padding:8px}
-    .pr-document-frame{display:block;width:100%;height:100%;min-height:0;border:0;background:#fff;box-shadow:0 2px 10px rgba(15,23,42,.16)}
-    .pr-drawer-backdrop{position:fixed;inset:0;z-index:1500;background:rgba(15,23,42,.22)}
-    .pr-drawer-panel{position:absolute;inset:0 0 0 auto;width:min(440px,100vw);height:100%;display:flex;flex-direction:column;background:var(--surface-glass-solid,#fff);box-shadow:-10px 0 32px rgba(15,23,42,.18)}
-    .pr-drawer-head{display:flex;align-items:center;justify-content:space-between;padding:15px 18px;border-bottom:1px solid var(--bd-glass,#e2e8f0)}
-    .pr-drawer-head h2{font-size:16px;margin:0}
-    .pr-drawer-body{padding:14px 18px;overflow:auto;flex:1}
-    .pr-history-row{padding:12px 0;border-bottom:1px solid var(--bd-glass,#e8ebf0)}
-    .pr-history-meta{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--tx-muted,#64748b);margin-bottom:5px}
-    @media(max-width:1024px){.pr-payment-layout{grid-template-columns:minmax(220px,28%) minmax(0,1fr)}.pr-detail-heading{gap:8px}.pr-detail-actions{max-width:72%;gap:4px}.pr-detail-actions .btn{padding:5px 7px}}
-    @media(max-width:850px){.pr-payment-layout{grid-template-columns:minmax(200px,32%) minmax(0,1fr)}.pr-detail-heading{align-items:flex-start}.pr-detail-actions{max-width:68%}}
-    @media(max-width:620px){main:has(> #pg > .payment-preview-page){padding-top:56px} .pr-list-header{align-items:flex-start}.pr-list-title{font-size:19px}.pr-payment-layout{grid-template-columns:1fr;grid-template-rows:minmax(135px,28%) minmax(0,1fr)}.pr-master-col{border-right:0;border-bottom:1px solid var(--bd-glass,#e2e8f0)}.pr-master-head{padding:7px 9px}.pr-master-search{padding:6px 9px}.pr-master-row{padding:7px 9px}.pr-master-row.active{padding-left:6px}.pr-detail-heading{align-items:flex-start}.pr-detail-actions{max-width:100%;gap:4px}.pr-document-frame-wrap{padding:5px}}
-  `;
-  document.head.appendChild(style);
-}
-
-function paymentReceivedParams() {
-  const state = paymentReceivedListState;
-  const params = { page: state.page, page_size: state.size, ordering: state.ordering };
-  if (state.q.trim()) params.q = state.q.trim();
-  if (state.status) params.status = state.status;
-  if (state.dateFrom) params.date_from = state.dateFrom;
-  if (state.dateTo) params.date_to = state.dateTo;
-  return params;
-}
-
-async function paymentsReceivedPage(root, subAction = '') {
-  ensurePaymentReceivedStyles();
-  root.classList.remove('payment-preview-page');
-  if (subAction && subAction !== 'new') {
-    await paymentReceiptMasterDetail(root, subAction);
-    return;
-  }
-  root.innerHTML = `
-    <div class="pr-page">
-      <div class="pr-list-header">
-        <h1 class="pr-list-title">All Received Payments</h1>
-        <div class="pr-list-actions">
-          <button class="btn p" type="button" data-pr-new><i class="fa-solid fa-plus"></i> New</button>
-          <div class="pr-menu-wrap">
-            <button class="btn" type="button" data-pr-menu-toggle="list-menu" aria-label="More payment actions"><i class="fa-solid fa-ellipsis"></i></button>
-            <div class="pr-popup" data-pr-menu="list-menu">
-              <button type="button" data-pr-action="import"><i class="fa-solid fa-file-import"></i> Import Payments</button>
-              <button type="button" data-pr-action="export"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
-              <button type="button" data-pr-action="refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div data-pr-list-content>${spinner}</div>
-    </div>`;
-  const page = root.querySelector('.pr-page');
-  const content = root.querySelector('[data-pr-list-content]');
-  let rows = [];
-  let count = 0;
-  let debounceTimer;
-
-  const render = () => {
-    const state = paymentReceivedListState;
-    const pageCount = Math.max(1, Math.ceil(count / state.size));
-    const selectedOnPage = rows.filter(row => state.selected.has(String(row.id))).length;
-    const statusOptions = [
-      ['', 'All payments'], ['draft', 'Draft'], ['paid', 'Paid'],
-      ['partially_refunded', 'Partially Refunded'], ['refunded', 'Refunded'], ['void', 'Void'],
-    ];
-    content.innerHTML = `
-      <div class="pr-toolbar">
-        <div style="display:flex;align-items:center;gap:10px;">
-          <button class="btn" type="button" data-pr-filter-toggle aria-expanded="${state.filtersOpen}"><i class="fa-solid fa-filter"></i> Filter</button>
-          <span class="sub" style="font-size:12px;">${count} payment${count === 1 ? '' : 's'}${selectedOnPage ? ` · ${state.selected.size} selected` : ''}</span>
-        </div>
-        <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--tx-muted,#64748b);">Rows
-          <select class="in" data-pr-size style="height:28px;width:92px;min-width:92px;padding:2px 24px 2px 8px;box-sizing:border-box;">
-            ${[10, 25, 50, 100].map(size => `<option value="${size}" ${state.size === size ? 'selected' : ''}>${size}</option>`).join('')}
-          </select>
-        </label>
-      </div>
-      <div class="pr-filter-panel" ${state.filtersOpen ? '' : 'hidden'}>
-        <label class="pr-filter-field">Search<input class="in" type="search" data-pr-search value="${esc(state.q)}" placeholder="Payment, reference or customer"></label>
-        <label class="pr-filter-field">Status<select class="in" data-pr-status>${statusOptions.map(([value, label]) => `<option value="${value}" ${state.status === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-        <label class="pr-filter-field">Date from<input class="in" type="date" data-pr-date-from value="${esc(state.dateFrom)}"></label>
-        <label class="pr-filter-field">Date to<input class="in" type="date" data-pr-date-to value="${esc(state.dateTo)}"></label>
-        <button class="btn" type="button" data-pr-clear-filters>Clear filters</button>
-      </div>
-      ${rows.length ? `
-        <div class="pr-table-scroll">
-          <table class="pr-table">
-            <thead><tr>
-              <th style="width:38px"><input type="checkbox" data-pr-select-all aria-label="Select all payments" ${rows.length && selectedOnPage === rows.length ? 'checked' : ''}></th>
-              <th><button class="pr-sort" type="button" data-pr-sort="date">Date ${state.ordering.includes('date') ? (state.ordering[0] === '-' ? '↓' : '↑') : ''}</button></th>
-              <th><button class="pr-sort" type="button" data-pr-sort="number">Payment # ${state.ordering.includes('number') ? (state.ordering[0] === '-' ? '↓' : '↑') : ''}</button></th>
-              <th><button class="pr-sort" type="button" data-pr-sort="reference">Reference Number</button></th>
-              <th><button class="pr-sort" type="button" data-pr-sort="customer">Customer Name</button></th>
-              <th>Invoice #</th><th><button class="pr-sort" type="button" data-pr-sort="mode">Mode</button></th>
-              <th class="r"><button class="pr-sort" type="button" data-pr-sort="amount">Amount</button></th>
-              <th class="r">Unused Amount</th>
-            </tr></thead>
-            <tbody>${rows.map(row => `
-              <tr data-pr-row="${row.id}">
-                <td><input type="checkbox" data-pr-select="${row.id}" aria-label="Select payment ${esc(row.number)}" ${paymentReceivedListState.selected.has(String(row.id)) ? 'checked' : ''}></td>
-                <td>${fd(row.date)}</td>
-                <td><button class="lk" type="button" data-pr-open="${row.id}">${esc(row.number)}</button></td>
-                <td>${esc(row.reference || '—')}</td>
-                <td>${esc(row.party || row.customer_name || '—')}</td>
-                <td>${esc(row.invoice_number || '—')}</td>
-                <td>${esc(row.mode_label || row.mode || '—')}</td>
-                <td class="r">${inr(row.amount)}</td>
-                <td class="r">${inr(row.unapplied)}</td>
-              </tr>`).join('')}</tbody>
-          </table>
-        </div>
-        <div class="pr-list-footer">
-          <span>${count ? `Showing ${(paymentReceivedListState.page - 1) * paymentReceivedListState.size + 1}–${Math.min(paymentReceivedListState.page * paymentReceivedListState.size, count)} of ${count}` : 'No records'}</span>
-          <div class="pr-pagination">
-            <button class="btn" type="button" data-pr-prev ${paymentReceivedListState.page <= 1 ? 'disabled' : ''} aria-label="Previous page"><i class="fa-solid fa-chevron-left"></i></button>
-            <span>Page ${paymentReceivedListState.page} of ${pageCount}</span>
-            <button class="btn" type="button" data-pr-next ${paymentReceivedListState.page >= pageCount ? 'disabled' : ''} aria-label="Next page"><i class="fa-solid fa-chevron-right"></i></button>
-          </div>
-        </div>
-      ` : `<div class="pr-table-scroll"><div class="pr-empty"><i class="fa-solid fa-wallet" style="font-size:28px;display:block;margin-bottom:12px;color:#94a3b8;"></i><b>${count ? 'No payments match these filters.' : 'No payments received, yet.'}</b><div style="margin-top:7px;">${count ? 'Change or clear the search filters.' : 'Payments will appear here when recorded.'}</div>${!count ? '<button class="btn p" type="button" data-pr-new-empty style="margin-top:15px;">+ New Payment</button>' : ''}</div></div>`}
-    `;
-  };
-
-  const load = async () => {
-    content.innerHTML = `<div class="card"><div class="cb">${spinner}</div></div>`;
-    try {
-      const result = await api('payments-received/?' + qs(paymentReceivedParams()));
-      if (!page.isConnected) return;
-      rows = result.results || [];
-      count = Number(result.count || 0);
-      render();
-    } catch (error) {
-      if (page.isConnected) content.innerHTML = `${errBox(error.message, true)}<div style="text-align:center;margin-top:10px;"><button class="btn" type="button" data-pr-action="refresh">Retry</button></div>`;
-    }
-  };
-
-  page.addEventListener('input', event => {
-    if (!event.target.matches('[data-pr-search]')) return;
-    paymentReceivedListState.q = event.target.value;
-    paymentReceivedListState.page = 1;
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(load, 250);
-  });
-  page.addEventListener('change', event => {
-    const target = event.target;
-    if (target.matches('[data-pr-status]')) paymentReceivedListState.status = target.value;
-    else if (target.matches('[data-pr-date-from]')) paymentReceivedListState.dateFrom = target.value;
-    else if (target.matches('[data-pr-date-to]')) paymentReceivedListState.dateTo = target.value;
-    else if (target.matches('[data-pr-size]')) paymentReceivedListState.size = Number(target.value);
-    else if (target.matches('[data-pr-select]')) {
-      if (target.checked) paymentReceivedListState.selected.add(String(target.dataset.prSelect));
-      else paymentReceivedListState.selected.delete(String(target.dataset.prSelect));
-      render();
-      return;
-    } else if (target.matches('[data-pr-select-all]')) {
-      rows.forEach(row => target.checked
-        ? paymentReceivedListState.selected.add(String(row.id))
-        : paymentReceivedListState.selected.delete(String(row.id)));
-      render();
-      return;
-    } else return;
-    paymentReceivedListState.page = 1;
-    load();
-  });
-  page.addEventListener('click', async event => {
-    const button = event.target.closest('button');
-    if (event.target.closest('.pr-menu-wrap') === null) page.querySelectorAll('.pr-popup').forEach(menu => menu.classList.remove('on'));
-    if (event.target.closest('input')) return;
-    if (!button) {
-      const row = event.target.closest('[data-pr-row]');
-      if (row) paymentDetail('payments-received', row.dataset.prRow);
-      return;
-    }
-    if (button.dataset.prMenuToggle) {
-      const menu = page.querySelector(`[data-pr-menu="${button.dataset.prMenuToggle}"]`);
-      if (menu) menu.classList.toggle('on');
-    } else if (button.matches('[data-pr-new], [data-pr-new-empty]')) {
-      paymentForm('payments-received');
-    } else if (button.dataset.prOpen) {
-      paymentDetail('payments-received', button.dataset.prOpen);
-    } else if (button.dataset.prSort) {
-      const key = button.dataset.prSort;
-      paymentReceivedListState.ordering = paymentReceivedListState.ordering === key ? `-${key}` : key;
-      paymentReceivedListState.page = 1;
-      load();
-    } else if (button.hasAttribute('data-pr-filter-toggle')) {
-      paymentReceivedListState.filtersOpen = !paymentReceivedListState.filtersOpen;
-      render();
-    } else if (button.hasAttribute('data-pr-clear-filters')) {
-      paymentReceivedListState.q = '';
-      paymentReceivedListState.status = '';
-      paymentReceivedListState.dateFrom = '';
-      paymentReceivedListState.dateTo = '';
-      paymentReceivedListState.page = 1;
-      load();
-    } else if (button.hasAttribute('data-pr-prev')) {
-      paymentReceivedListState.page = Math.max(1, paymentReceivedListState.page - 1);
-      load();
-    } else if (button.hasAttribute('data-pr-next')) {
-      paymentReceivedListState.page += 1;
-      load();
-    } else if (button.dataset.prAction === 'refresh') {
-      paymentReceivedListState.page = 1;
-      load();
-    } else if (button.dataset.prAction === 'import') {
-      openUniversalImportModal('payments-received', 'Payments Received');
-    } else if (button.dataset.prAction === 'export') {
-      location.href = '/api/payments-received/?' + qs({ ...paymentReceivedParams(), export: 'csv' });
-    }
-  });
-  await load();
-}
-
-async function paymentReceiptMasterDetail(root, selectedId) {
-  ensurePaymentReceivedStyles();
-  root.classList.add('payment-preview-page');
-  const readOnly = Boolean(APP.user && APP.user.permissions && APP.user.permissions.is_read_only);
-  root.innerHTML = `
-    <div class="pr-page">
-      <div class="pr-payment-layout">
-        <aside class="pr-master-col">
-          <div class="pr-master-head">
-            <h2>All Received Payments <i class="fa-solid fa-chevron-down" style="font-size:10px;color:var(--tx-muted,#64748b);"></i></h2>
-            <div style="display:flex;gap:5px;align-items:center;">
-              ${readOnly ? '' : '<button class="btn p" type="button" data-pr-new title="New payment"><i class="fa-solid fa-plus"></i></button>'}
-              <div class="pr-menu-wrap">
-                <button class="btn" type="button" data-pr-menu-toggle="detail-menu" aria-label="More payment actions"><i class="fa-solid fa-ellipsis"></i></button>
-                <div class="pr-popup" data-pr-menu="detail-menu">
-                  <button type="button" data-pr-action="back"><i class="fa-solid fa-list"></i> All Received Payments</button>
-                  <button type="button" data-pr-action="import"><i class="fa-solid fa-file-import"></i> Import Payments</button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="pr-master-search"><input class="in" type="search" data-pr-master-search placeholder="Search payments" aria-label="Search payments"></div>
-          <div class="pr-master-list" data-pr-master-list>${spinner}</div>
-        </aside>
-        <section class="pr-detail-col" data-pr-detail-col><div class="pr-empty">${spinner}</div></section>
-      </div>
-    </div>`;
-  const page = root.querySelector('.pr-page');
-  const masterList = page.querySelector('[data-pr-master-list]');
-  const detailCol = page.querySelector('[data-pr-detail-col]');
-  let masterRows = [];
-  let currentPayment = null;
-  let templates = [];
-  let selectedTemplateId = null;
-  let detailRequest = 0;
-  let filterTimer;
-
-  const templateName = () => {
-    const selected = templates.find(item => String(item.id) === String(selectedTemplateId));
-    return selected ? selected.name : 'Default template';
-  };
-  const paymentPdfUrl = (id, download = false) => {
-    const params = {};
-    if (selectedTemplateId) params.template_id = selectedTemplateId;
-    if (download) params.download = '1';
-    const query = Object.keys(params).length ? `?${qs(params)}` : '';
-    return `/api/pdf-templates/payments-received/${id}/render/${query}`;
-  };
-  const renderMasterRows = () => {
-    const search = (page.querySelector('[data-pr-master-search]')?.value || '').trim().toLowerCase();
-    const visibleRows = masterRows.filter(row => !search
-      || `${row.number || ''} ${row.party || ''} ${row.reference || ''}`.toLowerCase().includes(search));
-    masterList.innerHTML = visibleRows.length ? visibleRows.map(row => `
-      <div class="pr-master-row ${String(row.id) === String(selectedId) ? 'active' : ''}" data-pr-select-payment="${row.id}" role="button" tabindex="0">
-        <div class="pr-master-row-main">
-          <div class="pr-master-row-num">${esc(row.number || 'Payment')}</div>
-          <div class="pr-master-row-party">${esc(row.party || row.customer_name || '—')}</div>
-          <div class="pr-master-row-meta">${fd(row.date)} · ${esc(row.status_label || row.status || '')}</div>
-        </div>
-        <div class="pr-master-row-amount">${inr(row.amount)}</div>
-      </div>`).join('') : '<div class="pr-empty">No payments found.</div>';
-  };
-  const renderDetail = () => {
-    const d = currentPayment;
-    if (!d) return;
-    const status = (d.status_label || d.status || '').toLowerCase();
-    const refundable = num(d.refundable_amount);
-    const pdfUrl = `${paymentPdfUrl(d.id)}#toolbar=0&navpanes=0`;
-    const attachmentCount = Number(d.attachment_count || (d.attachments || []).length || 0);
-    detailCol.innerHTML = `
-      <div class="pr-detail-heading">
-        <div><h1>${esc(d.number || 'Payment Receipt')}</h1><span class="sub">${esc(d.payment_type_label || 'Payment Received')} · ${badge(d.status_label || d.status)}</span></div>
-        <div class="pr-detail-actions">
-          ${readOnly ? '' : `<button class="btn" type="button" data-pr-act="edit"><i class="fa-solid fa-pen"></i> Edit</button>
-          <div class="pr-menu-wrap">
-            <button class="btn" type="button" data-pr-menu-toggle="send-menu"><i class="fa-regular fa-envelope"></i> Send <i class="fa-solid fa-chevron-down"></i></button>
-            <div class="pr-popup" data-pr-menu="send-menu">
-              <button type="button" data-pr-act="send-email"><i class="fa-solid fa-envelope"></i> Send Email</button>
-              <button type="button" data-pr-act="send-sms"><i class="fa-solid fa-comment-sms"></i> Send SMS</button>
-            </div>
-          </div>`}
-          <div class="pr-menu-wrap">
-            <button class="btn" type="button" data-pr-menu-toggle="pdf-menu"><i class="fa-solid fa-print"></i> PDF / Print <i class="fa-solid fa-chevron-down"></i></button>
-            <div class="pr-popup" data-pr-menu="pdf-menu">
-              <button type="button" data-pr-act="download-pdf"><i class="fa-solid fa-file-pdf"></i> Download PDF</button>
-              <button type="button" data-pr-act="print"><i class="fa-solid fa-print"></i> Print</button>
-            </div>
-          </div>
-          ${!readOnly && refundable > 0 && !['draft', 'void', 'refunded'].includes(d.status) ? '<button class="btn" type="button" data-pr-act="refund"><i class="fa-solid fa-arrow-rotate-left"></i> Refund</button>' : ''}
-          <div class="pr-menu-wrap">
-            <button class="btn" type="button" data-pr-menu-toggle="more-menu" aria-label="More actions"><i class="fa-solid fa-ellipsis"></i></button>
-            <div class="pr-popup" data-pr-menu="more-menu">
-              <button type="button" data-pr-act="journal"><i class="fa-solid fa-book-journal-whills"></i> View Journal</button>
-              ${!readOnly && status !== 'void' ? '<button type="button" data-pr-act="void"><i class="fa-solid fa-ban"></i> Void</button>' : ''}
-              ${!readOnly ? '<button type="button" data-pr-act="delete" style="color:#dc2626;"><i class="fa-solid fa-trash-can"></i> Delete</button>' : ''}
-            </div>
-          </div>
-          <button class="btn" type="button" data-pr-act="attachments" title="Attachments"><i class="fa-solid fa-paperclip"></i> ${attachmentCount}</button>
-          <button class="btn" type="button" data-pr-act="history" title="Payment History"><i class="fa-regular fa-clock"></i></button>
-          <button class="btn" type="button" data-pr-act="back" title="Close payment" aria-label="Close payment"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-      </div>
-      <div class="pr-document-tools">
-        <span>PDF Template: <b>${esc(templateName())}</b></span>
-        <button class="btn" type="button" data-pr-act="change-template">Change</button>
-      </div>
-      <div class="pr-document-frame-wrap">
-        <iframe class="pr-document-frame" title="Payment receipt ${esc(d.number)}" src="${esc(pdfUrl)}"></iframe>
-      </div>`;
-  };
-  const loadPayment = async id => {
-    const requestId = ++detailRequest;
-    selectedId = id;
-    currentPayment = null;
-    detailCol.innerHTML = `<div class="pr-empty">${spinner}</div>`;
-    try {
-      const payment = await api(`payments-received/${id}/`);
-      if (!page.isConnected || requestId !== detailRequest) return;
-      currentPayment = payment;
-      renderMasterRows();
-      renderDetail();
-    } catch (error) {
-      if (requestId === detailRequest) detailCol.innerHTML = errBox(error.message, true);
-    }
-  };
-  const loadMaster = async () => {
-    try {
-      const params = { page: 1, page_size: 100, ordering: paymentReceivedListState.ordering };
-      if (paymentReceivedListState.q.trim()) params.q = paymentReceivedListState.q.trim();
-      if (paymentReceivedListState.status) params.status = paymentReceivedListState.status;
-      if (paymentReceivedListState.dateFrom) params.date_from = paymentReceivedListState.dateFrom;
-      if (paymentReceivedListState.dateTo) params.date_to = paymentReceivedListState.dateTo;
-      const result = await api('payments-received/?' + qs(params));
-      if (!page.isConnected) return;
-      masterRows = result.results || [];
-      renderMasterRows();
-    } catch (error) {
-      masterList.innerHTML = errBox(error.message, true);
-    }
-  };
-
-  page.addEventListener('input', event => {
-    if (!event.target.matches('[data-pr-master-search]')) return;
-    clearTimeout(filterTimer);
-    filterTimer = setTimeout(renderMasterRows, 150);
-  });
-  page.addEventListener('keydown', async event => {
-    if (event.key === 'Escape') {
-      const hasModal = Boolean(document.querySelector('.modal-overlay, [role="dialog"], [role="region"][aria-label*="Payment"]'));
-      if (hasModal) return;
-      event.preventDefault();
-      if (location.hash !== '#/sales/payments-received') location.hash = '#/sales/payments-received';
-      else paymentsReceivedPage(root);
-      return;
-    }
-    if (event.key === 'Enter') {
-      const row = event.target.closest('[data-pr-select-payment]');
-      if (!row) return;
-      event.preventDefault();
-      const nextHash = `#/sales/payments-received/${row.dataset.prSelectPayment}`;
-      if (location.hash !== nextHash) location.hash = nextHash;
-      await loadPayment(row.dataset.prSelectPayment);
-    }
-  });
-  page.addEventListener('click', async event => {
-    const button = event.target.closest('button');
-    if (event.target.closest('.pr-menu-wrap') === null) page.querySelectorAll('.pr-popup').forEach(menu => menu.classList.remove('on'));
-    if (button && button.dataset.prMenuToggle) {
-      const menu = page.querySelector(`[data-pr-menu="${button.dataset.prMenuToggle}"]`);
-      if (menu) menu.classList.toggle('on');
-      return;
-    }
-    const row = event.target.closest('[data-pr-select-payment]');
-    if (row && !button) {
-      const nextHash = `#/sales/payments-received/${row.dataset.prSelectPayment}`;
-      if (location.hash !== nextHash) location.hash = nextHash;
-      await loadPayment(row.dataset.prSelectPayment);
-      return;
-    }
-    if (!button) return;
-    const action = button.dataset.prAct || button.dataset.prAction;
-    if (button.hasAttribute('data-pr-new')) {
-      paymentForm('payments-received');
-      return;
-    }
-    if (action === 'back') {
-      if (location.hash !== '#/sales/payments-received') location.hash = '#/sales/payments-received';
-      else paymentsReceivedPage(root);
-    } else if (action === 'import') {
-      openUniversalImportModal('payments-received', 'Payments Received');
-    } else if (action === 'edit' && currentPayment) {
-      paymentForm('payments-received', currentPayment);
-    } else if (action === 'send-email' && currentPayment) {
-      openSendEmailModal(currentPayment, 'payments-received');
-    } else if (action === 'send-sms' && currentPayment) {
-      openSendSmsModal(currentPayment, 'payments-received');
-    } else if (action === 'download-pdf' && currentPayment) {
-      const popup = window.open(paymentPdfUrl(currentPayment.id, true), '_blank');
-      if (!popup) toast('Allow pop-ups to download the payment receipt.', 'err');
-      else popup.opener = null;
-    } else if (action === 'print' && currentPayment) {
-      const popup = window.open(paymentPdfUrl(currentPayment.id), '_blank');
-      if (!popup) toast('Allow pop-ups to print the payment receipt.', 'err');
-      else popup.opener = null;
-    } else if (action === 'change-template') {
-      openPaymentReceiptTemplateModal(templates, selectedTemplateId, templateId => {
-        selectedTemplateId = templateId;
-        renderDetail();
-      });
-    } else if (action === 'refund' && currentPayment) {
-      openPaymentReceivedRefundModal(currentPayment, async () => {
-        await loadPayment(selectedId);
-        await loadMaster();
-      });
-    } else if (action === 'journal' && currentPayment) {
-      openViewJournalModal(currentPayment, 'payments-received');
-    } else if (action === 'void' && currentPayment) {
-      if (!(await confirmBox({
-        title: `Void Payment ${currentPayment.number}?`,
-        message: 'This reverses the payment journal and restores invoice balances.',
-        okText: 'Void Payment',
-        danger: true,
-      }))) return;
-      try {
-        await api(`payments-received/${currentPayment.id}/void/`, { method: 'POST', body: {} });
-        toast(`Payment ${currentPayment.number} voided.`, 'ok');
-        await loadPayment(selectedId);
-        await loadMaster();
-      } catch (error) {
-        toast(error.message, 'err');
-      }
-    } else if (action === 'delete' && currentPayment) {
-      if (!(await confirmBox({
-        title: `Delete Payment ${currentPayment.number}?`,
-        message: 'This reverses the payment and removes its journal entry. Transaction-lock and accounting restrictions are enforced by the server.',
-        okText: 'Delete Payment',
-        danger: true,
-      }))) return;
-      try {
-        await api(`payments-received/${currentPayment.id}/`, { method: 'DELETE' });
-        toast(`Payment ${currentPayment.number} deleted.`, 'ok');
-        if (location.hash !== '#/sales/payments-received') location.hash = '#/sales/payments-received';
-        else paymentsReceivedPage(root);
-      } catch (error) {
-        toast(error.message, 'err');
-      }
-    } else if (action === 'attachments' && currentPayment) {
-      openPaymentAttachmentsDrawer(currentPayment, count => {
-        currentPayment.attachment_count = count;
-        renderDetail();
-      }, readOnly);
-    } else if (action === 'history' && currentPayment) {
-      openPaymentHistoryDrawer(currentPayment);
-    }
-  });
-
-  let templateResult;
-  try {
-    templateResult = await api('pdf-templates/?module=payments-received');
-  } catch (error) {
-    detailCol.innerHTML = errBox(error.message, true);
-    return;
-  }
-  templates = templateResult.templates || [];
-  const defaultTemplate = templates.find(template => template.is_default) || templates[0];
-  selectedTemplateId = defaultTemplate ? defaultTemplate.id : null;
-  await Promise.all([loadMaster(), loadPayment(selectedId)]);
-}
-
-function openPaymentReceiptTemplateModal(templates, selectedTemplateId, onSelect) {
-  if (!templates.length) {
-    toast('No Payments Received PDF templates are available.', 'err');
-    return;
-  }
-  const modal = Modal.open({
-    title: 'Choose PDF Template',
-    body: `<label class="pr-filter-field" style="width:100%;">Template
-      <select class="in" data-pr-template-choice>${templates.map(template => `<option value="${template.id}" ${String(template.id) === String(selectedTemplateId) ? 'selected' : ''}>${esc(template.name)}${template.is_default ? ' (Default)' : ''}</option>`).join('')}</select>
-    </label>`,
-    footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn p" type="button" data-pr-template-apply>Use Template</button>',
-  });
-  modal.el.addEventListener('click', event => {
-    if (!event.target.closest('[data-pr-template-apply]')) return;
-    const choice = modal.el.querySelector('[data-pr-template-choice]');
-    onSelect(choice.value);
-    modal.close();
-  });
-}
-
-function openPaymentReceivedRefundModal(payment, onDone) {
-  const refundable = num(payment.refundable_amount);
-  if (refundable <= 0) {
-    toast('This payment has no refundable balance.', 'err');
-    return;
-  }
-  const modal = Modal.open({
-    title: `Refund Payment ${esc(payment.number)}`,
-    body: `<div class="pr-filter-field">Refund Amount
-      <input class="in" data-pr-refund-amount type="number" min="0.01" max="${refundable}" step="0.01" value="${refundable.toFixed(2)}">
-      <span class="sub">Maximum refundable: ${inr(refundable)}</span>
-    </div><div data-pr-refund-error class="hp" style="margin-top:8px;"></div>`,
-    footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn p" type="button" data-pr-refund-submit>Process Refund</button>',
-  });
-  let refundFingerprint = '';
-  let refundIdempotencyKey = '';
-  modal.el.addEventListener('click', async event => {
-    const button = event.target.closest('[data-pr-refund-submit]');
-    if (!button || button.disabled) return;
-    const amount = num(modal.el.querySelector('[data-pr-refund-amount]').value);
-    const errorEl = modal.el.querySelector('[data-pr-refund-error]');
-    if (amount <= 0 || amount > refundable + 0.009) {
-      errorEl.textContent = `Enter an amount between 0.01 and ${inr(refundable)}.`;
-      return;
-    }
-    button.disabled = true;
-    try {
-      const fingerprint = JSON.stringify({ payment_id: payment.id, amount: amount.toFixed(2) });
-      if (fingerprint !== refundFingerprint) {
-        refundFingerprint = fingerprint;
-        refundIdempotencyKey = window.crypto?.randomUUID
-          ? window.crypto.randomUUID()
-          : `payment-refund-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      }
-      await api(`payments-received/${payment.id}/refund/`, {
-        method: 'POST',
-        body: { amount, idempotency_key: refundIdempotencyKey },
-      });
-      toast(`Refund of ${inr(amount)} processed.`, 'ok');
-      modal.close();
-      if (onDone) await onDone();
-    } catch (error) {
-      errorEl.textContent = error.message;
-    } finally {
-      button.disabled = false;
-    }
-  });
-}
-
-function openPaymentDrawer(title, content = '<div class="pr-empty">Loading…</div>') {
-  const overlay = document.createElement('div');
-  overlay.className = 'pr-drawer-backdrop';
-  overlay.innerHTML = `<aside class="pr-drawer-panel" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-    <div class="pr-drawer-head"><h2>${esc(title)}</h2><button class="btn" type="button" data-pr-drawer-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
-    <div class="pr-drawer-body" data-pr-drawer-body>${content}</div>
-  </aside>`;
-  document.body.appendChild(overlay);
-  const close = () => {
-    document.removeEventListener('keydown', onKeyDown);
-    overlay.remove();
-  };
-  const onKeyDown = event => {
-    if (event.key === 'Escape') close();
-  };
-  overlay.addEventListener('click', event => {
-    if (event.target === overlay || event.target.closest('[data-pr-drawer-close]')) close();
-  });
-  document.addEventListener('keydown', onKeyDown);
-  return { overlay, body: overlay.querySelector('[data-pr-drawer-body]'), close };
-}
-
-async function openPaymentAttachmentsDrawer(payment, onCountChange, readOnly) {
-  const drawer = openPaymentDrawer(`Attachments · ${payment.number}`);
-  let attachments = [];
-  const render = () => {
-    drawer.body.innerHTML = `
-      ${readOnly ? '' : `<label class="btn" style="display:inline-flex;align-items:center;gap:7px;margin-bottom:14px;cursor:pointer;"><i class="fa-solid fa-upload"></i> Upload files<input type="file" data-pr-att-input multiple hidden></label>`}
-      <div style="font-size:12px;font-weight:650;margin-bottom:8px;">Attached Files (${attachments.length})</div>
-      ${attachments.length ? attachments.map(file => `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--bd-glass,#e2e8f0);">
-          <div style="min-width:0;"><div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;">${esc(file.filename)}</div><div class="sub" style="font-size:11px;margin-top:4px;">${fmtBytes(file.file_size)} · ${fd(file.created_at ? String(file.created_at).split('T')[0] : '')}</div></div>
-          <div style="display:flex;gap:5px;flex-shrink:0;"><a class="btn" href="${esc(file.url || file.file_data)}" target="_blank" rel="noopener" download="${esc(file.filename)}">View</a>${readOnly ? '' : `<button class="btn d" type="button" data-pr-att-delete="${file.id}">Delete</button>`}</div>
-        </div>`).join('') : '<div class="pr-empty">No files attached to this payment.</div>'}`;
-  };
-  const load = async () => {
-    try {
-      attachments = await api(`attachments/?entity_type=payment_received&entity_id=${payment.id}`);
-      render();
-    } catch (error) {
-      drawer.body.innerHTML = errBox(error.message, true);
-    }
-  };
-  drawer.body.addEventListener('change', async event => {
-    const input = event.target.closest('[data-pr-att-input]');
-    if (!input || !input.files) return;
-    for (const file of Array.from(input.files)) {
-      if (file.size > 10 * 1024 * 1024) {
-        toast(`${file.name} exceeds the 10 MB attachment limit.`, 'err');
-        continue;
-      }
-      try {
-        const fileData = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-          reader.readAsDataURL(file);
-        });
-        const uploaded = await api('attachments/', {
-          method: 'POST',
-          body: {
-            entity_type: 'payment_received', entity_id: payment.id,
-            filename: file.name, file_size: file.size, mime_type: file.type,
-            file_data: fileData,
-          },
-        });
-        attachments.unshift(uploaded);
-      } catch (error) {
-        toast(`Upload failed: ${error.message}`, 'err');
-      }
-    }
-    render();
-    if (onCountChange) onCountChange(attachments.length);
-  });
-  drawer.body.addEventListener('click', async event => {
-    const button = event.target.closest('[data-pr-att-delete]');
-    if (!button) return;
-    try {
-      await api(`attachments/${button.dataset.prAttDelete}/`, { method: 'DELETE' });
-      attachments = attachments.filter(file => String(file.id) !== String(button.dataset.prAttDelete));
-      render();
-      if (onCountChange) onCountChange(attachments.length);
-    } catch (error) {
-      toast(error.message, 'err');
-    }
-  });
-  await load();
-}
-
-async function openPaymentHistoryDrawer(payment) {
-  const drawer = openPaymentDrawer(`Payment History · ${payment.number}`);
-  try {
-    const response = await api('audit-logs/?' + qs({ q: payment.number, page_size: 100 }));
-    const logs = (response.results || []).filter(log =>
-      String(log.entity_type || '').toLowerCase() === 'paymentreceived'
-      && (String(log.entity_id) === String(payment.id)
-        || String(log.entity_id) === String(payment.number)
-        || String(log.summary || '').includes(String(payment.number)))
-    );
-    drawer.body.innerHTML = logs.length ? logs.map(log => `
-      <div class="pr-history-row">
-        <div class="pr-history-meta"><span>${esc(log.username || 'System')} · ${esc(log.action || '')}</span><span>${esc(formatDateTime(log.timestamp))}</span></div>
-        <div style="font-size:12px;">${esc(log.summary || '')}</div>
-      </div>`).join('') : '<div class="pr-empty">No payment history is available.</div>';
-  } catch (error) {
-    drawer.body.innerHTML = errBox(error.message, true);
-  }
-}
-
-const SALES_PREVIEW_ROUTES = Object.freeze({
-  quotes: 'sales/quotes',
-  'sales-orders': 'sales/sales-orders',
-  invoices: 'sales/invoices',
-  'recurring-invoices': 'sales/recurring-invoices',
-  'retainer-invoices': 'sales/retainer-invoices',
-  'delivery-challans': 'sales/delivery-challans'
-});
-const PURCHASE_PREVIEW_ROUTES = Object.freeze({
-  bills: 'purchases/bills',
-  'purchase-orders': 'purchases/purchase-orders'
-});
-const DOCUMENT_LIST_STATE = window._salesTransactionListState || (window._salesTransactionListState = {});
-
-function hasDocumentPreviewRoute(kind) {
-  return Boolean(SALES_PREVIEW_ROUTES[kind] || PURCHASE_PREVIEW_ROUTES[kind]);
-}
-
-function salesPreviewHash(kind, id) {
-  const route = SALES_PREVIEW_ROUTES[kind];
-  return route && id != null ? `#/${route}/${encodeURIComponent(id)}` : '';
-}
-
-function purchasePreviewHash(kind, id) {
-  const route = PURCHASE_PREVIEW_ROUTES[kind];
-  return route && id != null ? `#/${route}/${encodeURIComponent(id)}` : '';
-}
-
-function openSalesDocumentPreview(kind, id) {
-  const target = salesPreviewHash(kind, id);
-  if (!target) return false;
-  if (location.hash === target) route();
-  else location.hash = target;
-  return true;
-}
-
-function openPurchaseDocumentPreview(kind, id) {
-  const target = purchasePreviewHash(kind, id);
-  if (!target) return false;
-  if (location.hash === target) route();
-  else location.hash = target;
-  return true;
-}
-
-function closeSalesDocumentPreview(kind) {
-  const routePath = SALES_PREVIEW_ROUTES[kind];
-  if (!routePath) return false;
-  const target = `#/${routePath}`;
-  history.replaceState(history.state, '', target);
-  window._lastAppHash = target;
-  route();
-  return true;
-}
-
-function closePurchaseDocumentPreview(kind) {
-  const routePath = PURCHASE_PREVIEW_ROUTES[kind];
-  if (!routePath) return false;
-  const target = `#/${routePath}`;
-  history.replaceState(history.state, '', target);
-  window._lastAppHash = target;
-  route();
-  return true;
-}
-
 function listPage(root, cfg) {
-  const savedState = hasDocumentPreviewRoute(cfg.api) ? (DOCUMENT_LIST_STATE[cfg.api] || {}) : {};
-  const st = {
-    q: savedState.q || '',
-    page: Number(savedState.page) || 1,
-    size: Number(savedState.size) || 10,
-    ordering: savedState.ordering || cfg.ordering || '',
-    f: { ...(savedState.f || {}) }
-  };
-  let restoreListScroll = Boolean(hasDocumentPreviewRoute(cfg.api) && savedState);
+  const st = { q: '', page: 1, size: 10, ordering: cfg.ordering || '', f: {} };
   let cache = {};
-  let loadSequence = 0;
   const selectedIds = new Set();
   let splitSelectedId = null;
   let customerTableView = true;
@@ -2261,7 +1467,7 @@ function listPage(root, cfg) {
     }
 
     if (bulkBar) {
-      if (cfg.api === 'customers' || cfg.noDelete) {
+      if (cfg.noDelete || cfg.api === 'stock-transfers') {
         bulkBar.style.display = 'none';
       } else {
         bulkBar.style.display = curCount > 0 ? 'inline-flex' : 'none';
@@ -2269,12 +1475,6 @@ function listPage(root, cfg) {
     }
     if (bulkCnt) {
       bulkCnt.textContent = curCount;
-    }
-    if (cfg.api === 'customers') {
-      const customerBulkBar = $('#customer-bulk-bar', root);
-      const customerBulkCount = $('#customer-bulk-count', root);
-      if (customerBulkBar) customerBulkBar.style.display = curCount ? 'flex' : 'none';
-      if (customerBulkCount) customerBulkCount.textContent = curCount;
     }
 
     if (allBox) {
@@ -2300,9 +1500,9 @@ function listPage(root, cfg) {
     updateSelectionUI();
   }
 
-  const hideBulkDel = Boolean(cfg.noDelete);
+  const hideBulkDel = Boolean(cfg.noDelete || cfg.api === 'stock-transfers');
   root.innerHTML = `<div class="bc">Home / ${esc(cfg.bc)}</div><div class="hd"><h1>${esc(cfg.title)}</h1><div class="act">${cfg.noImport ? '' : `<button class="btn" data-x="import" type="button" title="Import ${esc(cfg.title)}"><i class="fa-solid fa-file-import"></i> Import</button>`}<div class="export-dropdown-wrap" style="position:relative;display:inline-block;"><button class="btn" data-x="export-toggle" type="button" title="Export ${esc(cfg.title)}"><i class="fa-solid fa-file-export"></i> Export ▾</button><div class="pop right export-menu-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:145px;z-index:90;padding:6px;background:var(--surface-glass-elevated);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd);"><button type="button" class="btn" data-x="csv" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-file-csv" style="color:#10b981;"></i> Export CSV</button><button type="button" class="btn" data-x="json" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-code" style="color:#3b82f6;"></i> Export JSON</button></div></div>${cfg.onNew ? `<button class="btn p" data-x="new" type="button">+ ${esc(cfg.newLabel)}</button>` : ''}</div></div>${cfg.note ? `<div class="note">${cfg.note}</div>` : ''}
-<div class="card" style="margin-top:14px"><div class="tb" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;"><input class="in" type="search" id="tq" value="${esc(st.q)}" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" style="max-width:300px">${(cfg.filters || []).map(f => `<select class="btn" data-f="${f.name}" aria-label="${esc(f.label)}">${opts(f.opts || [], st.f[f.name] || '')}</select>`).join('')}<span class="sub" id="cnt"></span>${hideBulkDel ? '' : `<div id="bulk-bar" style="display:none;margin-left:auto;align-items:center;gap:8px;"><span class="sub" style="font-weight:600;color:var(--text-primary,#111827);"><span id="bulk-cnt">0</span> selected</span><button class="btn" type="button" id="btn-clear-selection">Clear selection</button><button class="btn dn" type="button" id="btn-bulk-delete" style="display:inline-flex;align-items:center;gap:6px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;font-weight:600;cursor:pointer;"><i class="fa-solid fa-trash-can"></i> Delete</button></div>`}</div><div class="tw" id="lt">${spinner}</div><div class="pager" id="pgr"></div></div>`;
+<div class="card" style="margin-top:14px"><div class="tb" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;"><input class="in" type="search" id="tq" placeholder="Search ${esc(cfg.title.toLowerCase())}" aria-label="Search" style="max-width:300px">${(cfg.filters || []).map(f => `<select class="btn" data-f="${f.name}" aria-label="${esc(f.label)}">${opts(f.opts || [], '')}</select>`).join('')}<span class="sub" id="cnt"></span>${hideBulkDel ? '' : `<div id="bulk-bar" style="display:none;margin-left:auto;align-items:center;gap:8px;"><span class="sub" style="font-weight:600;color:var(--text-primary,#111827);"><span id="bulk-cnt">0</span> selected</span><button class="btn dn" type="button" id="btn-bulk-delete" style="display:inline-flex;align-items:center;gap:6px;background:#fee2e2;color:#dc2626;border-color:#fca5a5;font-weight:600;cursor:pointer;"><i class="fa-solid fa-trash-can"></i> Delete</button></div>`}</div><div class="tw" id="lt">${spinner}</div><div class="pager" id="pgr"></div></div>`;
   if (cfg.api === 'payments-received') {
     const exportMenu = root.querySelector('.export-menu-pop');
     if (exportMenu) {
@@ -2337,27 +1537,6 @@ function listPage(root, cfg) {
     }
   }
   const params = () => ({ ...(cfg.params || {}), ...st.f, q: st.q, ordering: st.ordering });
-  function saveDocumentListState() {
-    if (!hasDocumentPreviewRoute(cfg.api)) return;
-    const search = $('#tq', root);
-    if (search) {
-      const query = search.value.trim();
-      if (query !== st.q) st.page = 1;
-      st.q = query;
-    }
-    root.querySelectorAll('select[data-f]').forEach(select => { st.f[select.dataset.f] = select.value; });
-    const list = $('#lt', root);
-    const previous = DOCUMENT_LIST_STATE[cfg.api] || {};
-    DOCUMENT_LIST_STATE[cfg.api] = {
-      q: st.q,
-      page: st.page,
-      size: st.size,
-      ordering: st.ordering,
-      f: { ...st.f },
-      scrollTop: restoreListScroll ? Number(previous.scrollTop) || 0 : (list ? list.scrollTop : 0),
-      scrollLeft: restoreListScroll ? Number(previous.scrollLeft) || 0 : (list ? list.scrollLeft : 0)
-    };
-  }
   function setItemTableView(enabled) {
     itemTableView = enabled;
     const button = root.querySelector('[data-x="items-view-mode"]');
@@ -2421,15 +1600,6 @@ function listPage(root, cfg) {
                 ${opts([['', 'All'], ['1', 'Active'], ['0', 'Inactive']], st.f.active || '')}
               </select>
             </div>
-            <div id="customer-bulk-bar" class="customer-bulk-actions" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--bd-glass);">
-              <span class="sub"><strong id="customer-bulk-count">0</strong> selected</span>
-              <button type="button" class="btn" data-customer-bulk="activate">Mark Active</button>
-              <button type="button" class="btn" data-customer-bulk="deactivate">Mark Inactive</button>
-              <button type="button" class="btn" data-customer-bulk-export="csv">Export Selected CSV</button>
-              <button type="button" class="btn" data-customer-bulk-export="json">Export Selected JSON</button>
-              <button type="button" class="btn dn" data-customer-bulk-delete style="background:#fee2e2;color:#dc2626;border-color:#fca5a5;">Delete Selected</button>
-              <button type="button" class="btn" data-customer-clear-selection>Clear Selection</button>
-            </div>
             <div class="tw customer-full-table-body">
               <table>
                 <thead><tr>
@@ -2470,16 +1640,11 @@ function listPage(root, cfg) {
           </div>
           <div class="master-list-scroll" id="master-list-box">
             ${rows.length ? `<table class="customer-master-table"><thead><tr><th>Customer</th><th>Receivable</th><th>Status</th></tr></thead><tbody>
-              ${rows.map(row => {
-                const customerName = row.name || '';
-                const customerCompany = row.company || row.email || row.phone || '—';
-                const receivable = inr(row.outstanding);
-                return `<tr class="${String(row.id) === String(splitSelectedId) ? 'active' : ''}" data-split-detail="${row.id}">
-                <td><button type="button" class="customer-master-name" title="${esc(customerName)}">${esc(customerName)}</button><span class="customer-master-contact" title="${esc(customerCompany)}">${esc(customerCompany)}</span></td>
-                <td class="customer-master-amount" title="${esc(receivable)}">${receivable.replace(/,/g, ',<wbr>')}</td>
+              ${rows.map(row => `<tr class="${String(row.id) === String(splitSelectedId) ? 'active' : ''}" data-split-detail="${row.id}">
+                <td><button type="button" class="customer-master-name">${esc(row.name)}</button><span class="customer-master-contact">${esc(row.company || row.email || row.phone || '—')}</span></td>
+                <td class="customer-master-amount">${inr(row.outstanding)}</td>
                 <td>${row.active ? badge('Active', 'up') : badge('Inactive')}</td>
-              </tr>`;
-              }).join('')}
+              </tr>`).join('')}
             </tbody></table>` : `<div class="empty" style="margin:24px 10px;">${esc(st.q || Object.values(st.f).some(Boolean) ? 'No matching customers.' : 'No customers yet.')}</div>`}
           </div>
         </div>
@@ -2617,13 +1782,12 @@ function listPage(root, cfg) {
     document.head.appendChild(style);
   }
   async function load() {
-    const requestSequence = ++loadSequence;
     PAGE.reload = load;
     selectedIds.clear();
     $('#lt', root).innerHTML = spinner;
     try {
       const p = await api(cfg.api + '/?' + qs({ ...params(), page: st.page, page_size: st.size }));
-      if (!root.isConnected || requestSequence !== loadSequence) return;
+      if (!root.isConnected) return;
       if (p.page !== st.page) st.page = p.page;
       cache = Object.fromEntries(p.results.map(r => [String(r.id), r]));
       const sortMark = c => c.s ? (st.ordering === c.s ? ' ▲' : st.ordering === '-' + c.s ? ' ▼' : '') : '';
@@ -2654,9 +1818,7 @@ function listPage(root, cfg) {
           const disabled = Boolean(disabledReason);
           return `<button type="button" class="${k || ''}" data-act="${a}" data-id="${rowId}" ${disabled ? `disabled aria-disabled="true" title="${esc(disabledReason)}" style="opacity:.55;cursor:not-allowed;"` : ''}>${esc(l)}</button>`;
         };
-        if (acts.length <= 3) {
-          return acts.map(renderAction).join('');
-        }
+        if (acts.length <= 3) return acts.map(renderAction).join('');
         const pri = acts.slice(0, 2);
         const sec = acts.slice(2);
         return `<div class="rowa-wrap" style="display:inline-flex;align-items:center;gap:4px;">` +
@@ -2674,17 +1836,7 @@ function listPage(root, cfg) {
       $('#cnt', root).textContent = p.count + (p.count === 1 ? ' record' : ' records');
       $('#pgr', root).innerHTML = `<span class="sub">Page ${p.page} of ${p.pages}</span><span class="act"><select class="btn" data-size aria-label="Rows per page">${opts([10, 25, 50, 100].map(n => [n, n + ' / page']), st.size)}</select><button class="btn" data-x="pv" type="button" ${p.page <= 1 ? 'disabled' : ''}>Previous</button><button class="btn" data-x="nx" type="button" ${p.page >= p.pages ? 'disabled' : ''}>Next</button></span>`;
       updateSelectionUI();
-      if (hasDocumentPreviewRoute(cfg.api)) {
-        const list = $('#lt', root);
-        const saved = DOCUMENT_LIST_STATE[cfg.api] || {};
-        if (restoreListScroll && list) {
-          list.scrollTop = Number(saved.scrollTop) || 0;
-          list.scrollLeft = Number(saved.scrollLeft) || 0;
-          restoreListScroll = false;
-        }
-        saveDocumentListState();
-      }
-    } catch (e) { if (root.isConnected && requestSequence === loadSequence) $('#lt', root).innerHTML = errBox(e.message, true); }
+    } catch (e) { if (root.isConnected) $('#lt', root).innerHTML = errBox(e.message, true); }
   }
   let t;
   $('#tq', root).addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value.trim(); st.page = 1; load(); }, 250); });
@@ -2731,13 +1883,12 @@ function listPage(root, cfg) {
     handleToolbarMenuKeydown(e);
     if (e.defaultPrevented) return;
     const th = e.target.closest && e.target.closest('th[data-s]');
-    if (th && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); sortBy(th); }
+    if (th && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      sortBy(th);
+    }
   });
   root.addEventListener('click', async e => {
-    if (e.target.closest('#btn-clear-selection, [data-customer-clear-selection]')) {
-      clearSelection();
-      return;
-    }
     if (e.target.closest('[data-customer-table-view]') && cfg.api === 'customers') {
       e.preventDefault();
       customerTableView = true;
@@ -2781,65 +1932,6 @@ function listPage(root, cfg) {
       }
       return;
     }
-    const customerBulkExport = e.target.closest('[data-customer-bulk-export]');
-    if (customerBulkExport && cfg.api === 'customers') {
-      const selectedRows = Array.from(selectedIds, id => cache[id]).filter(Boolean);
-      if (!selectedRows.length) {
-        toast('Select at least one customer on this page to export.', 'err');
-        return;
-      }
-      const format = customerBulkExport.dataset.customerBulkExport;
-      const headers = ['id', 'name', 'company', 'email', 'phone', 'customer_type', 'gst_treatment', 'outstanding', 'active'];
-      const content = format === 'json'
-        ? JSON.stringify(selectedRows, null, 2)
-        : [headers.join(','), ...selectedRows.map(row => headers.map(key =>
-          `"${String(row[key] == null ? '' : row[key]).replace(/"/g, '""')}"`
-        ).join(','))].join('\r\n');
-      const mime = format === 'json' ? 'application/json' : 'text/csv;charset=utf-8';
-      const extension = format === 'json' ? 'json' : 'csv';
-      const url = URL.createObjectURL(new Blob([content], { type: mime }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `selected_customers_${iso(new Date())}.${extension}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
-      return;
-    }
-    const customerBulkAction = e.target.closest('[data-customer-bulk]');
-    if (customerBulkAction && cfg.api === 'customers') {
-      const action = customerBulkAction.dataset.customerBulk;
-      const rows = Array.from(selectedIds, id => cache[id]).filter(Boolean);
-      const targets = rows.filter(row => Boolean(row.active) !== (action === 'activate'));
-      if (!targets.length) {
-        toast(`All selected customers are already ${action === 'activate' ? 'active' : 'inactive'}.`, 'err');
-        return;
-      }
-      customerBulkAction.disabled = true;
-      const failed = [];
-      let updated = 0;
-      try {
-        for (const row of targets) {
-          try {
-            await api(`customers/${row.id}/${action}/`, { method: 'POST', body: {} });
-            updated++;
-          } catch (error) {
-            failed.push({ id: row.id, error });
-          }
-        }
-        if (failed.length) {
-          const firstError = failed[0].error && failed[0].error.message;
-          toast(`${updated} customer(s) updated; ${failed.length} failed: ${failed.slice(0, 3).map(item => item.id).join(', ')}${failed.length > 3 ? ', …' : ''}. ${firstError || ''}`, 'err');
-        } else {
-          toast(`${updated} customer(s) marked ${action === 'activate' ? 'active' : 'inactive'}.`, 'ok');
-        }
-      } finally {
-        selectedIds.clear();
-        await load();
-      }
-      return;
-    }
     if (e.target.closest('[data-customer-table-pv]')) {
       e.preventDefault();
       st.page = Math.max(1, st.page - 1);
@@ -2878,9 +1970,9 @@ function listPage(root, cfg) {
       renderSplitDetail(splitRow.dataset.splitDetail);
       return;
     }
-    const bulkDel = e.target.closest('#btn-bulk-delete, [data-customer-bulk-delete]');
+    const bulkDel = e.target.closest('#btn-bulk-delete');
     if (bulkDel) {
-      if (cfg.noDelete) return;
+      if (cfg.noDelete || cfg.api === 'stock-transfers') return;
       const count = selectedIds.size;
       if (!count) return;
       const label = count === 1 ? 'record' : 'records';
@@ -2890,40 +1982,19 @@ function listPage(root, cfg) {
         okText: 'Delete',
         danger: true
       }))) {
+        clearSelection();
         return;
       }
 
       const ids = Array.from(selectedIds);
       try {
         try {
-          const result = await api(cfg.api + '/', { method: 'DELETE', body: { ids } });
-          if (result && result.failed) {
-            toast(result.message || `Deleted ${result.deleted || 0}; ${result.failed} could not be deleted.`, 'err');
-            selectedIds.clear();
-            load();
-            return;
-          }
+          await api(cfg.api + '/', { method: 'DELETE', body: { ids } });
         } catch (bulkErr) {
           if (bulkErr.status === 405 || bulkErr.status === 404) {
-            const failed = [];
-            let deleted = 0;
             for (const id of ids) {
-              try {
-                await api(`${cfg.api}/${id}/`, { method: 'DELETE' });
-                deleted++;
-              } catch (error) {
-                failed.push({ id, error });
-              }
+              await api(`${cfg.api}/${id}/`, { method: 'DELETE' });
             }
-            if (failed.length) {
-              const firstError = failed[0].error && failed[0].error.message;
-              toast(`${deleted} ${label} deleted; ${failed.length} could not be deleted: ${failed.slice(0, 3).map(item => item.id).join(', ')}${failed.length > 3 ? ', …' : ''}. ${firstError || ''}`, 'err');
-            } else {
-              toast(`Deleted ${deleted} ${label}.`, 'ok');
-            }
-            selectedIds.clear();
-            await load();
-            return;
           } else {
             throw bulkErr;
           }
@@ -2995,12 +2066,12 @@ function listPage(root, cfg) {
     if (moreBtn) {
       e.stopPropagation();
       const pop = moreBtn.nextElementSibling;
-      const isOpen = pop && isToolbarMenuOpen(pop);
-      closeToolbarMenus(root);
-      if (pop && !isOpen) openToolbarMenu(pop, moreBtn);
+        const isOpen = pop && isToolbarMenuOpen(pop);
+        closeToolbarMenus(root);
+        if (pop && !isOpen) openToolbarMenu(pop, moreBtn);
       return;
     }
-    closeToolbarMenus(root);
+      closeToolbarMenus(root);
 
     if (!e.target.closest('.export-dropdown-wrap')) {
       const pop = $('.export-menu-pop', root);
@@ -3081,12 +2152,6 @@ function listPage(root, cfg) {
       root.querySelectorAll('.rowa-menu-pop').forEach(pop => { pop.style.display = 'none'; });
       b.dataset.busy = '1';
       setTimeout(() => { delete b.dataset.busy; }, 600);
-      if (b.dataset.act === 'view' && hasDocumentPreviewRoute(cfg.api)) {
-        saveDocumentListState();
-        if (SALES_PREVIEW_ROUTES[cfg.api]) openSalesDocumentPreview(cfg.api, b.dataset.id);
-        else openPurchaseDocumentPreview(cfg.api, b.dataset.id);
-        return;
-      }
       try { await cfg.onAction(b.dataset.act, cache[b.dataset.id]); } catch (err) { toast(err.message, 'err'); }
     }
   });
@@ -3248,21 +2313,11 @@ const LISTS = {
     onAction: (a, r) => a === 'view' ? docMasterDetail($('#pg'), 'bills', r.id) : a === 'edit' ? docMasterDetail($('#pg'), 'bills', r.id, true) : null,
   },
   'payments-received': {
-    api: 'payments-received', title: 'All Received Payments', bc: 'Sales', newLabel: 'New', onNew: () => paymentForm('payments-received'), ordering: '-date', empty: 'No payments received, yet.',
-    cols: [
-      { h: 'Date', s: 'date', f: r => fd(r.date) },
-      { h: 'Payment #', s: 'number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}">${esc(r.number)}</button>` },
-      { h: 'Reference Number', f: r => esc(r.reference || '—') },
-      { h: 'Customer Name', f: r => `<button class="lk" type="button" data-party="${r.customer_id || r.party_id}" data-act="customer">${esc(r.party)}</button>` },
-      { h: 'Invoice #', f: r => esc(r.invoice_number || '—') },
-      { h: 'Mode', f: r => esc(r.mode_label) },
-      { h: 'Amount', s: 'amount', ...money(r => inr(r.amount)) },
-      { h: 'Unused Amount', ...money(r => inr(r.unapplied)) }
-    ],
+    api: 'payments-received', title: 'Payments Received', bc: 'Sales', newLabel: 'Record payment', onNew: () => paymentForm('payments-received'), ordering: '-date', empty: 'No payments recorded yet.',
+    cols: [{ h: 'Date', s: 'date', f: r => fd(r.date) }, { h: 'Receipt#', s: 'number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}">${esc(r.number)}</button>` }, { h: 'Customer', f: r => esc(r.party) }, { h: 'Mode', f: r => esc(r.mode_label) }, { h: 'Reference', f: r => esc(r.reference || '—') }, { h: 'Amount', s: 'amount', ...money(r => inr(r.amount)) }, { h: 'Unapplied', ...money(r => inr(r.unapplied)) }],
     actions: r => r.status === 'void' ? [['view', 'View']] : [['view', 'View'], ['edit', 'Edit'], ['void', 'Void Payment']],
     onAction: async (a, r) => {
       if (a === 'view') return paymentDetail('payments-received', r.id);
-      if (a === 'customer') return partyDetail('customers', r.customer_id || r.party_id);
       if (a === 'edit') return paymentForm('payments-received', r);
       if (a === 'void') {
         const conf = await confirmBox({
@@ -3318,29 +2373,11 @@ const LISTS = {
       { h: 'Reference', f: r => esc(r.reference) },
       { h: 'Item', s: 'item', f: r => esc(r.item) },
       { h: 'Reason', f: r => esc(r.reason) },
-      { h: 'Status', f: r => `<span class="pastel-chip ${r.status === 'draft' ? 'chip-lavender' : 'chip-mint'}">${r.status === 'draft' ? 'DRAFT' : 'ADJUSTED'}</span>` },
       { h: 'Change', r: 1, f: r => `<span class="${num(r.change) < 0 ? 'dn' : 'up'}">${num(r.change) > 0 ? '+' : ''}${qty(r.change)}</span>` },
       { h: 'Balance after', r: 1, f: r => qty(r.balance_after) }
     ],
-    actions: r => r.status === 'draft' ? [['view', 'View'], ['delete', 'Delete', 'dn']] : [['view', 'View']],
-    onAction: async (a, r) => {
-      if (a === 'view') return stockAdjustmentDetail(r.id);
-      if (a === 'delete') {
-        if (!(await confirmBox({
-          title: 'Delete draft adjustment?',
-          message: `Delete draft adjustment ${r.reference || `#${r.id}`}? This cannot be undone.`,
-          okText: 'Delete draft',
-          danger: true
-        }))) return;
-        try {
-          await api(`stock-adjustments/${r.id}/`, { method: 'DELETE' });
-          toast('Draft stock adjustment deleted.', 'ok');
-          refresh();
-        } catch (error) {
-          toast(error.message || 'Could not delete the draft adjustment.', 'err');
-        }
-      }
-    },
+    actions: () => [['view', 'View']],
+    onAction: (a, r) => a === 'view' ? stockAdjustmentDetail(r.id) : null,
   },
   movements: {
     api: 'stock-movements', title: 'Stock Movement', bc: 'Reports', newLabel: 'Move stock', onNew: () => stockMoveModal(), ordering: '-date', empty: 'No stock movements yet.',
@@ -3361,7 +2398,8 @@ const LISTS = {
   },
   'stock-transfers': {
     api: 'stock-transfers', title: 'Stock Transfers', bc: 'Inventory', newLabel: 'New Stock Transfer',
-    onNew: () => stockTransferModal(), ordering: '-date', empty: 'No stock transfers yet. Click + New Stock Transfer to transfer stock between warehouses.',
+    onNew: () => stockTransferModal(), ordering: '-transfer_date', empty: 'No stock transfers yet. Click + New Stock Transfer to transfer stock between warehouses.',
+    noDelete: true,
     noImport: true,
     filters: [
       { name: 'status', label: 'Status', opts: [['', 'All Transfers'], ['draft', 'Draft'], ['confirmed', 'Confirmed'], ['reversed', 'Reversed']] },
@@ -3369,12 +2407,20 @@ const LISTS = {
       { name: 'destination_warehouse', label: 'Destination Warehouse', loadOpts: async () => [['', 'All Destination Warehouses'], ...(await api('lookup/warehouses/').catch(() => [])).map(w => [w.code, `${w.code} - ${w.name}${w.is_sub_warehouse ? ' (Sub)' : ''}`])] }
     ],
     cols: [
-      { h: 'Transfer Date', s: 'date', f: r => fd(r.date) },
-      { h: 'Transfer #', s: 'number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}"><b>${esc(r.number)}</b></button>${r.is_reversal ? ' <span class="pastel-chip chip-rose" style="font-size:10px;padding:1px 5px;font-weight:700;">Reversal</span>' : ''}` },
+      { h: 'Transfer Date', s: 'transfer_date', f: r => fd(r.transfer_date) },
+      { h: 'Transfer #', s: 'transfer_number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}"><b>${esc(r.transfer_number)}</b></button>${r.is_reversal ? ' <span class="pastel-chip chip-rose" style="font-size:10px;padding:1px 5px;font-weight:700;">Reversal</span>' : ''}` },
       { h: 'Source (From)', f: r => `<span class="pastel-chip chip-amber" style="font-weight:600;font-size:11px;">${esc(r.source_warehouse_code || r.source_warehouse_name || '—')}</span>` },
       { h: 'Destination (To)', f: r => `<span class="pastel-chip chip-sky" style="font-weight:600;font-size:11px;">${esc(r.destination_warehouse_code || r.destination_warehouse_name || '—')}</span>` },
-      { h: 'Items', f: r => esc(r.items_summary || '—') },
-      { h: 'Total Qty', r: 1, f: r => `<b>${qty(r.total_qty || 0)}</b>` },
+      { h: 'Items', f: r => {
+        const lines = r.lines || [];
+        if (!lines.length) return '—';
+        if (lines.length === 1) return esc(lines[0].item_name || 'Item');
+        return `${esc(lines[0].item_name || 'Item')} <span class="pastel-chip chip-lavender" style="font-size:10px;padding:1px 4px;">+${lines.length - 1} more</span>`;
+      }},
+      { h: 'Total Qty', r: 1, f: r => {
+        const total = (r.lines || []).reduce((acc, l) => acc + (parseFloat(l.transfer_qty) || 0), 0);
+        return `<b>${qty(total)}</b>`;
+      }},
       { h: 'Status', f: r => {
         const map = {
           draft: ['chip-lavender', 'DRAFT'],
@@ -3382,22 +2428,15 @@ const LISTS = {
           reversed: ['chip-rose', 'REVERSED']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        const linkedNumber = r.has_active_sales_order
-          ? r.converted_to_sales_order_number
-          : (r.has_active_direct_invoice ? r.converted_to_invoice_number : '');
-        const linkedId = r.has_active_sales_order
-          ? r.converted_to_sales_order_id
-          : (r.has_active_direct_invoice ? r.converted_to_invoice_id : '');
-        const linkedKind = r.has_active_sales_order ? 'sales-order' : 'invoice';
-        return `<span class="pastel-chip ${cls}">${label}</span>${linkedNumber ? `<div class="sub" style="margin-top:3px;">Linked: <button class="lk" type="button" data-act="view-linked-${linkedKind}" data-id="${linkedId}">${esc(linkedNumber)}</button></div>` : ''}`;
+        return `<span class="pastel-chip ${cls}">${label}</span>`;
       }},
-      { h: 'Created By', f: r => esc(r.created_by || '—') }
+      { h: 'Created By', f: r => esc(r.created_by_name || '—') }
     ],
     actions: r => {
+      // STRICT REQUIREMENT: No delete action anywhere
       if (r.status === 'draft') {
         return [
           ['view', 'View'],
-          ['delete', 'Delete', 'dn'],
           ['edit', 'Edit'],
           ['confirm', 'Confirm Transfer', 'btn-primary']
         ];
@@ -3417,21 +2456,6 @@ const LISTS = {
       else if (a === 'edit') stockTransferModal(r.id);
       else if (a === 'confirm') confirmStockTransferAction(r.id, () => refresh());
       else if (a === 'reverse') reverseStockTransferAction(r.id, () => refresh());
-      else if (a === 'delete') {
-        if (!(await confirmBox({
-          title: 'Delete draft transfer?',
-          message: `Delete draft stock transfer ${r.number}? Confirmed or reversed transfers cannot be deleted.`,
-          okText: 'Delete draft',
-          danger: true
-        }))) return;
-        try {
-          await api(`stock-transfers/${r.id}/`, { method: 'DELETE' });
-          toast(`Draft stock transfer ${r.number} deleted.`, 'ok');
-          refresh();
-        } catch (error) {
-          toast(error.message || 'Could not delete the draft stock transfer.', 'err');
-        }
-      }
     }
   },
   quotes: {
@@ -3455,25 +2479,13 @@ const LISTS = {
           invoiced: ['chip-indigo', 'INVOICED']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        const linkedNumber = r.has_active_sales_order
-          ? r.converted_to_sales_order_number
-          : (r.has_active_direct_invoice ? r.converted_to_invoice_number : '');
-        return `<span class="pastel-chip ${cls}">${label}</span>${linkedNumber ? `<div class="sub" style="margin-top:3px;">Linked: ${esc(linkedNumber)}</div>` : ''}`;
+        return `<span class="pastel-chip ${cls}">${label}</span>`;
       }},
       { h: 'Expiry Date', s: 'expiry_date', f: r => r.expiry_date ? fd(r.expiry_date) : '—' },
       { h: 'Amount', s: 'total', ...money(r => inr(r.total)) }
     ],
     actions: r => {
-      const isConverted = Boolean(
-        r.has_active_sales_order || r.has_active_direct_invoice ||
-        r.converted_to_invoice_id || r.converted_to_sales_order_id
-      );
-      const conversionReason = r.conversion_unavailable_reason ||
-        (r.has_active_sales_order
-          ? `This Quote has already been converted into Sales Order ${r.converted_to_sales_order_number || ''}. Further conversion is not permitted.`
-          : r.has_active_direct_invoice
-            ? `This Quote has already been converted into Invoice ${r.converted_to_invoice_number || ''}. Further conversion is not permitted.`
-            : (r.status === 'declined' ? 'Declined quotes cannot be converted.' : ''));
+      const isConverted = r.status === 'invoiced' || r.status === 'ordered' || !!r.converted_to_invoice_id || !!r.converted_to_sales_order_id;
       const acts = [
         ['view', 'View'],
         ['edit', 'Edit'],
@@ -3485,15 +2497,13 @@ const LISTS = {
       if (!isConverted && r.status !== 'declined') {
         if (r.status !== 'accepted') acts.push(['accept', 'Mark as Accepted']);
         acts.push(['decline', 'Mark as Declined']);
+        acts.push(['convert-inv', 'Convert to Invoice']);
+        acts.push(['convert-so', 'Convert to Sales Order']);
       }
-      acts.push(['convert-inv', 'Convert to Invoice', '', conversionReason]);
-      acts.push(['convert-so', 'Convert to Sales Order', '', conversionReason]);
       return acts;
     },
     onAction: async (a, r) => {
       if (a === 'view') docMasterDetail($('#pg'), 'quotes', r.id);
-      else if (a === 'view-linked-sales-order' && r.converted_to_sales_order_id) viewSalesOrderDetail(r.converted_to_sales_order_id);
-      else if (a === 'view-linked-invoice' && r.converted_to_invoice_id) docMasterDetail($('#pg'), 'invoices', r.converted_to_invoice_id);
       else if (a === 'edit') quoteForm(r.id, $('#pg'), () => { docMasterDetail($('#pg'), 'quotes', r.id); });
       else if (a === 'sign') openSignatureModal(r, 'quotes', () => refresh());
       else if (a === 'send') {
@@ -3526,7 +2536,7 @@ const LISTS = {
     api: 'sales-orders', title: 'Sales Orders', bc: 'Sales', newLabel: 'New sales order',
     onNew: () => salesOrderForm(), ordering: '-date', empty: 'No sales orders yet. Click + New sales order to create one.',
     filters: [
-      { name: 'status', label: 'Status', opts: [['', 'Status: All'], ['draft', 'Draft'], ['confirmed', 'Confirmed'], ['open', 'Open'], ['partially_invoiced', 'Partially Invoiced'], ['invoiced', 'Invoiced'], ['closed', 'Closed'], ['void', 'Void']] }
+      { name: 'status', label: 'Status', opts: [['', 'Status: All'], ['draft', 'Draft'], ['confirmed', 'Confirmed'], ['closed', 'Closed'], ['void', 'Void']] }
     ],
     cols: [
       { h: 'Date', s: 'date', f: r => fd(r.date) },
@@ -3541,22 +2551,19 @@ const LISTS = {
           void: ['chip-rose', 'VOID']
         };
         const [cls, label] = map[r.status] || ['chip-lavender', (r.status || 'DRAFT').toUpperCase()];
-        return `<span class="pastel-chip ${cls}">${label}</span>${r.sent_at ? ' <span class="pastel-chip chip-mint" title="Manually marked as sent">SENT</span>' : ''}${r.has_linked_invoice ? `<div class="sub" style="margin-top:3px;">Invoice: <button class="lk" type="button" data-act="view-linked-invoice" data-id="${r.converted_to_invoice_id}">${esc(r.converted_to_invoice_number || '')}</button></div>` : ''}`;
+        return `<span class="pastel-chip ${cls}">${label}</span>${r.sent_at ? ' <span class="pastel-chip chip-mint" title="Manually marked as sent">SENT</span>' : ''}`;
       }},
       { h: 'Expected Ship', s: 'expected_shipment_date', f: r => r.expected_shipment_date ? fd(r.expected_shipment_date) : (r.due_date ? fd(r.due_date) : '—') },
       { h: 'Total', s: 'total', ...money(r => inr(r.total)) }
     ],
     actions: r => {
-      const conversionReason = r.conversion_unavailable_reason || (r.has_linked_invoice
-        ? `This Sales Order has already been converted into Invoice ${r.converted_to_invoice_number || ''}. Further conversion is not permitted.`
-        : (r.status === 'void' ? 'Void sales orders cannot be converted.' : ''));
       const acts = [
         ['view', 'View'],
         ['edit', 'Edit'],
         ['sign', r.signature_data ? 'Signed ✓' : 'Sign']
       ];
-      acts.push(['convert-inv', 'Convert to Invoice', '', conversionReason]);
-      if (r.status !== 'void' && !r.has_linked_invoice) {
+      if (r.status !== 'void' && r.status !== 'closed') {
+        acts.push(['convert-inv', 'Convert to Invoice']);
         acts.push(['convert-challan', 'Create Delivery Challan']);
         acts.push(['check-stock', 'Check Stock']);
         acts.push(['convert-po', 'Convert to Purchase Order']);
@@ -3572,8 +2579,6 @@ const LISTS = {
     onAction: async (a, r) => {
       if (a === 'view') {
         viewSalesOrderDetail(r.id);
-      } else if (a === 'view-linked-invoice' && r.converted_to_invoice_id) {
-        docMasterDetail($('#pg'), 'invoices', r.converted_to_invoice_id);
       } else if (a === 'edit') {
         salesOrderForm(r.id);
       } else if (a === 'sign') {
@@ -3585,8 +2590,6 @@ const LISTS = {
           refresh();
         } catch (err) { toast(err.message, 'err'); }
       } else if (a === 'convert-inv') {
-        const conversionKey = beginConversionRequest('sales-order', r.id);
-        if (!conversionKey) return;
         try {
           const res = await api(`sales-orders/${r.id}/convert-to-invoice/`, { method: 'POST', body: {} });
           toast(`Sales Order ${r.number} converted to Invoice ${res.number || ''}!`, 'ok');
@@ -3594,12 +2597,7 @@ const LISTS = {
           setTimeout(() => {
             if (typeof docMasterDetail === 'function') docMasterDetail($('#pg'), 'invoices', res.id || res.invoice_id);
           }, 100);
-        } catch (err) {
-          toast(err.message, 'err');
-          if (err.status === 409) refresh();
-        } finally {
-          endConversionRequest(conversionKey);
-        }
+        } catch (err) { toast(err.message, 'err'); }
       } else if (a === 'convert-challan') {
         try {
           const res = await api(`sales-orders/${r.id}/convert-to-challan/`, { method: 'POST', body: {} });
@@ -3731,7 +2729,7 @@ const LISTS = {
     api: 'delivery-challans', title: 'Delivery Challans', bc: 'Sales', newLabel: 'New delivery challan', onNew: () => challanModal(), ordering: '-date', empty: 'No delivery challans yet.',
     cols: [
       { h: 'Date', s: 'date', f: r => fd(r.date) },
-      { h: 'Challan#', s: 'number', f: r => `<button class="lk" type="button" data-act="view" data-id="${r.id}">${esc(r.number)}</button>` },
+      { h: 'Challan#', s: 'number', f: r => `<button class="lk" type="button" data-act="${r.status === 'draft' ? 'edit' : 'print'}" data-id="${r.id}">${esc(r.number)}</button>` },
       { h: 'Customer', f: r => esc(r.customer_name) },
       { h: 'Type', f: r => esc(r.challan_type === 'relocating_goods' ? 'Relocating Goods' : r.challan_type === 'delivering_goods' ? 'Delivering Goods' : r.challan_type) },
       { h: 'Total', ...money(r => `${esc(r.currency || '')} ${inr(r.total || 0)}`) },
@@ -4929,23 +3927,6 @@ function openToolbarMenu(menu, trigger) {
 
 function handleToolbarMenuKeydown(event) {
   const targetMenu = event.target.closest('.tb-pop-menu');
-  if (!targetMenu && event.key === 'ArrowDown') {
-    const trigger = event.target.closest('[aria-haspopup="menu"]');
-    const menuId = trigger && trigger.getAttribute('aria-controls');
-    const menu = menuId ? document.getElementById(menuId) : null;
-    if (trigger && menu && menu.classList.contains('tb-pop-menu')) {
-      if (!isToolbarMenuOpen(menu)) {
-        closeToolbarMenus(event.currentTarget);
-        openToolbarMenu(menu, trigger);
-      }
-      const firstItem = menu.querySelector('button:not(:disabled)');
-      if (firstItem) {
-        event.preventDefault();
-        firstItem.focus();
-      }
-      return;
-    }
-  }
   const menu = targetMenu || (event.key === 'Escape'
     ? Array.from(event.currentTarget.querySelectorAll('.tb-pop-menu')).find(isToolbarMenuOpen)
     : null);
@@ -5012,9 +3993,12 @@ function ensureCommunicationStyles() {
 async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
   const existing = document.querySelector('.mo[data-communication-dialog="email"]');
   if (existing) {
-    const firstField = existing.querySelector('input:not([disabled]), textarea');
-    if (firstField) firstField.focus();
-    return;
+    if (existing.dataset.organizationId === String(APP.org?.id || '')) {
+      const firstField = existing.querySelector('input:not([disabled]), textarea');
+      if (firstField) firstField.focus();
+      return;
+    }
+    existing.querySelector('[data-close]')?.click();
   }
   let data;
   try {
@@ -5037,22 +4021,19 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
         <div class="communication-field-grid">
           <label for="communication-from">From</label>
           <div class="communication-email-control">
-            <input class="in" id="communication-from" value="${esc(formattedFrom)}" aria-describedby="communication-from-error" required>
+            <input class="in" id="communication-from" value="${esc(formattedFrom)}" required>
             <button class="btn" type="button" data-restore-email="from" title="Restore the default sender">Restore</button>
           </div>
           <div class="communication-field-error" id="communication-from-error" role="alert" hidden></div>
           <label for="communication-reply-to">Reply-To</label>
           <div class="communication-email-control">
-            <input class="in" type="email" id="communication-reply-to" value="${esc(replyTo)}" placeholder="Organization reply address" aria-describedby="communication-reply-to-error">
+            <input class="in" type="email" id="communication-reply-to" value="${esc(replyTo)}" placeholder="Organization reply address">
             <button class="btn" type="button" data-restore-email="reply-to" title="Restore the organization email">Restore</button>
           </div>
           <div class="communication-field-error" id="communication-reply-to-error" role="alert" hidden></div>
-          <label for="communication-to">Send To</label><input class="in" id="communication-to" value="${esc(recipientEmail)}" placeholder="customer@example.com" aria-describedby="communication-to-error" required>
-          <div class="communication-field-error" id="communication-to-error" role="alert" hidden></div>
-          <label for="communication-cc">Cc</label><input class="in" id="communication-cc" value="" placeholder="Optional recipients" aria-describedby="communication-cc-error">
-          <div class="communication-field-error" id="communication-cc-error" role="alert" hidden></div>
-          <label for="communication-bcc">Bcc</label><input class="in" id="communication-bcc" value="" placeholder="Optional recipients" aria-describedby="communication-bcc-error">
-          <div class="communication-field-error" id="communication-bcc-error" role="alert" hidden></div>
+          <label for="communication-to">Send To</label><input class="in" id="communication-to" value="${esc(recipientEmail)}" placeholder="customer@example.com" required>
+          <label for="communication-cc">Cc</label><input class="in" id="communication-cc" value="" placeholder="Optional recipients">
+          <label for="communication-bcc">Bcc</label><input class="in" id="communication-bcc" value="" placeholder="Optional recipients">
           <label for="communication-subject">Subject</label><input class="in" id="communication-subject" value="${esc(data.subject || '')}" required>
         </div>
         ${scheduled ? `<div class="communication-schedule-row">
@@ -5128,29 +4109,6 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     field.value = isSender ? defaultFrom : replyTo;
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  const recipientFields = [
-    { field: $('#communication-to', m.el), error: $('#communication-to-error', m.el), required: true },
-    { field: $('#communication-cc', m.el), error: $('#communication-cc-error', m.el), required: false },
-    { field: $('#communication-bcc', m.el), error: $('#communication-bcc-error', m.el), required: false },
-  ];
-  let recipientValidationAttempted = false;
-  const validateRecipientField = ({ field, error, required }) => {
-    const recipients = field.value.split(/[,;\n]+/).map(value => value.trim()).filter(Boolean);
-    let message = '';
-    if (required && !recipients.length) message = 'Enter at least one recipient email address.';
-    else if (recipients.some(value => !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(value))) {
-      message = 'Enter a valid email address.';
-    }
-    error.textContent = message;
-    error.hidden = !message;
-    field.setAttribute('aria-invalid', message ? 'true' : 'false');
-    return message;
-  };
-  recipientFields.forEach(recipient => recipient.field.addEventListener('input', () => {
-    if (recipientValidationAttempted) validateRecipientField(recipient);
-  }));
-  let communicationIdempotencyFingerprint = '';
-  let communicationIdempotencyKey = '';
   m.el.addEventListener('click', async event => {
     const command = event.target.closest('[data-editor-command]');
     if (command) {
@@ -5208,6 +4166,7 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     const bcc = $('#communication-bcc', m.el).value.trim();
     const subject = $('#communication-subject', m.el).value.trim();
     const bodyHtml = editor.innerHTML.trim();
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     identityValidationAttempted = true;
     const identityErrors = [
       validateIdentityField(senderField, senderError, true, emailAddressFromField(senderField.value)),
@@ -5218,12 +4177,9 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
       (senderError.textContent ? senderField : replyToField).focus();
       return;
     }
-    recipientValidationAttempted = true;
-    const recipientErrors = recipientFields.map(validateRecipientField).filter(Boolean);
-    if (recipientErrors.length) {
-      const invalidField = recipientFields.find(recipient => recipient.error.textContent);
-      toast(recipientErrors[0], 'err');
-      invalidField.field.focus();
+    const recipients = [to, ...cc.split(/[,;]+/), ...bcc.split(/[,;]+/)].map(value => value.trim()).filter(Boolean);
+    if (!to || recipients.some(value => !emailPattern.test(value))) {
+      toast('Enter valid To, Cc and Bcc email addresses.', 'err');
       return;
     }
     if (!subject || !bodyHtml) {
@@ -5232,14 +4188,6 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
     }
     button.disabled = true;
     try {
-      let scheduledAt = '';
-      let timezoneName = '';
-      if (scheduled) {
-        const selectedTime = $('#communication-scheduled-at', m.el).value;
-        if (!selectedTime) throw new Error('Select a scheduled date and time.');
-        scheduledAt = new Date(selectedTime).toISOString();
-        timezoneName = $('#communication-timezone', m.el).value;
-      }
       const attachments = await Promise.all(uploadedAttachmentIds.map(item => new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve({
@@ -5250,22 +4198,6 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
         reader.onerror = () => reject(new Error(`Could not read attachment "${item.file.name}".`));
         reader.readAsDataURL(item.file);
       })));
-      const requestFingerprint = JSON.stringify({
-        kind, id: doc.id, to, cc, bcc, subject, bodyHtml, scheduledAt, timezoneName,
-        fromEmail: emailAddressFromField(senderField.value), replyTo: replyToField.value.trim(),
-        attachDocumentPdf: !!$('#communication-document-pdf', m.el)?.checked,
-        attachCustomerStatement: !!$('#communication-statement', m.el)?.checked,
-        attachments: uploadedAttachmentIds.map(item => [
-          item.file.name, item.file.size, item.file.lastModified,
-        ]),
-      });
-      if (requestFingerprint !== communicationIdempotencyFingerprint) {
-        communicationIdempotencyFingerprint = requestFingerprint;
-        const uniqueId = typeof crypto !== 'undefined' && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        communicationIdempotencyKey = `email-${kind}-${doc.id}-${uniqueId}`;
-      }
       const payload = {
         kind, id: doc.id, channel: 'email',
         to, cc, bcc, subject, body: bodyHtml,
@@ -5275,11 +4207,14 @@ async function openSendEmailModal(doc, kind, onDone, scheduled = false) {
         attach_customer_statement: !!$('#communication-statement', m.el)?.checked,
         attachment_ids: [],
         attachments,
-        idempotency_key: communicationIdempotencyKey,
+        idempotency_key: `email-${kind}-${doc.id}-${Date.now()}`,
       };
       if (scheduled) {
-        payload.scheduled_at = scheduledAt;
-        payload.timezone = timezoneName;
+        const scheduledAt = $('#communication-scheduled-at', m.el).value;
+        if (!scheduledAt) throw new Error('Select a scheduled date and time.');
+        payload.scheduled_at = new Date(scheduledAt).toISOString();
+        payload.timezone = $('#communication-timezone', m.el).value;
+        payload.attachments = [];
         await api('communications/schedule/', { method: 'POST', body: payload });
         toast('Email scheduled successfully.', 'ok');
       } else {
@@ -5315,11 +4250,7 @@ function openSendSmsModal(doc, kind, onDone) {
   }
   const partyName = doc.party || party.name || 'Customer';
   const orgName = (APP.org && APP.org.name) || 'Convosis';
-  const defaultMsg = kind === 'payments-received'
-    ? `Dear ${partyName}, we received your payment of ${inr(doc.amount)} on ${fd(doc.date)}. Receipt ${doc.number}. - ${orgName}`
-    : kind === 'quotes'
-      ? `Dear ${partyName}, quote ${doc.number} for ${inr(doc.total)} is ready for your review. - ${orgName}`
-    : `Dear ${partyName}, invoice ${doc.number} for ${inr(doc.total)} has been generated. Due date: ${fd(doc.due_date)}. - ${orgName}`;
+  const defaultMsg = `Dear ${partyName}, invoice ${doc.number} for ${inr(doc.total)} has been generated. Due date: ${fd(doc.due_date)}. - ${orgName}`;
   const m = Modal.open({
     title: `Send SMS · ${esc(doc.number || '')}`,
     wide: false,
@@ -5332,7 +4263,6 @@ function openSendSmsModal(doc, kind, onDone) {
           </select>
           <input class="in" id="communication-sms-phone" value="${esc(phone)}" placeholder="9876543210" inputmode="tel" required>
         </div>
-        <div class="communication-field-error" id="communication-sms-phone-error" role="alert" hidden></div>
         <label for="communication-sms-message">Message</label>
         <textarea class="in" id="communication-sms-message" rows="7" maxlength="1600" required>${esc(defaultMsg)}</textarea>
         <div class="communication-character-count"><span id="communication-sms-count">${defaultMsg.length}</span> characters</div>
@@ -5341,77 +4271,29 @@ function openSendSmsModal(doc, kind, onDone) {
     footer: '<button class="btn" type="button" data-close>Cancel</button><button class="btn p" type="button" id="communication-sms-send">Send SMS</button>'
   });
   ensureCommunicationStyles();
-  m.el.setAttribute('data-communication-dialog', 'sms');
-  const phoneField = $('#communication-sms-phone', m.el);
-  const countryField = $('#communication-sms-country', m.el);
-  const phoneError = $('#communication-sms-phone-error', m.el);
-  let phoneValidationAttempted = false;
-  const validatePhone = () => {
-    const rawPhone = phoneField.value.trim();
-    const digits = rawPhone.replace(/\D/g, '');
-    const normalized = rawPhone.startsWith('+')
-      ? `+${digits}`
-      : `${countryField.value || '+91'}${digits.length === 11 && (countryField.value || '+91') === '+91' && digits.startsWith('0') ? digits.slice(1) : digits}`;
-    let message = '';
-    if (!rawPhone) {
-      message = 'Mobile phone number is required.';
-    } else if (
-      !/^\+?[\d\s().-]+$/.test(rawPhone)
-      || (rawPhone.match(/\+/g) || []).length > 1
-      || (rawPhone.includes('+') && !rawPhone.startsWith('+'))
-      || !/^\+[1-9]\d{7,14}$/.test(normalized)
-      || (normalized.startsWith('+91') && !/^\+91[6-9]\d{9}$/.test(normalized))
-    ) {
-      message = 'Enter a valid mobile phone number in international format.';
-    }
-    phoneError.textContent = message;
-    phoneError.hidden = !message;
-    phoneField.setAttribute('aria-invalid', message ? 'true' : 'false');
-    return message ? '' : normalized;
-  };
-  phoneField.addEventListener('input', () => {
-    if (phoneValidationAttempted) validatePhone();
-  });
-  countryField.addEventListener('change', () => {
-    if (phoneValidationAttempted) validatePhone();
-  });
   const textarea = $('#communication-sms-message', m.el);
-  let smsIdempotencyFingerprint = '';
-  let smsIdempotencyKey = '';
   textarea.addEventListener('input', () => {
     $('#communication-sms-count', m.el).textContent = textarea.value.length;
   });
   $('#communication-sms-send', m.el).addEventListener('click', async event => {
     const button = event.currentTarget;
     if (button.disabled) return;
-    phoneValidationAttempted = true;
-    const phoneValue = validatePhone();
+    const countryCode = $('#communication-sms-country', m.el)?.value || '+91';
+    const localPhone = $('#communication-sms-phone', m.el).value.trim().replace(/[^\d]/g, '');
+    const phoneValue = `${countryCode}${localPhone}`;
     const messageValue = textarea.value.trim();
-    if (!phoneValue) {
-      toast(phoneError.textContent, 'err');
-      phoneField.focus();
+    if (!phoneValue || !messageValue) {
+      toast('Phone number and message are required.', 'err');
       return;
-    }
-    if (!messageValue) {
-      toast('Message is required.', 'err');
-      return;
-    }
-    const requestFingerprint = `${phoneValue}\u0000${messageValue}`;
-    if (requestFingerprint !== smsIdempotencyFingerprint) {
-      smsIdempotencyFingerprint = requestFingerprint;
-      const uniqueId = typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      smsIdempotencyKey = `sms-${kind}-${doc.id}-${uniqueId}`;
     }
     button.disabled = true;
     try {
       await api('communications/send/', {
         method: 'POST',
         body: { kind, id: doc.id, channel: 'sms', phone: phoneValue, recipient: phoneValue, message: messageValue,
-          idempotency_key: smsIdempotencyKey }
+          idempotency_key: `sms-${kind}-${doc.id}-${Date.now()}` }
       });
-      toast(`SMS accepted by the provider for ${phoneValue}.`, 'ok');
+      toast(`SMS sent to ${phoneValue}.`, 'ok');
       m.close();
       if (onDone) onDone();
     } catch (error) {
@@ -5657,23 +4539,6 @@ function openInvoicePreferencesModal(onDone) {
 }
 
 async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {}) {
-  if (root.id === 'pg' && SALES_PREVIEW_ROUTES[kind] && selectedId && selectedId !== 'new' && !openEdit) {
-    openSalesDocumentPreview(kind, selectedId);
-    return;
-  }
-  if (root.id === 'pg' && PURCHASE_PREVIEW_ROUTES[kind] && selectedId && selectedId !== 'new' && !openEdit) {
-    openPurchaseDocumentPreview(kind, selectedId);
-    return;
-  }
-  const routeVersion = window.__appRouteVersion;
-  const instanceToken = `${kind}:${Date.now()}:${Math.random()}`;
-  const isSalesPreview = Boolean(SALES_PREVIEW_ROUTES[kind]);
-  const isPurchasePreview = Boolean(PURCHASE_PREVIEW_ROUTES[kind]);
-  const isRoutedPreview = isSalesPreview || isPurchasePreview;
-  root.dataset.docMasterDetailToken = instanceToken;
-  const isCurrent = () => !isRoutedPreview || (root.isConnected &&
-    root.dataset.docMasterDetailToken === instanceToken &&
-    routeVersion === window.__appRouteVersion);
   const KIND_CONFIG = {
     'invoices': {
       title: 'Invoices',
@@ -5749,21 +4614,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       searchPlaceholder: 'Search retainers…',
       formFn: (id, target, done, opts) => retainerInvoiceForm(id, target, done, opts)
     },
-    'delivery-challans': {
-      title: 'Delivery Challans',
-      singular: 'Delivery Challan',
-      isCust: true,
-      statusFilters: [
-        { val: '', label: 'All Delivery Challans' },
-        { val: 'draft', label: 'Draft' },
-        { val: 'open', label: 'Open' },
-        { val: 'closed', label: 'Closed' },
-        { val: 'returned', label: 'Returned' },
-        { val: 'cancelled', label: 'Cancelled' }
-      ],
-      searchPlaceholder: 'Search delivery challans…',
-      formFn: id => challanModal(id)
-    },
     'bills': {
       title: 'Bills',
       singular: 'Bill',
@@ -5815,14 +4665,12 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   const isPO = kind === 'purchase-orders';
   const isRec = kind === 'recurring-invoices';
   const inv = kind === 'invoices';
-  const isDeliveryChallan = kind === 'delivery-challans';
   const isCustDoc = meta.isCust;
 
   let curFilter = '';
   let searchQuery = '';
   let docs = [];
   let curDoc = null;
-  let detailRequestSequence = 0;
   let listRequestSequence = 0;
   const masterSelectedIds = new Set();
 
@@ -5859,9 +4707,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       meta.formFn(editId, $('#pg'), (savedDoc) => {
         if (savedDoc) {
           docMasterDetail($('#pg'), kind, savedDoc.id);
-        } else if (isRoutedPreview && !editId && !curDoc) {
-          if (isSalesPreview) closeSalesDocumentPreview(kind);
-          else closePurchaseDocumentPreview(kind);
         } else {
           docMasterDetail($('#pg'), kind, editId || (curDoc ? curDoc.id : null));
         }
@@ -5932,7 +4777,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (searchQuery) qParams.q = searchQuery;
       const res = await api(`${kind}/?` + qs(qParams));
       if (requestSequence !== listRequestSequence) return;
-      if (!isCurrent()) return;
       docs = res.results || [];
       renderMasterList();
       if (selectedId === 'new') {
@@ -5941,11 +4785,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       }
       if (openEdit && selectedId) {
         openForm(selectedId);
-        return;
-      }
-      if (isRoutedPreview) {
-        if (selectedId) loadDetail(selectedId);
-        else renderDetailPane();
         return;
       }
       if (docs.length > 0) {
@@ -5957,7 +4796,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         if (eb) eb.addEventListener('click', () => openForm(null));
       }
     } catch (e) {
-      if (!isCurrent()) return;
       $('#master-list-box', root).innerHTML = errBox(e.message);
       const detailBox = $('#detail-col-box', root);
       if (detailBox) detailBox.innerHTML = errBox(e.message);
@@ -6016,21 +4854,13 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
   }
 
   async function loadDetail(id) {
-    const requestSequence = ++detailRequestSequence;
     const detailBox = $('#detail-col-box', root);
-    if (isSalesPreview) {
-      curDoc = null;
-      renderMasterList();
-    }
     detailBox.innerHTML = `<div style="display:grid;place-items:center;height:100%;">${spinner}</div>`;
     try {
-      const doc = await api(`${kind}/${id}/`);
-      if (!isCurrent() || requestSequence !== detailRequestSequence) return;
-      curDoc = doc;
+      curDoc = await api(`${kind}/${id}/`);
       renderMasterList();
       renderDetailPane();
     } catch (e) {
-      if (!isCurrent() || requestSequence !== detailRequestSequence) return;
       detailBox.innerHTML = errBox(e.message);
     }
   }
@@ -6047,23 +4877,11 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const d = curDoc;
     const posted = isRetainer ? (d.raw_status === 'sent' || d.raw_status === 'partial') : (d.raw_status === (inv ? 'sent' : 'open') || d.raw_status === 'partial');
     const attCount = (d.attachments ? d.attachments.length : (d.attachment_count || 0));
-    const quoteConversionReason = d.conversion_unavailable_reason ||
-      (d.has_active_sales_order
-        ? `This Quote has already been converted into Sales Order ${d.converted_to_sales_order_number || ''}. Further conversion is not permitted.`
-        : d.has_active_direct_invoice
-          ? `This Quote has already been converted into Invoice ${d.converted_to_invoice_number || ''}. Further conversion is not permitted.`
-          : (d.status === 'declined' ? 'Declined quotes cannot be converted.' : ''));
-    const salesOrderConversionReason = d.conversion_unavailable_reason || (d.has_linked_invoice
-      ? `This Sales Order has already been converted into Invoice ${d.converted_to_invoice_number || ''}. Further conversion is not permitted.`
-      : (d.status === 'void' ? 'Void sales orders cannot be converted.' : ''));
 
     detailBox.innerHTML = `
       <div class="doc-detail-bar doc-preview-toolbar${inv ? ' invoice-preview-toolbar' : ''}">
         <div class="doc-detail-title-grp">
           ${inv ? '' : `<h1 class="doc-detail-title">${esc(d.number || d.profile_name || 'Document')}</h1>`}
-          ${isQuote && d.has_active_sales_order ? `<button type="button" class="pastel-chip chip-indigo" data-act="view-linked-sales-order" title="Open linked Sales Order">Sales Order ${esc(d.converted_to_sales_order_number || '')}</button>` : ''}
-          ${isQuote && d.has_active_direct_invoice ? `<button type="button" class="pastel-chip chip-indigo" data-act="view-linked-invoice" title="Open linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</button>` : ''}
-          ${isSO && d.has_linked_invoice ? `<button type="button" class="pastel-chip chip-indigo" data-act="view-linked-invoice" title="Open linked Invoice">Invoice ${esc(d.converted_to_invoice_number || '')}</button>` : ''}
           <div class="doc-detail-actions">
             ${inv ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
@@ -6126,10 +4944,10 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
             ` : isQuote ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
-                <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}" type="button" data-pop-toggle="convert-pop" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''}><i class="fa-solid fa-arrow-right-arrow-left" style="font-size:11px;margin-right:4px;"></i> Convert ▾</button>
+                <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;" type="button" data-pop-toggle="convert-pop"><i class="fa-solid fa-arrow-right-arrow-left" style="font-size:11px;margin-right:4px;"></i> Convert ▾</button>
                 <div class="pop right tb-pop-menu" id="convert-pop" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:200px;z-index:120;padding:6px;background:var(--surface-glass-solid,#fff);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd-glass,#cbd5e1);">
-                  <button type="button" class="btn" data-act="convert-so" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}"><i class="fa-solid fa-file-invoice" style="color:#2563eb;"></i> Convert to Sales Order</button>
-                  <button type="button" class="btn" data-act="convert-inv" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;${quoteConversionReason ? 'opacity:.55;cursor:not-allowed;' : ''}"><i class="fa-solid fa-file-invoice-dollar" style="color:#10b981;"></i> Convert to Invoice</button>
+                  <button type="button" class="btn" data-act="convert-so" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-file-invoice" style="color:#2563eb;"></i> Convert to Sales Order</button>
+                  <button type="button" class="btn" data-act="convert-inv" style="width:100%;text-align:left;border:none;background:transparent;padding:6px 10px;font-size:12px;display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-file-invoice-dollar" style="color:#10b981;"></i> Convert to Invoice</button>
                 </div>
               </div>
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
@@ -6271,7 +5089,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
                 </div>
               </div>
               ${(posted || d.raw_status === 'draft') && num(d.balance) > 0 && d.raw_status !== 'void' ? `<button class="btn p" type="button" data-act="pay">Record Payment</button>` : ''}
-              ${isDeliveryChallan ? '' : (!isBill ? `<button class="btn" type="button" data-act="portal">Client Portal</button>` : `<button class="btn" type="button" data-act="vportal">Vendor Portal</button>`)}
+              ${!isBill ? `<button class="btn" type="button" data-act="portal">Client Portal</button>` : `<button class="btn" type="button" data-act="vportal">Vendor Portal</button>`}
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
                 <button class="btn" type="button" data-pop-toggle="more-pop-gen"><i class="fa-solid fa-ellipsis"></i> ▾</button>
                 <div class="pop right tb-pop-menu" id="more-pop-gen" style="display:none;position:absolute;top:100%;right:0;margin-top:4px;min-width:180px;z-index:120;padding:6px;background:var(--surface-glass-solid,#fff);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);border:1px solid var(--bd-glass,#cbd5e1);">
@@ -6301,17 +5119,17 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
             <span><b>WHAT'S NEXT?</b> Send this quote to your client, or convert directly to a Sales Order / Invoice.</span>
           </div>
           <div style="display:flex;gap:8px;">
-            <button class="btn" type="button" data-act="convert-so" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:${quoteConversionReason ? 'not-allowed' : 'pointer'};${quoteConversionReason ? 'opacity:.55;' : ''}">To Sales Order</button>
-            <button class="btn p" type="button" data-act="convert-inv" ${quoteConversionReason ? `disabled aria-disabled="true" title="${esc(quoteConversionReason)}"` : ''} style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:${quoteConversionReason ? 'not-allowed' : 'pointer'};${quoteConversionReason ? 'opacity:.55;' : ''}">To Invoice</button>
+            <button class="btn" type="button" data-act="convert-so" style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:pointer;">To Sales Order</button>
+            <button class="btn p" type="button" data-act="convert-inv" style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:pointer;">To Invoice</button>
           </div>
         </div>
-      ` : (isSO && d.status !== 'void') ? `
+      ` : (isSO && d.status !== 'closed' && d.status !== 'void') ? `
         <div class="whats-next-banner" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px 18px;margin:16px 24px 8px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#166534;">
             <span style="font-size:16px;">📦</span>
-            <span><b>${d.has_linked_invoice ? 'CONVERTED' : 'NEXT STEPS'}</b> ${d.has_linked_invoice ? `Linked Invoice ${esc(d.converted_to_invoice_number || '')}.` : 'Sales order is confirmed. Convert to an Invoice or dispatch goods.'}</span>
+            <span><b>WHAT'S NEXT?</b> Sales order is confirmed. Convert to an Invoice or dispatch goods.</span>
           </div>
-          <button class="btn p" type="button" data-act="convert-so-inv" ${salesOrderConversionReason ? `disabled aria-disabled="true" title="${esc(salesOrderConversionReason)}"` : ''} style="background:#16a34a;border-color:#15803d;border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;white-space:nowrap;cursor:${salesOrderConversionReason ? 'not-allowed' : 'pointer'};${salesOrderConversionReason ? 'opacity:.55;' : ''}">${d.has_linked_invoice ? `Invoice ${esc(d.converted_to_invoice_number || '')}` : 'Convert to Invoice'}</button>
+          <button class="btn p" type="button" data-act="convert-so-inv" style="background:#16a34a;border-color:#15803d;border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;white-space:nowrap;cursor:pointer;">Convert to Invoice</button>
         </div>
       ` : (isPO && d.status !== 'closed' && d.status !== 'void') ? `
         <div class="whats-next-banner" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px 18px;margin:16px 24px 8px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
@@ -6420,22 +5238,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     const card = e.target.closest('.doc-row-card');
     if (card) {
       const id = card.dataset.id;
-      if (String(curDoc && curDoc.id) === String(id)) return;
-      if (SALES_PREVIEW_ROUTES[kind]) {
-        selectedId = id;
-        const target = salesPreviewHash(kind, id);
-        if (target && location.hash !== target) {
-          history.pushState(history.state, '', target);
-          window._lastAppHash = target;
-        }
-      } else if (PURCHASE_PREVIEW_ROUTES[kind]) {
-        selectedId = id;
-        const target = purchasePreviewHash(kind, id);
-        if (target && location.hash !== target) {
-          history.replaceState(history.state, '', target);
-          window._lastAppHash = target;
-        }
-      }
       loadDetail(id);
       return;
     }
@@ -6457,12 +5259,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       const d = curDoc;
 
       // Conversions
-      if (act === 'view-linked-sales-order' && d.converted_to_sales_order_id) {
-        return viewSalesOrderDetail(d.converted_to_sales_order_id);
-      }
-      if (act === 'view-linked-invoice' && d.converted_to_invoice_id) {
-        return docMasterDetail($('#pg'), 'invoices', d.converted_to_invoice_id);
-      }
       if (act === 'convert-so') {
         return salesOrderForm(null, $('#pg'), (saved) => {
           if (saved) docMasterDetail($('#pg'), 'sales-orders', saved.id);
@@ -6803,8 +5599,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         return;
       }
       if (act === 'close') {
-        if (closeSalesDocumentPreview(kind)) return;
-        if (closePurchaseDocumentPreview(kind)) return;
         curDoc = null;
         const splitView = root.querySelector('.split-view-container');
         if (splitView) splitView.classList.remove('has-selection');
@@ -6833,8 +5627,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     if (e.defaultPrevented) return;
     if (e.key === 'Escape' && curDoc && !document.querySelector('.modal-backdrop, .custom-modal-overlay')) {
       e.preventDefault();
-      if (closeSalesDocumentPreview(kind)) return;
-      if (closePurchaseDocumentPreview(kind)) return;
       curDoc = null;
       const splitView = root.querySelector('.split-view-container');
       if (splitView) splitView.classList.remove('has-selection');
@@ -6922,14 +5714,6 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
       if (document.querySelector('.modal-overlay, .custom-modal-overlay, .modal-backdrop, .mo, .pop.on')) return;
       if (curDoc) {
         e.preventDefault();
-        if (closeSalesDocumentPreview(kind)) {
-          document.removeEventListener('keydown', onDocMasterKeyDown);
-          return;
-        }
-        if (closePurchaseDocumentPreview(kind)) {
-          document.removeEventListener('keydown', onDocMasterKeyDown);
-          return;
-        }
         curDoc = null;
         if (typeof LISTS !== 'undefined' && LISTS[kind]) {
           document.removeEventListener('keydown', onDocMasterKeyDown);
@@ -7303,7 +6087,6 @@ async function refundRetainerModal(doc, onDone) {
       await api(`retainer-invoices/${doc.id}/refund/`, {
         method: 'POST',
         body: {
-          idempotency_key: `cn-refund-${doc.id}-${Date.now()}`,
           amount: refAmt,
           date: d.date,
           mode: d.mode,
@@ -7633,6 +6416,7 @@ async function openCreditNoteRefundModal(doc, onDone) {
       await api(`credit-notes/${doc.id}/refund/`, {
         method: 'POST',
         body: {
+          idempotency_key: `cn-refund-${doc.id}-${Date.now()}`,
           amount: refAmt,
           date: d.date,
           mode: d.mode,
@@ -7751,10 +6535,6 @@ async function openCreditNoteApplyModal(creditDoc, onDone) {
   });
 
   m.el.addEventListener('click', async e => {
-    if (e.target.id === 'm-cn-submit-apply') {
-      if (e.target.disabled) return;
-      e.target.disabled = true;
-    }
     const maxBtn = e.target.closest('.cn-alloc-max');
     if (maxBtn) {
       const invId = maxBtn.dataset.id;
@@ -7773,6 +6553,9 @@ async function openCreditNoteApplyModal(creditDoc, onDone) {
     }
 
     if (e.target.id === 'm-cn-submit-apply') {
+      const submitButton = e.target;
+      if (submitButton.disabled) return;
+      submitButton.disabled = true;
       const dt = $('#m-cn-alloc-date', m.el).value;
       const allocs = [];
       $$('.cn-alloc-val', m.el).forEach(inp => {
@@ -7783,13 +6566,13 @@ async function openCreditNoteApplyModal(creditDoc, onDone) {
       });
       if (!allocs.length) {
         $('#m-cn-alloc-err', m.el).textContent = 'Please enter an amount to apply to at least one invoice.';
-        e.target.disabled = false;
+        submitButton.disabled = false;
         return;
       }
       let tot = allocs.reduce((a, b) => a + b.amount, 0);
       if (tot > avail + 0.009) {
         $('#m-cn-alloc-err', m.el).textContent = 'Total applied amount exceeds available credit note balance.';
-        e.target.disabled = false;
+        submitButton.disabled = false;
         return;
       }
 
@@ -7803,7 +6586,7 @@ async function openCreditNoteApplyModal(creditDoc, onDone) {
         if (onDone) onDone();
       } catch (err) {
         $('#m-cn-alloc-err', m.el).textContent = err.message;
-        e.target.disabled = false;
+        submitButton.disabled = false;
       }
     }
   });
@@ -8001,799 +6784,40 @@ async function viewRecurringInvoiceModal(id) {
   }
 }
 
-function expenseWorkspaceUrl({ id = '', view = 'all', search = '', ordering = '-date', page = 1 } = {}) {
-  const query = new URLSearchParams();
-  if (view && view !== 'all') query.set('view', view);
-  if (search) query.set('q', search);
-  if (ordering && ordering !== '-date') query.set('ordering', ordering);
-  if (page > 1) query.set('page', String(page));
-  const suffix = query.toString();
-  return `#/purchases/expenses${id ? `/${id}` : ''}${suffix ? `?${suffix}` : ''}`;
-}
-
-function expensePrintMarkup(expense, organization = APP.org, pdfMode = true) {
-  const taxLabel = expense.tax_name || (expense.gst_rate ? `${expense.gst_rate}% GST` : 'No tax');
-  const rows = [
-    ['Expense#', expense.number],
-    ['Date', fd(expense.date)],
-    ['Vendor', expense.vendor_name || 'Direct Expense'],
-    ['Expense account', expense.expense_account_name || '—'],
-    ['Paid through', expense.paid_through || '—'],
-    ['Invoice number', expense.reference || '—'],
-    ['GST treatment', expense.gst_treatment || '—'],
-    ['Tax', taxLabel],
-    ['Source of supply', expense.source_of_supply || '—'],
-    ['Destination of supply', expense.destination_of_supply || '—'],
-    ['Customer', expense.customer_name || '—'],
-    ['Billable', expense.billable_to_customer ? 'Yes' : 'No'],
-  ];
-  const logoData = organization?.logo_data || organization?.logo || '';
-  const logo = logoData ? `<img class="brand-logo" src="${esc(logoData)}" alt="">` : '';
-  const lineRows = (expense.line_items || []).map(line => `<tr><td>${esc(line.description || line.account_name || expense.expense_account_name || 'Expense')}</td><td>${esc(line.tax_name || 'No tax')}</td><td class="amount">${inr(line.total ?? line.amount)}</td></tr>`).join('');
-  const body = pdfMode
-    ? `<div class="doc-head"><div>${logo}<h1>${esc(organization?.legal_name || organization?.name || 'Convosis Books')}</h1><p>${esc(organization?.address || '')}</p><p>${esc(organization?.city || '')} ${esc(organization?.pincode || '')} · ${esc(organization?.country || 'India')}</p><p>${organization?.gstin ? `GSTIN: ${esc(organization.gstin)} · ` : ''}${esc(organization?.phone || '')}${organization?.email ? ` · ${esc(organization.email)}` : ''}</p></div><div class="doc-title"><b>EXPENSE</b><div>${esc(expense.number || '')}</div></div></div>
-       <table class="doc-meta">${rows.map(([label, value]) => `<tr><th>${esc(label)}</th><td>${esc(value || '—')}</td></tr>`).join('')}</table>
-       <table class="doc-lines"><thead><tr><th>Description</th><th>Tax</th><th class="amount">Amount</th></tr></thead><tbody>${lineRows || `<tr><td>${esc(expense.notes || expense.expense_account_name || 'Expense')}</td><td>${esc(taxLabel)}</td><td class="amount">${inr(expense.total)}</td></tr>`}</tbody></table>
-       <div class="doc-totals"><div><span>Amount</span><b>${inr(expense.amount)}</b></div><div><span>Tax</span><b>${inr(expense.tax_amount)}</b></div><div class="grand"><span>Total</span><b>${inr(expense.total)}</b></div></div>
-       ${expense.notes ? `<p class="doc-notes"><b>Notes:</b> ${esc(expense.notes)}</p>` : ''}
-       <div class="signature"><span>Authorized Signature</span></div>`
-    : `<h2>Expense Details</h2>${rows.map(([label, value]) => `<p><b>${esc(label)}:</b> ${esc(value || '—')}</p>`).join('')}<p><b>Notes:</b> ${esc(expense.notes || '—')}</p><p><b>Total:</b> ${inr(expense.total)}</p>`;
-  return `<html><head><meta charset="utf-8"><title>Expense ${esc(expense.number)}</title><style>
-    *{box-sizing:border-box}body{font:13px Arial,sans-serif;color:#1f2937;margin:28px}.doc-head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #2563eb;padding-bottom:18px}.doc-head h1{font-size:20px;margin:6px 0}.doc-head p{margin:0;color:#64748b}.brand-logo{max-width:160px;max-height:52px;object-fit:contain}.doc-title{text-align:right;font-size:15px}.doc-title b{font-size:12px;letter-spacing:1px;color:#2563eb}.doc-meta{width:100%;margin:18px 0;border-collapse:collapse}.doc-meta th,.doc-meta td{border-bottom:1px solid #e5e7eb;padding:8px;text-align:left;vertical-align:top}.doc-meta th{width:35%;color:#64748b;font-weight:600}.doc-lines{width:100%;border-collapse:collapse;margin:20px 0}.doc-lines th,.doc-lines td{padding:9px;border-bottom:1px solid #e5e7eb;text-align:left}.doc-lines th{background:#f8fafc}.amount{text-align:right!important}.doc-totals{width:280px;margin-left:auto}.doc-totals div{display:flex;justify-content:space-between;padding:6px 0}.doc-totals .grand{border-top:1px solid #cbd5e1;font-size:16px;font-weight:bold;color:#1d4ed8}.doc-notes{margin-top:24px}.signature{margin-top:80px;text-align:right}.signature span{display:inline-block;border-top:1px solid #64748b;padding-top:7px;min-width:180px;text-align:center;color:#64748b}@media print{body{margin:15mm}}
-  </style></head><body>${body}</body></html>`;
-}
-
-function printExpense(expense, pdfMode = true) {
-  const popup = window.open('', '_blank');
-  if (!popup) {
-    toast('Allow pop-ups to print or save this expense as PDF.', 'err');
-    return;
-  }
-  popup.document.open();
-  popup.document.write(expensePrintMarkup(expense, APP.org, pdfMode));
-  popup.document.close();
-  popup.onload = () => {
-    popup.focus();
-    popup.print();
-  };
-}
-
-async function expensesPage(root, selectedId = null) {
-  const replacement = root.cloneNode(false);
-  root.replaceWith(replacement);
-  root = replacement;
-  const token = `${selectedId || ''}:${Date.now()}`;
-  root.dataset.expensePageToken = token;
-  const currentParams = new URLSearchParams((location.hash.split('?')[1] || '').split('#')[0]);
-  const viewKey = currentParams.get('view') || 'all';
-  const search = currentParams.get('q') || '';
-  const ordering = currentParams.get('ordering') || '-date';
-  const page = Math.max(1, Number(currentParams.get('page') || 1));
-  root.innerHTML = `<div class="bc">Home / Purchases / Expenses</div><div class="card"><div class="cb">${spinner}</div></div>`;
-
-  let savedViews = [];
-  let response;
-  let expense = null;
-  let attachments = [];
-  let comments = [];
-  let journals = [];
-  try {
-    savedViews = await api('expenses/saved-views/');
-    const query = { page, page_size: 50, ordering, q: search };
-    if (viewKey.startsWith('saved-')) {
-      const saved = savedViews.find(item => String(item.id) === viewKey.slice(6));
-      Object.assign(query, saved?.filters || {});
-      if (saved?.filters?.search) query.q = saved.filters.search;
-    } else {
-      const filters = {
-        unbilled: { status: 'unbilled' },
-        invoiced: { status: 'invoiced' },
-        reimbursed: { reimbursed: 'true' },
-        billable: { billable: 'true' },
-        non_billable: { billable: 'false' },
-        with_receipts: { has_receipt: 'true' },
-        without_receipts: { has_receipt: 'false' },
-      };
-      Object.assign(query, filters[viewKey] || {});
-    }
-    response = await api(`expenses/?${qs(query)}`);
-    if (selectedId) {
-      [expense, attachments, comments, journals] = await Promise.all([
-        api(`expenses/${selectedId}/`),
-        api(`attachments/?entity_type=expense&entity_id=${selectedId}`),
-        api(`expenses/${selectedId}/comments/`),
-        api(`expenses/${selectedId}/journal/`),
-      ]);
-    }
-  } catch (error) {
-    if (root.dataset.expensePageToken === token) root.innerHTML = errBox(error.message || 'Could not load expenses.', true);
-    return;
-  }
-  if (!root.isConnected || root.dataset.expensePageToken !== token) return;
-
-  const viewOptions = [
-    ['all', 'All Expenses'],
-    ['unbilled', 'Unbilled'],
-    ['invoiced', 'Invoiced'],
-    ['reimbursed', 'Reimbursed'],
-    ['billable', 'Billable'],
-    ['non_billable', 'Non-Billable'],
-    ['with_receipts', 'With Receipts'],
-    ['without_receipts', 'Without Receipts'],
-    ...savedViews.map(saved => [`saved-${saved.id}`, saved.name]),
-    ['new_view', 'New View'],
-  ];
-  const sortFields = [
-    ['created_at', 'Created Time'],
-    ['date', 'Date'],
-    ['expense_account', 'Expense Account'],
-    ['vendor', 'Vendor Name'],
-    ['paid_through', 'Paid Through'],
-    ['customer', 'Customer Name'],
-    ['amount', 'Amount'],
-  ];
-  const sortLabel = sortFields.find(([key]) => ordering.replace(/^-/, '') === key)?.[1] || 'Date';
-  const rows = response.results || [];
-  const hasSelection = Boolean(selectedId && expense);
-  const listColumns = `<colgroup><col style="width:100px"><col style="width:190px"><col style="width:160px"><col style="width:170px"><col style="width:140px"><col style="width:150px"><col style="width:115px"><col style="width:110px"></colgroup>`;
-  const tableRows = rows.map(row => `<tr class="${String(row.id) === String(selectedId || '') ? 'active' : ''}" data-expense-row="${row.id}" tabindex="0">
-    <td>${fd(row.date)}</td><td title="${esc(row.expense_account_name || '')}">${esc(row.expense_account_name || '—')}</td>
-    <td title="${esc(row.reference || '')}">${esc(row.reference || '—')}</td><td title="${esc(row.vendor_name || '')}">${esc(row.vendor_name || 'Direct Expense')}</td>
-    <td>${esc(row.paid_through || '—')}</td><td>${esc(row.customer_name || '—')}</td>
-    <td>${badge(row.invoice_id ? 'Invoiced' : row.is_reimbursed ? 'Reimbursed' : row.billable_to_customer ? 'Billable' : 'Non-Billable', row.invoice_id || row.is_reimbursed ? 'up' : '')}</td>
-    <td class="r">${inr(row.total)}</td>
-  </tr>`).join('');
-  const activeViewLabel = viewOptions.find(([value]) => value === viewKey)?.[1] || 'All Expenses';
-  const resizeState = (() => {
-    try { return JSON.parse(localStorage.getItem('expenseColumnWidths') || '{}'); } catch (_) { return {}; }
-  })();
-  root.innerHTML = `
-    <style>
-      .expense-page { color:var(--tx); }
-      .expense-toolbar { display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0; }
-      .expense-tabs { display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--bd);margin-bottom:12px;overflow-x:auto;white-space:nowrap; }
-      .expense-tabs>a { flex:0 0 auto;text-decoration:none;color:var(--mu);padding:10px 12px;border-bottom:2px solid transparent; }
-      .expense-tabs .active { color:var(--accent);border-bottom-color:var(--accent);font-weight:700; }
-      .expense-view-trigger { border:0;background:transparent;color:var(--tx);font:inherit;font-weight:700;padding:10px 12px;cursor:pointer; }
-      .expense-view-menu { min-width:220px; }
-      .expense-view-menu button { justify-content:space-between; }
-      .expense-drop-wrap { position:relative;display:inline-flex; }
-      .expense-drop-menu { position:absolute;display:none;right:0;top:calc(100% + 5px);min-width:205px;max-height:70vh;overflow:auto;z-index:140;background:var(--surface-glass-elevated,var(--bg-card));border:1px solid var(--bd);border-radius:11px;padding:6px;box-shadow:0 12px 32px rgba(15,23,42,.22); }
-      .expense-drop-menu.open { display:block; }
-      .expense-drop-menu button { display:flex;width:100%;text-align:left;gap:8px;align-items:center;border:0;background:transparent;color:var(--tx);padding:8px 10px;border-radius:7px;cursor:pointer;font:inherit;font-size:12px; }
-      .expense-drop-menu button:hover,.expense-drop-menu button:focus-visible { background:var(--accent-soft,rgba(59,130,246,.1));outline:none; }
-      .expense-menu-group { position:relative; }
-      .expense-submenu { display:none;position:absolute;right:calc(100% + 4px);top:0;min-width:190px;max-height:55vh;overflow:auto;background:var(--surface-glass-elevated,var(--bg-card));border:1px solid var(--bd);border-radius:9px;padding:5px;box-shadow:0 10px 26px rgba(15,23,42,.2); }
-      .expense-menu-group:hover .expense-submenu,.expense-menu-group:focus-within .expense-submenu { display:block; }
-      .expense-toolbar .in { min-width:190px; }
-      .expense-workspace { display:flex;height:calc(100vh - 275px);min-height:430px;max-height:none;overflow:visible;border:1px solid var(--bd);border-radius:10px;background:var(--glass,rgba(255,255,255,.55));box-shadow:var(--shadow-sm,0 8px 24px rgba(30,41,59,.06)); }
-      .expense-master { flex:0 0 ${hasSelection ? '42%' : '100%'};min-width:0;display:flex;flex-direction:column;border-right:${hasSelection ? '1px solid var(--bd)' : '0'}; }
-      .expense-master-tools { padding:10px;display:flex;gap:8px;border-bottom:1px solid var(--bd);align-items:center;flex-wrap:wrap; }
-      .expense-master-scroll { flex:1;min-height:0;overflow:auto; }
-      .expense-master-scroll table { width:100%;min-width:960px;border-collapse:collapse;table-layout:fixed; }
-      .expense-master-scroll th,.expense-master-scroll td { border-bottom:1px solid var(--bd);padding:10px 9px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px; }
-      .expense-master-scroll th { position:sticky;top:0;background:var(--surface-glass-elevated,var(--bg-card));z-index:2;color:var(--mu);font-weight:700;resize:horizontal; }
-      .expense-master-scroll td.r { text-align:right; }
-      .expense-master-scroll tbody tr { cursor:pointer; }
-      .expense-master-scroll tbody tr:hover,.expense-master-scroll tbody tr.active { background:var(--accent-soft,rgba(59,130,246,.09)); }
-      .expense-detail { flex:1;min-width:0;display:flex;flex-direction:column;overflow:visible; }
-      .expense-detail-head { position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border-bottom:1px solid var(--bd);background:var(--surface-glass-elevated,var(--bg-card)); }
-      .expense-detail-head>div:first-child { flex:1;min-width:0; }
-      .expense-detail-head h2 { font-size:14px;margin:0;overflow-wrap:anywhere; }
-      .expense-detail-head .act { flex-wrap:nowrap;gap:4px;max-width:72%;overflow-x:auto; }
-      .expense-detail-head .act .btn { padding:7px 8px;font-size:11px;white-space:nowrap; }
-      .expense-preview-scroll { flex:1;overflow:auto;min-height:0;padding:16px; }
-      .expense-preview-grid { display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:0 20px;align-items:start; }
-      .expense-preview-card { border:0;border-bottom:1px solid var(--bd);background:transparent;border-radius:0;padding:14px 4px;min-width:0; }
-      .expense-preview-card h3 { margin:0 0 10px;font-size:13px; }
-      .expense-preview-kv { display:grid;grid-template-columns:minmax(110px,34%) minmax(0,1fr);gap:9px 14px;font-size:12px; }
-      .expense-preview-kv span:nth-child(odd) { color:var(--mu); }
-      .expense-preview-attachments { grid-column:2;grid-row:1 / span 5;border-left:1px solid var(--bd);padding-left:16px; }
-      .expense-preview-receipt-drop { display:flex;flex-direction:column;align-items:center;gap:8px;padding:18px 10px;border:1px dashed var(--bd);border-radius:8px;text-align:center; }
-      .expense-preview-receipt-drop.dragover { border-color:var(--accent);background:var(--accent-soft,rgba(59,130,246,.08)); }
-      .expense-preview-journal table { width:100%;border-collapse:collapse;font-size:12px; }
-      .expense-preview-journal td,.expense-preview-journal th { padding:7px;border-bottom:1px solid var(--bd);text-align:left; }
-      .expense-preview-journal .r { text-align:right; }
-      .expense-comments { margin-top:12px; }
-      .expense-comment { border-bottom:1px solid var(--bd);padding:8px 0;font-size:12px; }
-      .expense-comment small { color:var(--mu); }
-      .expense-pdf-frame { display:block;width:100%;height:100%;min-height:620px;border:0;background:#fff;border-radius:8px; }
-      .expense-empty { margin:auto;text-align:center;max-width:650px;padding:38px 28px; }
-      .expense-empty-icon { width:64px;height:64px;margin:0 auto 16px;display:grid;place-items:center;border-radius:50%;background:var(--accent-soft,rgba(59,130,246,.1));color:var(--accent);font-size:26px; }
-      .expense-empty h2 { margin:0 0 8px;font-size:21px; }
-      .expense-empty-flow { display:flex;justify-content:center;align-items:center;gap:10px;margin:24px auto;color:var(--mu);font-size:12px; }
-      .expense-empty-flow span { padding:8px 10px;border:1px solid var(--bd);border-radius:7px; }
-      .expense-empty-flow i { color:var(--accent); }
-      .expense-receipt-onboard { max-width:960px;margin:22px auto;padding:24px;text-align:center; }
-      .expense-receipt-list { display:flex;flex-direction:column;gap:8px; }
-      .expense-receipt-row { display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px;border:1px solid var(--bd);border-radius:10px;background:var(--glass-soft,rgba(255,255,255,.25)); }
-      .expense-inbox-drop { padding:36px 16px;text-align:center;border:1px dashed var(--bd);border-radius:13px;background:var(--glass-soft,rgba(255,255,255,.3)); }
-      .expense-inbox-drop.dragover { border-color:var(--accent);background:var(--accent-soft,rgba(59,130,246,.1)); }
-      @media(max-width:950px) { .expense-preview-grid { grid-template-columns:minmax(0,1fr); } .expense-preview-attachments { grid-column:1;grid-row:auto;border-left:0;padding-left:4px; } }
-      @media(max-width:950px) { .expense-workspace { height:auto;min-height:580px;flex-direction:column; } .expense-master { flex-basis:auto;max-height:55vh;border-right:0;border-bottom:1px solid var(--bd); } .expense-detail { min-height:520px; } .expense-detail-head .act { max-width:100%; } }
-      @media(max-width:600px) { .expense-preview-grid { grid-template-columns:1fr; } .expense-toolbar { align-items:stretch; } .expense-toolbar > * { flex:1; } .expense-detail-head { align-items:flex-start;flex-wrap:wrap; } .expense-detail-head .act { max-width:100%;overflow-x:auto; } .expense-empty-flow { flex-direction:column; } }
-      [data-theme="dark"] .expense-workspace { background:var(--glass,rgba(15,23,42,.55)); }
-    </style>
-    <div class="bc">Home / Purchases / Expenses</div>
-    <div class="hd"><h1>Expenses</h1><div class="act">
-      <button class="btn" type="button" data-exp-action="import"><i class="fa-solid fa-file-import"></i> Import Expenses</button>
-      <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="upload">Upload Expense ▾</button><div class="expense-drop-menu" data-exp-menu="upload">
-        <button type="button" data-exp-action="attach-desktop">Attach From Desktop</button>
-        <button type="button" data-exp-action="receipt-inbox">Open Receipts Inbox</button>
-      </div></div>
-      <div class="expense-drop-wrap"><button class="btn p" type="button" data-exp-toggle="new">+ New ▾</button><div class="expense-drop-menu" data-exp-menu="new">
-        <button type="button" data-exp-action="new-expense">Record Expense</button>
-        <button type="button" data-exp-action="new-mileage">Record Mileage</button>
-      </div></div>
-      <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="more" aria-label="More expense actions">⋮</button><div class="expense-drop-menu" data-exp-menu="more">
-        <div class="expense-menu-group"><button type="button">Sort By ▸</button><div class="expense-submenu">${sortFields.map(([key,label]) => `<button type="button" data-exp-sort="${key}">${esc(label)}${ordering.replace(/^-/, '') === key ? (ordering.startsWith('-') ? ' ↓' : ' ↑') : ''}</button>`).join('')}</div></div>
-        <button type="button" data-exp-action="import">Import Expenses</button>
-        <div class="expense-menu-group"><button type="button">Export ▸</button><div class="expense-submenu"><button type="button" data-exp-action="export-all">Export Expenses</button><button type="button" data-exp-action="export-view">Export Current View</button></div></div>
-        <button type="button" data-exp-action="preferences">Preferences</button>
-        <button type="button" data-exp-action="custom-fields">Manage Custom Fields</button>
-        <button type="button" data-exp-action="refresh">Refresh List</button>
-        <button type="button" data-exp-action="reset-columns">Reset Column Width</button>
-      </div></div>
-    </div></div>
-    <div class="expense-tabs">
-      <a href="#/purchases/expenses/receipts" class="">Receipts Inbox</a>
-      <div class="expense-drop-wrap"><button type="button" class="expense-view-trigger" data-exp-toggle="views" aria-label="Choose expense view">${esc(activeViewLabel)} <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
-        <div class="expense-drop-menu expense-view-menu" data-exp-menu="views">
-          ${viewOptions.filter(([value]) => value !== 'new_view').map(([value,label]) => `<button type="button" data-exp-view="${esc(value)}">${esc(label)}${viewKey === value ? '<i class="fa-solid fa-check" aria-hidden="true"></i>' : ''}</button>`).join('')}
-          <button type="button" data-exp-action="new-view"><span>+ New View</span></button>
-        </div>
-      </div>
-    </div>
-    <div class="expense-toolbar">
-      <form id="expense-search-form" style="display:flex;gap:8px;flex:1;max-width:520px;">
-        <input class="in" type="search" name="q" value="${esc(search)}" placeholder="Search expenses" aria-label="Search expenses">
-        <button class="btn" type="submit"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
-      </form>
-      <span class="sub">${response.count || 0} ${response.count === 1 ? 'expense' : 'expenses'}</span>
-    </div>
-    <div class="expense-workspace">
-      <section class="expense-master">
-        <div class="expense-master-tools"><span class="sub">${esc(viewOptions.find(([value]) => value === viewKey)?.[1] || 'All Expenses')}</span><span class="sub" style="margin-left:auto;">Page ${response.page || 1} of ${response.pages || 1}</span></div>
-        <div class="expense-master-scroll" id="expense-master-scroll">
-          ${rows.length ? `<table>${listColumns}<thead><tr><th>Date</th><th>Expense Account</th><th>Reference</th><th>Vendor Name</th><th>Paid Through</th><th>Customer Name</th><th>Status</th><th class="r">Amount</th></tr></thead><tbody>${tableRows}</tbody></table>`
-            : `<div class="expense-empty">${search || viewKey !== 'all' ? '' : '<div class="expense-empty-icon"><i class="fa-solid fa-receipt" aria-hidden="true"></i></div>'}<h2>${search || viewKey !== 'all' ? 'No matching expenses' : 'Time to manage your expenses'}</h2><p class="sub">${search || viewKey !== 'all' ? 'Try another search or view.' : 'Record an expense as soon as it occurs, then review and track it here.'}</p>${search || viewKey !== 'all' ? '' : `<div class="expense-empty-flow"><span>Expense incurred</span><i class="fa-solid fa-arrow-right"></i><span>Record expense</span><i class="fa-solid fa-arrow-right"></i><span>Track and report</span></div><button type="button" class="btn p" data-exp-action="new-expense">Record Expense</button> <button type="button" class="btn" data-exp-action="import">Import Expenses</button>`}</div>`}
-        </div>
-        <div class="pager"><span class="sub">${response.count || 0} records</span><span class="act">
-          <button class="btn" type="button" data-exp-page="${Math.max(1, (response.page || 1) - 1)}" ${response.page <= 1 ? 'disabled' : ''}>Previous</button>
-          <button class="btn" type="button" data-exp-page="${(response.page || 1) + 1}" ${response.page >= response.pages ? 'disabled' : ''}>Next</button>
-        </span></div>
-      </section>
-      ${hasSelection ? `<section class="expense-detail" id="expense-detail-panel"></section>` : ''}
-    </div>`;
-  const detailPanel = $('#expense-detail-panel', root);
-  const currentView = () => ({
-    view: $('#expense-view-select', root)?.value || viewKey,
-    search: $('#expense-search-form input[name="q"]', root)?.value || search,
-    ordering,
-    page,
-  });
-  const closeMenus = except => root.querySelectorAll('.expense-drop-menu.open').forEach(menu => {
-    if (menu.dataset.expMenu !== except) {
-      menu.classList.remove('open');
-      menu.style.position = '';
-      menu.style.top = '';
-      menu.style.left = '';
-      menu.style.right = '';
-    }
-  });
-  const renderDetail = (pdfMode = false) => {
-    if (!detailPanel || !expense) return;
-    detailPanel.innerHTML = `
-      <div class="expense-detail-head">
-        <div><h2>Expense Details</h2><span class="sub">${fd(expense.date)} · ${esc(expense.vendor_name || 'Direct Expense')}</span></div>
-        <div class="act">
-          <button class="btn" type="button" data-exp-action="edit">Edit</button>
-          <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="print">PDF / Print ▾</button><div class="expense-drop-menu" data-exp-menu="print">
-            <button type="button" data-exp-action="pdf">PDF</button><button type="button" data-exp-action="print">Print</button><button type="button" data-exp-action="print-non-pdf">Print Non-PDF View</button>
-          </div></div>
-          <div class="expense-drop-wrap"><button class="btn" type="button" data-exp-toggle="detail-more" aria-label="More expense actions">⋮</button><div class="expense-drop-menu" data-exp-menu="detail-more">
-            <button type="button" data-exp-action="clone">Clone</button><button type="button" data-exp-action="delete">Delete</button><button type="button" data-exp-action="journal">View Journal</button>
-          </div></div>
-          <button class="btn" type="button" data-exp-action="comments" title="Comments" aria-label="Comments"><i class="fa-solid fa-comment-dots" aria-hidden="true"></i></button>
-          <button class="btn" type="button" data-exp-action="close" aria-label="Close preview">×</button>
-        </div>
-      </div>
-      <div class="expense-preview-scroll">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
-          <div><b style="font-size:20px;">${inr(expense.total)}</b><div class="sub">${expense.billable_to_customer ? 'Billable' : 'Non-Billable'}${expense.invoice_number ? ` · Invoiced ${esc(expense.invoice_number)}` : ''}</div></div>
-          <label class="exp-checkbox"><input type="checkbox" data-exp-action="pdf-toggle" ${pdfMode ? 'checked' : ''}> Show PDF View</label>
-        </div>
-        ${pdfMode ? `<iframe class="expense-pdf-frame" title="Expense PDF preview" srcdoc="${esc(expensePrintMarkup(expense, APP.org, true))}"></iframe>` : `
-          <div class="expense-preview-grid">
-            <section class="expense-preview-card"><h3>Expense Information</h3><div class="expense-preview-kv">
-              <span>Expense#</span><b>${esc(expense.number || '—')}</b><span>Date</span><b>${fd(expense.date)}</b><span>Expense account</span><b>${esc(expense.expense_account_name || '—')}</b>
-              <span>Vendor</span><b>${esc(expense.vendor_name || 'Direct Expense')}</b><span>Paid through</span><b>${esc(expense.paid_through || '—')}</b>
-              <span>Invoice number</span><b>${esc(expense.reference || '—')}</b><span>Expense type</span><b>${esc(expense.expense_type || 'services')}</b>
-              <span>GST treatment</span><b>${esc(expense.gst_treatment || '—')}</b><span>Tax</span><b>${esc(expense.tax_name || `${expense.gst_rate || 0}%`)}</b>
-              <span>GST amount</span><b>${inr(expense.tax_amount)}</b><span>Tax inclusive</span><b>${expense.tax_inclusive ? 'Yes' : 'No'}</b>
-              <span>Reverse charge</span><b>${expense.reverse_charge ? 'Yes' : 'No'}</b><span>Source / destination</span><b>${esc(`${expense.source_of_supply || '—'} / ${expense.destination_of_supply || '—'}`)}</b>
-              <span>GSTIN / UIN</span><b>${esc(expense.party_details?.gstin || '—')}</b>
-              <span>Branch</span><b>${esc(expense.business_location_name || expense.branch || expense.location || '—')}</b>
-              <span>Customer</span><b>${esc(expense.customer_name || '—')}</b>
-            </div></section>
-            <section class="expense-preview-card"><h3>Amount Summary</h3><div class="expense-preview-kv">
-              <span>Amount</span><b>${inr(expense.amount)}</b><span>Tax</span><b>${inr(expense.tax_amount)}</b>
-              <span>Total</span><b>${inr(expense.total)}</b><span>Tax deductible</span><b>${expense.is_tax_deductible ? 'Yes' : 'No'}</b>
-              <span>Reporting tags</span><b>${esc(expense.reporting_tags || '—')}</b><span>Project</span><b>${esc(expense.project_name || '—')}</b>
-            </div>${expense.notes ? `<p class="sub" style="white-space:pre-wrap;margin:12px 0 0;">${esc(expense.notes)}</p>` : ''}</section>
-            ${expense.expense_mode === 'mileage' ? `<section class="expense-preview-card"><h3>Mileage</h3><div class="expense-preview-kv"><span>Distance</span><b>${esc(expense.mileage?.distance || '—')} ${esc(expense.mileage?.unit || '')}</b><span>Rate</span><b>${esc(expense.mileage?.rate || '—')}</b><span>Route</span><b>${esc(`${expense.mileage?.origin || '—'} - ${expense.mileage?.destination || '—'}`)}</b><span>Vehicle</span><b>${esc(expense.mileage?.vehicle || '—')}</b><span>Employee</span><b>${esc(expense.mileage?.employee_name || '—')}</b></div></section>` : ''}
-            <section class="expense-preview-card expense-preview-attachments" id="expense-attachments-section"><h3>Receipts (${attachments.length})</h3>
-              <div class="expense-preview-receipt-drop" data-exp-receipt-drop>
-                <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i><strong>Drag or Drop your Receipts</strong>
-                <span class="sub">Maximum file size allowed is 20 MB</span>
-                <button class="btn" type="button" data-exp-action="upload-receipt">Upload your Files</button>
-                <input type="file" data-exp-receipt-file accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" multiple hidden>
-              </div>
-              ${attachments.length ? `<div class="expense-receipt-list">${attachments.map(file => `<div class="expense-receipt-row"><a href="${esc(file.url || file.file_data || '#')}" target="_blank" rel="noopener">${esc(file.filename)}</a><span class="sub">${Math.ceil((file.file_size || 0) / 1024)} KB</span></div>`).join('')}</div>` : '<span class="sub">No receipts attached.</span>'}
-            </section>
-          </div>
-          <section class="expense-preview-card expense-preview-journal" id="expense-journal-section" style="margin-top:12px;"><h3>Accounting Journal</h3>
-            ${journals.length ? journals.map(journal => `<div class="sub" style="margin-bottom:6px;">${fd(journal.date)} · ${esc(journal.reference)} · ${esc(journal.description || '')}</div><table><thead><tr><th>Account</th><th>Description</th><th class="r">Debit</th><th class="r">Credit</th></tr></thead><tbody>${journal.items.map(item => `<tr><td>${esc(item.account_code)} · ${esc(item.account_name)}</td><td>${esc(item.description || '')}</td><td class="r">${inr(item.debit)}</td><td class="r">${inr(item.credit)}</td></tr>`).join('')}</tbody></table>`).join('') : '<span class="sub">No journal entry is available for this expense.</span>'}
-          </section>
-          <section class="expense-preview-card expense-comments" id="expense-comments-section"><h3>Comments</h3>
-            <div>${comments.map(comment => `<div class="expense-comment"><b>${esc(comment.author)}</b> <small>${fd(comment.created_at?.slice?.(0,10) || '')}</small><div style="white-space:pre-wrap;margin-top:3px;">${esc(comment.body)}</div></div>`).join('') || '<span class="sub">No comments yet.</span>'}</div>
-            <form id="expense-comment-form" style="display:flex;gap:8px;margin-top:10px;"><input class="in" name="body" maxlength="5000" placeholder="Add a comment" aria-label="Add a comment"><button class="btn p" type="submit">Comment</button></form>
-          </section>`}
-      </div>`;
-  };
-  if (hasSelection) renderDetail(false);
-
-  const startImport = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.csv,.xlsx,.xls,.json';
-    input.addEventListener('change', async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      const data = new FormData();
-      data.append('file', file);
-      try {
-        await api('expenses/', { method: 'POST', body: data });
-        toast('Expenses imported');
-        expensesPage(root, selectedId);
-      } catch (error) { toast(error.message || 'Expense import failed.', 'err'); }
-    });
-    input.click();
-  };
-  const attachReceiptsFromDesktop = async () => {
-    try {
-      const prefs = await api('expenses/settings/');
-      if (!prefs.receipts_inbox_activated) {
-        location.hash = '#/purchases/expenses/receipts';
-        return;
-      }
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx';
-      input.multiple = true;
-      input.addEventListener('change', async () => {
-        const files = Array.from(input.files || []);
-        try {
-          for (const file of files) {
-            if (file.size > 20 * 1024 * 1024) {
-              throw new Error(`${file.name} exceeds the 20 MB limit.`);
-            }
-            const data = new FormData();
-            data.append('entity_type', 'expense_receipt_inbox');
-            data.append('entity_id', '0');
-            data.append('file', file);
-            await api('attachments/', { method: 'POST', body: data });
-          }
-          if (files.length) toast(`${files.length} receipt${files.length === 1 ? '' : 's'} uploaded`);
-          expensesPage(root, selectedId);
-        } catch (error) {
-          toast(error.message || 'Receipt upload failed.', 'err');
-        }
-      });
-      input.click();
-    } catch (error) {
-      toast(error.message || 'Could not open receipt upload.', 'err');
-    }
-  };
-  root.addEventListener('submit', async event => {
-    if (event.target.id !== 'expense-search-form' && event.target.id !== 'expense-comment-form') return;
-    event.preventDefault();
-    if (event.target.id === 'expense-search-form') {
-      const current = currentView();
-      location.hash = expenseWorkspaceUrl({ ...current, search: event.target.querySelector('input').value.trim(), page: 1 });
-      return;
-    }
-    const body = event.target.querySelector('[name="body"]')?.value.trim();
-    if (!body) return toast('Enter a comment before posting.', 'err');
-    try {
-      await api(`expenses/${selectedId}/comments/`, { method: 'POST', body: { body } });
-      expensesPage(root, selectedId);
-    } catch (error) { toast(error.message || 'Could not add comment.', 'err'); }
-  });
-  root.addEventListener('click', async event => {
-    const viewButton = event.target.closest('[data-exp-view]');
-    if (viewButton) {
-      closeMenus();
-      location.hash = expenseWorkspaceUrl({ ...currentView(), view: viewButton.dataset.expView, page: 1 });
-      return;
-    }
-    const toggle = event.target.closest('[data-exp-toggle]');
-    if (toggle) {
-      const menu = root.querySelector(`[data-exp-menu="${toggle.dataset.expToggle}"]`);
-      const wasOpen = menu?.classList.contains('open');
-      closeMenus();
-      if (menu && !wasOpen) {
-        menu.classList.add('open');
-        const bounds = toggle.getBoundingClientRect();
-        const menuBounds = menu.getBoundingClientRect();
-        const top = bounds.bottom + menuBounds.height + 5 > window.innerHeight
-          ? Math.max(8, bounds.top - menuBounds.height - 5)
-          : bounds.bottom + 5;
-        const left = Math.max(8, Math.min(bounds.right - menuBounds.width, window.innerWidth - menuBounds.width - 8));
-        menu.style.position = 'fixed';
-        menu.style.top = `${top}px`;
-        menu.style.left = `${left}px`;
-        menu.style.right = 'auto';
-      }
-      return;
-    }
-    const sort = event.target.closest('[data-exp-sort]');
-    if (sort) {
-      const nextOrder = ordering.replace(/^-/, '') === sort.dataset.expSort && !ordering.startsWith('-')
-        ? `-${sort.dataset.expSort}` : sort.dataset.expSort;
-      location.hash = expenseWorkspaceUrl({ ...currentView(), ordering: nextOrder, page: 1 });
-      return;
-    }
-    const pageButton = event.target.closest('[data-exp-page]');
-    if (pageButton) {
-      location.hash = expenseWorkspaceUrl({ ...currentView(), page: Number(pageButton.dataset.expPage) });
-      return;
-    }
-    const row = event.target.closest('[data-expense-row]');
-    if (row && !event.target.closest('button,a')) {
-      sessionStorage.setItem('expenseListScrollTop', String($('#expense-master-scroll', root)?.scrollTop || 0));
-      location.hash = expenseWorkspaceUrl({ ...currentView(), id: row.dataset.expenseRow });
-      return;
-    }
-    const action = event.target.closest('[data-exp-action]');
-    if (!action) return;
-    const actionName = action.dataset.expAction;
-    if (actionName === 'new-expense') { expenseForm(); return; }
-    if (actionName === 'new-mileage') { expenseForm(null, { expense_mode: 'mileage' }); return; }
-    if (actionName === 'import') { startImport(); closeMenus(); return; }
-    if (actionName === 'attach-desktop') {
-      attachReceiptsFromDesktop();
-      return;
-    }
-    if (actionName === 'receipt-inbox') {
-      location.hash = '#/purchases/expenses/receipts';
-      return;
-    }
-    if (actionName === 'refresh') { expensesPage(root, selectedId); closeMenus(); return; }
-    if (actionName === 'preferences') { expensePreferences(() => expensesPage(root, selectedId)); closeMenus(); return; }
-    if (actionName === 'new-view') {
-      createExpenseSavedView(currentView(), () => expensesPage(root, selectedId));
-      closeMenus();
-      return;
-    }
-    if (actionName === 'custom-fields') { location.hash = '#/settings/custom-fields'; return; }
-    if (actionName === 'reset-columns') {
-      localStorage.removeItem('expenseColumnWidths');
-      toast('Expense table column widths reset');
-      expensesPage(root, selectedId);
-      return;
-    }
-    if (actionName === 'export-all' || actionName === 'export-view') {
-      const exportQuery = { page_size: 100, ordering };
-      if (actionName === 'export-view' && viewKey !== 'all') {
-        if (viewKey.startsWith('saved-')) {
-          const saved = savedViews.find(item => String(item.id) === viewKey.slice(6));
-          Object.assign(exportQuery, saved?.filters || {});
-          if (saved?.filters?.search) exportQuery.q = saved.filters.search;
-          delete exportQuery.search;
-        } else {
-          const filterMap = {
-            unbilled: { status: 'unbilled' }, invoiced: { status: 'invoiced' },
-            reimbursed: { reimbursed: 'true' }, billable: { billable: 'true' },
-            non_billable: { billable: 'false' }, with_receipts: { has_receipt: 'true' },
-            without_receipts: { has_receipt: 'false' },
-          };
-          Object.assign(exportQuery, filterMap[viewKey] || {});
-        }
-        if (search) exportQuery.q = search;
-      }
-      window.location.href = `/api/expenses/?${qs({ ...exportQuery, export: 'csv' })}`;
-      closeMenus();
-      return;
-    }
-    if (actionName === 'edit' && expense) { expenseForm(expense.id); return; }
-    if (actionName === 'clone' && expense) { expenseForm(null, { ...expense, __clone: true }); return; }
-    if (actionName === 'delete' && expense) {
-      await deleteRecord('expenses', expense, 'Expense');
-      location.hash = expenseWorkspaceUrl(currentView());
-      return;
-    }
-    if (actionName === 'journal') {
-      $('#expense-journal-section', detailPanel)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      return;
-    }
-    if (actionName === 'comments') {
-      $('#expense-comments-section', detailPanel)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      $('#expense-comment-form [name="body"]', detailPanel)?.focus();
-      return;
-    }
-    if (actionName === 'upload-receipt') {
-      detailPanel?.querySelector('[data-exp-receipt-file]')?.click();
-      return;
-    }
-    if (actionName === 'close') {
-      location.hash = expenseWorkspaceUrl(currentView());
-      return;
-    }
-    if (actionName === 'pdf') { printExpense(expense, true); return; }
-    if (actionName === 'print') { printExpense(expense, true); return; }
-    if (actionName === 'print-non-pdf') { printExpense(expense, false); return; }
-    if (actionName === 'preferences') { expensePreferences(); return; }
-  });
-  root.addEventListener('change', async event => {
-    if (event.target.matches('[data-exp-receipt-file]')) {
-      const files = Array.from(event.target.files || []);
-      if (!files.length) return;
-      const tooLarge = files.find(file => file.size > 20 * 1024 * 1024);
-      if (tooLarge) {
-        toast(`${tooLarge.name} exceeds the 20 MB limit.`, 'err');
-        return;
-      }
-      let uploaded = 0;
-      try {
-        for (const file of files) {
-          const data = new FormData();
-          data.append('entity_type', 'expense');
-          data.append('entity_id', String(selectedId));
-          data.append('file', file);
-          await api('attachments/', { method: 'POST', body: data });
-          uploaded += 1;
-        }
-      } catch (error) {
-        toast(uploaded ? `${uploaded} receipt${uploaded === 1 ? '' : 's'} uploaded, but another could not be uploaded: ${error.message}` : error.message || 'Receipt upload failed.', 'err');
-        if (uploaded) expensesPage(root, selectedId);
-        return;
-      }
-      toast(`${uploaded} receipt${uploaded === 1 ? '' : 's'} uploaded`);
-      expensesPage(root, selectedId);
-      return;
-    }
-    if (event.target.matches('[data-exp-action="pdf-toggle"]')) renderDetail(event.target.checked);
-  });
-  root.addEventListener('dragover', event => {
-    const drop = event.target.closest('[data-exp-receipt-drop]');
-    if (!drop) return;
-    event.preventDefault();
-    drop.classList.add('dragover');
-  });
-  root.addEventListener('dragleave', event => {
-    const drop = event.target.closest('[data-exp-receipt-drop]');
-    if (drop && !drop.contains(event.relatedTarget)) drop.classList.remove('dragover');
-  });
-  root.addEventListener('drop', event => {
-    const drop = event.target.closest('[data-exp-receipt-drop]');
-    if (!drop) return;
-    event.preventDefault();
-    drop.classList.remove('dragover');
-    const input = detailPanel?.querySelector('[data-exp-receipt-file]');
-    if (input && event.dataTransfer?.files?.length) {
-      input.files = event.dataTransfer.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  });
-  root.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && event.target.closest('[data-expense-row]')) {
-      location.hash = expenseWorkspaceUrl({ ...currentView(), id: event.target.closest('[data-expense-row]').dataset.expenseRow });
-    }
-    if (event.key === 'Escape') closeMenus();
-  });
-  root.addEventListener('pointerdown', event => {
-    if (!event.target.closest('.expense-drop-wrap')) closeMenus();
-  });
-  root.addEventListener('scroll', event => {
-    if (!event.target.closest?.('.expense-drop-menu, .expense-submenu')) closeMenus();
-  }, true);
-  root.querySelectorAll('.expense-master-scroll th').forEach((header, index) => {
-    if (resizeState[index]) header.style.width = `${Number(resizeState[index])}px`;
-    header.addEventListener('pointerup', () => {
-      const widths = {};
-      root.querySelectorAll('.expense-master-scroll th').forEach((item, position) => widths[position] = item.getBoundingClientRect().width);
-      localStorage.setItem('expenseColumnWidths', JSON.stringify(widths));
-    });
-  });
-  if (!hasSelection) {
-    const listScroll = $('#expense-master-scroll', root);
-    if (listScroll) listScroll.scrollTop = Number(sessionStorage.getItem('expenseListScrollTop') || 0);
-  }
-}
-
 async function expenseDetail(id) {
-  location.hash = expenseWorkspaceUrl({ id });
-}
-
-function createExpenseSavedView(state, onSaved) {
-  const filters = {};
-  if (state.search) filters.search = state.search;
-  const viewFilters = {
-    unbilled: { status: 'unbilled' },
-    invoiced: { status: 'invoiced' },
-    reimbursed: { reimbursed: 'true' },
-    billable: { billable: 'true' },
-    non_billable: { billable: 'false' },
-    with_receipts: { has_receipt: 'true' },
-    without_receipts: { has_receipt: 'false' },
-  };
-  Object.assign(filters, viewFilters[state.view] || {});
-  formModal({
-    title: 'Create Expense View',
-    submit: 'Save View',
-    body: `<div class="fe"><label for="expense-view-name">View Name</label><input class="in" id="expense-view-name" name="name" maxlength="80" required placeholder="e.g. Travel Expenses"></div><p class="sub">The current search and filter selection will be saved for this organization.</p>`,
-    onSubmit: async data => {
-      const name = String(data.name || '').trim();
-      if (!name) throw new ApiErr(400, { name: 'Enter a view name.' }, 'A view name is required.');
-      await api('expenses/saved-views/', { method: 'POST', body: { name, filters } });
-      toast('Expense view saved');
-      if (typeof onSaved === 'function') onSaved();
-    },
-  });
-}
-
-async function expenseReceiptsInbox(root) {
-  const replacement = root.cloneNode(false);
-  root.replaceWith(replacement);
-  root = replacement;
-  const token = `receipts:${Date.now()}`;
-  root.dataset.expensePageToken = token;
-  let prefs;
   try {
-    prefs = await api('expenses/settings/');
+    const expense = await api(`expenses/${id}/`);
+    const location = expense.business_location_name || expense.branch || expense.location || '—';
+    const modal = Modal.open({
+      title: `Expense ${expense.number || ''}`,
+      wide: true,
+      body: `${kvBox([
+        ['Date', fd(expense.date)],
+        ['Vendor / Payee', esc(expense.vendor_name || 'Direct Expense')],
+        ['Expense Account', esc(expense.expense_account_name || '—')],
+        ['Paid Through', esc(expense.paid_through || '—')],
+        ['Reference', esc(expense.reference || '—')],
+        ['Branch / Location', esc(location)],
+        ['Project', esc(expense.project_name || '—')],
+        ['Billable to Customer', expense.billable_to_customer ? 'Yes' : 'No'],
+        ['Taxable Amount', inr(expense.amount)],
+        ['GST', inr(expense.tax_amount)],
+        ['Total', inr(expense.total)]
+      ])}${expense.notes ? `<p><span class="sub">Notes:</span> ${esc(expense.notes)}</p>` : ''}${expense.has_receipt ? '<p class="sub">A receipt is attached to this expense.</p>' : ''}`,
+      footer: `<button class="btn" type="button" data-close>Close</button><button class="btn" type="button" data-expense-edit>Edit</button>`
+    });
+    modal.el.addEventListener('click', event => {
+      if (!event.target.closest('[data-expense-edit]')) return;
+      modal.close();
+      expenseForm(id);
+    });
   } catch (error) {
-    root.innerHTML = errBox(error.message || 'Could not load receipt preferences.', true);
-    return;
-  }
-  if (!root.isConnected || root.dataset.expensePageToken !== token) return;
-  let receipts = [];
-  if (prefs.receipts_inbox_activated) {
-    try {
-      receipts = await api('attachments/?entity_type=expense_receipt_inbox&entity_id=0');
-    } catch (error) {
-      root.innerHTML = errBox(error.message || 'Could not load inbox receipts.', true);
-      return;
-    }
-  }
-  if (!root.isConnected || root.dataset.expensePageToken !== token) return;
-  root.innerHTML = `
-    <style>
-      .expense-inbox-page { color:var(--tx); }
-      .expense-inbox-head { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0 16px; }
-      .expense-inbox-tabs { display:flex;gap:8px;border-bottom:1px solid var(--bd);margin-bottom:16px;overflow-x:auto; }
-      .expense-inbox-tabs a { flex:0 0 auto;text-decoration:none;color:var(--mu);padding:10px 12px;border-bottom:2px solid transparent; }
-      .expense-inbox-tabs a.active { color:var(--accent);border-bottom-color:var(--accent);font-weight:700; }
-      .expense-inbox-drop { padding:34px 18px;text-align:center;border:1px dashed var(--bd);border-radius:8px;background:var(--glass-soft,rgba(255,255,255,.25)); }
-      .expense-inbox-drop.dragover { border-color:var(--accent);background:var(--accent-soft,rgba(59,130,246,.1)); }
-      .expense-inbox-help { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:20px 0;padding:16px 0;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd); }
-      .expense-inbox-help>div { padding:8px 4px; }
-      .expense-inbox-row { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 4px;border-bottom:1px solid var(--bd); }
-      .expense-inbox-row strong { overflow-wrap:anywhere; }
-      .expense-inbox-banner { display:flex;align-items:center;justify-content:space-between;gap:14px;margin:12px 0;padding:16px;border:1px solid var(--bd);border-radius:8px;background:var(--glass-soft,rgba(255,255,255,.25)); }
-      .expense-inbox-onboard { max-width:860px;margin:22px auto;padding:24px;text-align:center;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd); }
-      @media(max-width:700px){.expense-inbox-help{grid-template-columns:1fr}.expense-inbox-row{align-items:flex-start;flex-direction:column}}
-    </style>
-    <div class="expense-inbox-page">
-      <div class="bc">Home / Purchases / Expenses / Receipts Inbox</div>
-      <div class="expense-inbox-head"><div><h1 style="margin:0;">Receipts Inbox</h1><p class="sub">Review and attach receipts to expenses.</p></div>
-        <div class="act"><button class="btn" type="button" data-inbox-action="preferences">Preferences</button></div>
-      </div>
-      <div class="expense-inbox-tabs"><a class="active" href="#/purchases/expenses/receipts">Receipts Inbox</a><a href="#/purchases/expenses">All Expenses</a></div>
-      ${prefs.receipts_inbox_activated ? `
-        <div class="expense-inbox-banner"><div><b>Receipt capture</b><div class="sub">Uploads stay in your organization. Automatic scanning is unavailable until an OCR provider is configured.</div></div><button type="button" class="btn" data-inbox-action="scan">Auto Scan</button></div>
-        <div class="expense-inbox-drop" id="expense-inbox-drop">
-          <h2 style="margin:0 0 8px;">Upload receipts</h2><p class="sub">Drag files here, or choose receipts from your device.</p>
-          <button type="button" class="btn p" data-inbox-action="upload">Choose Files to Upload</button>
-          <input type="file" id="expense-inbox-file" accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" multiple hidden>
-        </div>
-        <div class="expense-inbox-help">
-          <div><b>Auto Scan</b><p class="sub">OCR is not configured. Receipt details can be entered manually.</p></div>
-          <div><b>Mail In</b><p class="sub">Email ingestion requires an organization mail provider configuration.</p><button class="btn" type="button" data-inbox-action="mail">Mail In</button></div>
-          <div><b>Connect</b><p class="sub">Cloud-drive connections require an enabled provider integration.</p><button class="btn" type="button" data-inbox-action="connect">Connect</button></div>
-        </div>
-        <div class="expense-inbox-receipts"><h2 style="font-size:15px;">Inbox Receipts <span class="sub">(${receipts.length})</span></h2>
-          ${receipts.length ? receipts.map(receipt => `<div class="expense-inbox-row">
-            <div><strong>${esc(receipt.filename)}</strong><div class="sub">${Math.ceil((receipt.file_size || 0) / 1024)} KB · ${fd(receipt.created_at?.slice?.(0,10) || '')}</div></div>
-            <div class="act"><a class="btn" href="${esc(receipt.url || receipt.file_data || '#')}" target="_blank" rel="noopener">View</a><button type="button" class="btn p" data-inbox-action="record" data-id="${receipt.id}">Record Expense</button><button type="button" class="btn dn" data-inbox-action="delete" data-id="${receipt.id}">Remove</button></div>
-          </div>`).join('') : '<div class="sub" style="padding:18px 4px;">No receipts uploaded yet.</div>'}
-        </div>` : `
-        <div class="expense-inbox-onboard">
-          <i class="fa-solid fa-receipt" style="font-size:34px;color:var(--accent);"></i>
-          <h2>Organize expense receipts</h2>
-          <p class="sub">Activate the inbox to upload receipts for this organization. Files remain private to this organization and can be manually attached to an expense.</p>
-          <p class="sub">Automatic scanning, mail import, and cloud-drive connections are unavailable until their respective providers are configured.</p>
-          <button class="btn p" type="button" data-inbox-action="activate">Activate Receipts Inbox</button>
-        </div>`}
-    </div>`;
-  root.addEventListener('click', async event => {
-    const button = event.target.closest('[data-inbox-action]');
-    if (!button) return;
-    const action = button.dataset.inboxAction;
-    if (action === 'preferences') { expensePreferences(() => expenseReceiptsInbox(root)); return; }
-    if (action === 'activate') {
-      let activated = false;
-      formModal({
-        title: 'Receipts Inbox Consent',
-        submit: 'Accept and Activate',
-        body: `<p>Receipt files will be stored in this organization’s Convosis Books workspace and available to users with expense access. The current installation does not send files to an OCR, email, or cloud-storage provider.</p><label style="display:flex;gap:8px;align-items:flex-start;"><input type="checkbox" name="consent_accepted"><span>I understand and consent to storing organization receipt files in Convosis Books.</span></label>`,
-        onClose: () => { if (activated) expenseReceiptsInbox(root); },
-        onSubmit: async data => {
-          if (!data.consent_accepted) throw new ApiErr(400, { consent_accepted: 'Consent is required to activate the inbox.' }, 'Please accept the data storage terms.');
-          await api('expenses/settings/', { method: 'PUT', body: { receipts_inbox_activated: true, consent_accepted: true } });
-          activated = true;
-          toast('Receipts Inbox activated');
-        },
-      });
-      return;
-    }
-    if (action === 'upload') { $('#expense-inbox-file', root)?.click(); return; }
-    if (action === 'scan') { toast('OCR is not configured; enter expense details manually.', 'err'); return; }
-    if (action === 'mail') { toast('Mail In requires an organization email provider integration.', 'err'); return; }
-    if (action === 'connect') { toast('Cloud connection requires an enabled provider integration.', 'err'); return; }
-    if (action === 'record') { expenseForm(null, { expense_mode: 'single', inbox_receipt_id: button.dataset.id }); return; }
-    if (action === 'delete') {
-      if (!(await confirmBox({ title: 'Remove this receipt?', message: 'This will remove the file from the Receipts Inbox.', okText: 'Remove', danger: true }))) return;
-      try {
-        await api(`attachments/${button.dataset.id}/`, { method: 'DELETE' });
-        toast('Receipt removed');
-        expenseReceiptsInbox(root);
-      } catch (error) { toast(error.message || 'Could not remove receipt.', 'err'); }
-    }
-  });
-  const fileInput = $('#expense-inbox-file', root);
-  const uploadFiles = async files => {
-    const list = Array.from(files || []);
-    if (!list.length) return;
-    try {
-      for (const file of list) {
-        if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} exceeds the 20 MB limit.`);
-        const data = new FormData();
-        data.append('entity_type', 'expense_receipt_inbox');
-        data.append('entity_id', '0');
-        data.append('file', file);
-        await api('attachments/', { method: 'POST', body: data });
-      }
-      toast(`${list.length} receipt${list.length === 1 ? '' : 's'} uploaded`);
-      expenseReceiptsInbox(root);
-    } catch (error) { toast(error.message || 'Receipt upload failed.', 'err'); }
-  };
-  fileInput?.addEventListener('change', () => uploadFiles(fileInput.files));
-  const drop = $('#expense-inbox-drop', root);
-  if (drop) {
-    ['dragenter', 'dragover'].forEach(name => drop.addEventListener(name, event => {
-      event.preventDefault();
-      drop.classList.add('dragover');
-    }));
-    ['dragleave', 'drop'].forEach(name => drop.addEventListener(name, event => {
-      event.preventDefault();
-      drop.classList.remove('dragover');
-      if (name === 'drop') uploadFiles(event.dataTransfer?.files);
-    }));
+    toast(error.message || 'Could not load expense details.', 'err');
   }
 }
 
 async function paymentDetail(kind, id) {
-  const rec = kind === 'payments-received';
-  if (rec) {
-    if (location.hash !== `#/sales/payments-received/${id}`) {
-      location.hash = `#/sales/payments-received/${id}`;
-    } else {
-      await paymentReceiptMasterDetail($('#pg'), id);
-    }
-    return;
-  }
-  const d = await api(`${kind}/${id}/`);
+  const rec = kind === 'payments-received', d = await api(`${kind}/${id}/`);
   const isVoid = d.status === 'void';
   const m = Modal.open({
     dialog: true,
@@ -8858,7 +6882,6 @@ window._partyDetailImpl = partyDetail;
 window.partyDetail = partyDetail;
 
 async function customerMasterDetail(root, id, splitMode = false) {
-  if (typeof window.__customerDetailCleanup === 'function') window.__customerDetailCleanup();
   const token = `${id}:${Date.now()}`;
   root.dataset.customerDetailToken = token;
   const isCurrent = () => root.dataset.customerDetailToken === token;
@@ -8957,7 +6980,7 @@ async function customerMasterDetail(root, id, splitMode = false) {
           ${splitMode ? '<button type="button" class="btn" data-customer-view-details>View Details</button>' : ''}
           ${splitMode ? `
             <div class="customer-preview-dropdown-wrap">
-              <button type="button" class="btn p" data-customer-new-transaction aria-haspopup="menu" aria-expanded="false">New Transaction ▾</button>
+              <button type="button" class="btn p" data-customer-new-transaction>New Transaction ▾</button>
               <div class="customer-preview-menu" id="customer-new-transaction-menu">
                 <button type="button" data-customer-create="invoice">Invoice</button>
                 <button type="button" data-customer-create="payment">Customer Payment</button>
@@ -8974,7 +6997,7 @@ async function customerMasterDetail(root, id, splitMode = false) {
           <button type="button" class="btn p" data-customer-payment>Record payment</button>
           ${splitMode ? `
             <div class="customer-preview-dropdown-wrap">
-              <button type="button" class="btn" data-customer-more aria-haspopup="menu" aria-expanded="false">More ▾</button>
+              <button type="button" class="btn" data-customer-more>More ▾</button>
               <div class="customer-preview-menu" id="customer-more-menu">
                 ${typeof customerPortalModal === 'function' ? '<button type="button" data-customer-more-action="portal">Configure Customer Portal</button>' : ''}
                 <button type="button" data-customer-more-action="inactive">${customer.active ? 'Mark as Inactive' : 'Mark as Active'}</button>
@@ -8991,38 +7014,6 @@ async function customerMasterDetail(root, id, splitMode = false) {
     </div>
     <div class="customer-detail-content" id="customer-detail-content"></div>
   </section>`;
-
-  const closeCustomerMenus = restoreFocus => {
-    const newMenu = $('#customer-new-transaction-menu', root);
-    const moreMenu = $('#customer-more-menu', root);
-    const newButton = $('[data-customer-new-transaction]', root);
-    const moreButton = $('[data-customer-more]', root);
-    const activeButton = newMenu?.classList.contains('open') ? newButton : moreMenu?.classList.contains('open') ? moreButton : null;
-    newMenu?.classList.remove('open');
-    moreMenu?.classList.remove('open');
-    newButton?.setAttribute('aria-expanded', 'false');
-    moreButton?.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) activeButton?.focus();
-  };
-  const handleCustomerOutsidePointer = event => {
-    if (!root.isConnected) {
-      window.__customerDetailCleanup();
-      return;
-    }
-    if (!event.target.closest('.customer-preview-dropdown-wrap')) closeCustomerMenus(false);
-  };
-  const handleCustomerEscape = event => {
-    if (event.key === 'Escape' && root.isConnected) closeCustomerMenus(true);
-    else if (!root.isConnected) window.__customerDetailCleanup();
-  };
-  const customerDetailCleanup = () => {
-    document.removeEventListener('pointerdown', handleCustomerOutsidePointer, true);
-    document.removeEventListener('keydown', handleCustomerEscape, true);
-    if (window.__customerDetailCleanup === customerDetailCleanup) window.__customerDetailCleanup = null;
-  };
-  window.__customerDetailCleanup = customerDetailCleanup;
-  document.addEventListener('pointerdown', handleCustomerOutsidePointer, true);
-  document.addEventListener('keydown', handleCustomerEscape, true);
 
   const content = $('#customer-detail-content', root);
   const renderOverview = async () => {
@@ -9373,10 +7364,10 @@ async function customerMasterDetail(root, id, splitMode = false) {
 
   const setTab = tab => {
     activeTab = tab;
-    content.scrollTop = 0;
     root.querySelectorAll('[data-customer-tab]').forEach(button => {
       button.classList.toggle('on', button.dataset.customerTab === tab);
     });
+    if (content) content.scrollTop = 0;
     if (tab === 'overview') renderOverview();
     else if (tab === 'transactions') renderTransactions();
     else if (tab === 'mails') loadMails();
@@ -9403,28 +7394,19 @@ async function customerMasterDetail(root, id, splitMode = false) {
     const newTransaction = event.target.closest('[data-customer-new-transaction]');
     if (newTransaction) {
       const menu = $('#customer-new-transaction-menu', root);
-      const open = !menu?.classList.contains('open');
-      closeCustomerMenus(false);
-      if (menu && open) {
-        menu.classList.add('open');
-        newTransaction.setAttribute('aria-expanded', 'true');
-      }
+      if (menu) menu.classList.toggle('open');
       return;
     }
     const moreButton = event.target.closest('[data-customer-more]');
     if (moreButton) {
       const menu = $('#customer-more-menu', root);
-      const open = !menu?.classList.contains('open');
-      closeCustomerMenus(false);
-      if (menu && open) {
-        menu.classList.add('open');
-        moreButton.setAttribute('aria-expanded', 'true');
-      }
+      if (menu) menu.classList.toggle('open');
       return;
     }
     const create = event.target.closest('[data-customer-create]');
     if (create) {
-      closeCustomerMenus(false);
+      const menu = $('#customer-new-transaction-menu', root);
+      if (menu) menu.classList.remove('open');
       const kind = create.dataset.customerCreate;
       if (kind === 'invoice') invoiceForm(null, $('#pg'), null, { customerId: id });
       else if (kind === 'payment') paymentForm('payments-received', { party: id });
@@ -9440,7 +7422,8 @@ async function customerMasterDetail(root, id, splitMode = false) {
     const moreAction = event.target.closest('[data-customer-more-action]');
     if (moreAction) {
       const action = moreAction.dataset.customerMoreAction;
-      closeCustomerMenus(false);
+      const menu = $('#customer-more-menu', root);
+      if (menu) menu.classList.remove('open');
       if (action === 'portal') return customerPortalModal(id);
       if (action === 'inactive') {
         try {
@@ -9762,15 +7745,13 @@ async function stockAdjustmentMasterDetail(root, id, splitMode = false) {
     return;
   }
   if (root.dataset.adjustmentDetailToken !== token) return;
-  const previousBalance = movement.status === 'draft'
-    ? num(movement.balance_after)
-    : num(movement.balance_after) - num(movement.change);
+  const previousBalance = num(movement.balance_after) - num(movement.change);
   root.innerHTML = `<section class="customer-detail-page">
     <div class="customer-detail-sticky">
       <div class="customer-detail-toolbar">
         <div>
           ${splitMode ? '<button type="button" class="btn" data-adjustment-back>&larr; Adjustments</button>' : ''}
-          <h1>Stock Adjustment Details</h1>
+          <h1>Adjustment Details</h1>
           <div class="sub">${esc(movement.reference || movement.reason || `Adjustment ${id}`)}</div>
         </div>
         <div class="act">
@@ -9789,7 +7770,6 @@ async function stockAdjustmentMasterDetail(root, id, splitMode = false) {
           ['SKU', esc(movement.sku || '—')],
           ['Warehouse', esc(movement.warehouse_name || movement.warehouse_code || '—')],
           ['Reference', esc(movement.reference || '—')],
-          ['Status', movement.status === 'draft' ? 'Draft' : 'Adjusted'],
           ['Reason', esc(movement.reason || '—')],
           ['Quantity before', qty(previousBalance)],
           ['Quantity change', `${num(movement.change) > 0 ? '+' : ''}${qty(movement.change)}`],
@@ -9821,9 +7801,7 @@ async function stockAdjustmentMasterDetail(root, id, splitMode = false) {
 async function stockAdjustmentDetail(id) {
   try {
     const movement = await api(`stock-adjustments/${id}/`);
-    const previousBalance = movement.status === 'draft'
-      ? num(movement.balance_after)
-      : num(movement.balance_after) - num(movement.change);
+    const previousBalance = num(movement.balance_after) - num(movement.change);
     const modal = Modal.open({
       title: `Stock Adjustment${movement.reference ? ` - ${esc(movement.reference)}` : ''}`,
       wide: true,
@@ -9835,7 +7813,6 @@ async function stockAdjustmentDetail(id) {
           ['SKU', esc(movement.sku || '—')],
           ['Warehouse', esc(movement.warehouse_name || movement.warehouse_code || '—')],
           ['Reference', esc(movement.reference || '—')],
-          ['Status', movement.status === 'draft' ? 'Draft' : 'Adjusted'],
           ['Reason', esc(movement.reason || '—')],
           ['Quantity before', qty(previousBalance)],
           ['Quantity change', `<span class="${num(movement.change) < 0 ? 'dn' : 'up'}">${num(movement.change) > 0 ? '+' : ''}${qty(movement.change)}</span>`],
@@ -10133,13 +8110,10 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   let currentTab = initialTabId || 'dashboard';
   PAGE.reload = () => renderBankingModule(root, currentTab);
 
-  if (typeof root._bankingAccountMenuClose === 'function') root._bankingAccountMenuClose();
-  if (typeof root._bankingMoreMenuClose === 'function') root._bankingMoreMenuClose();
   const renderGeneration = (root._bankingRenderGeneration || 0) + 1;
   root._bankingRenderGeneration = renderGeneration;
   if (root._bankingClickHandler) root.removeEventListener('click', root._bankingClickHandler);
   if (root._bankingChangeHandler) root.removeEventListener('change', root._bankingChangeHandler);
-  if (root._bankingKeyHandler) root.removeEventListener('keydown', root._bankingKeyHandler);
   if (!root.querySelector('.banking-module-container')) {
     root.innerHTML = `<div class="banking-module-container"><div class="glass-card" style="padding:48px;text-align:center;color:var(--tx-muted);">${spinner} Loading Banking Workspace...</div></div>`;
   }
@@ -10149,9 +8123,12 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     { id: 'bank-accounts', name: 'Bank Accounts', icon: 'fa-building-columns' },
     { id: 'bank-statements', name: 'Bank Statements', icon: 'fa-file-lines' },
     { id: 'all-transactions', name: 'All Transactions', icon: 'fa-list-check' },
+    { id: 'manually-added-transactions', name: 'Manually Added', icon: 'fa-pen-to-square' },
     { id: 'uncategorized-transactions', name: 'Uncategorized Feeds', icon: 'fa-wand-magic-sparkles', highlight: true },
     { id: 'matched-transactions', name: 'Matched Transactions', icon: 'fa-link' },
     { id: 'categorized-transactions', name: 'Categorized', icon: 'fa-tags' },
+    { id: 'reconciled-transactions', name: 'Reconciled', icon: 'fa-circle-check' },
+    { id: 'excluded-transactions', name: 'Excluded', icon: 'fa-eye-slash' },
     { id: 'unmatched-transactions', name: 'Unmatched', icon: 'fa-link-slash' },
     { id: 'bank-reconciliation', name: 'Bank Reconciliation', icon: 'fa-scale-balanced' },
     { id: 'transfers-between-accounts', name: 'Transfers', icon: 'fa-right-left' },
@@ -10170,53 +8147,17 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   let deposits = [];
   let bankRules = [];
   let reconHistory = [];
-  let transactionPage = 1;
-  const transactionPageSize = 50;
-  let transactionSearchQuery = '';
-  let bankStatementMappingSuggestion = {};
-  const dataLoadErrors = [];
-
-  async function loadBankingResource(label, load, fallback) {
-    try {
-      return await load();
-    } catch (error) {
-      console.error(`Banking ${label} load error:`, error);
-      dataLoadErrors.push(`${label}: ${error.message || 'Request failed.'}`);
-      return fallback;
-    }
-  }
-
-  async function fetchAllBankTransactions() {
-    const pageSize = 100;
-    const firstPage = await api(`bank-transactions/?page_size=${pageSize}&page=1`);
-    if (!firstPage || !Array.isArray(firstPage.results)) {
-      throw new Error('The bank transactions response was invalid.');
-    }
-    const pageCount = Math.max(1, Number(firstPage.pages) || Math.ceil(Number(firstPage.count || firstPage.results.length) / pageSize));
-    const remainingPages = await Promise.all(
-      Array.from({ length: pageCount - 1 }, (_, index) =>
-        api(`bank-transactions/?page_size=${pageSize}&page=${index + 2}`)
-      )
-    );
-    if (remainingPages.some(page => !page || !Array.isArray(page.results))) {
-      throw new Error('A bank transactions page had an invalid response.');
-    }
-    return {
-      ...firstPage,
-      results: firstPage.results.concat(...remainingPages.map(page => page.results))
-    };
-  }
 
   try {
     const [summaryRes, accsRes, txRes, stmtsRes, xfersRes, depsRes, rulesRes, recsRes] = await Promise.all([
-      loadBankingResource('dashboard summary', () => api('banking/dashboard-summary/'), {}),
-      loadBankingResource('bank accounts', () => api('bank-accounts/?page_size=50'), { results: [] }),
-      loadBankingResource('bank transactions', fetchAllBankTransactions, { results: [] }),
-      loadBankingResource('bank statements', () => api('statement-batches/?page_size=50'), { results: [] }),
-      loadBankingResource('bank transfers', () => api('bank-transfers/?page_size=50'), { results: [] }),
-      loadBankingResource('bank deposits', () => api('bank-deposits/?page_size=50'), { results: [] }),
-      loadBankingResource('bank rules', () => api('banking/rules/'), []),
-      loadBankingResource('reconciliation history', () => api('bank-reconciliations/?page_size=50'), { results: [] })
+      api('banking/dashboard-summary/').catch(() => ({})),
+      api('bank-accounts/?page_size=50').catch(() => ({ results: [] })),
+      api('bank-transactions/?page_size=150').catch(() => ({ results: [] })),
+      api('statement-batches/?page_size=50').catch(() => ({ results: [] })),
+      api('bank-transfers/?page_size=50').catch(() => ({ results: [] })),
+      api('bank-deposits/?page_size=50').catch(() => ({ results: [] })),
+      api('banking/rules/').catch(() => []),
+      api('bank-reconciliations/?page_size=50').catch(() => ({ results: [] }))
     ]);
 
     summary = summaryRes || {};
@@ -10228,14 +8169,10 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
       account_number: a.account_number,
       type: a.account_type || 'Current Account',
       balance: parseFloat(a.current_balance || 0),
-      opening_balance: parseFloat(a.opening_balance || 0),
-      opening_balance_date: a.opening_balance_date ? String(a.opening_balance_date).slice(0, 10) : '',
-      bank_balance: a.bank_balance == null ? parseFloat(a.current_balance || 0) : parseFloat(a.bank_balance || 0),
+      bank_balance: parseFloat(a.bank_balance || a.current_balance || 0),
       unreconciled_count: Number(a.unreconciled_count || a.uncategorized_count || 0),
       uncategorized_count: Number(a.uncategorized_count || a.unreconciled_count || 0),
-      active: a.active !== false,
-      is_archived: Boolean(a.is_archived),
-      status: a.active !== false && !a.is_archived ? 'Active Feed' : 'Inactive'
+      status: a.active !== false ? 'Active Feed' : 'Inactive'
     })) : [];
 
     allTransactions = (txRes && txRes.results) ? txRes.results : [];
@@ -10246,30 +8183,23 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     reconHistory = (recsRes && recsRes.results) ? recsRes.results : [];
   } catch(e) {
     console.error('Banking load error:', e);
-    dataLoadErrors.push(`Banking workspace: ${e.message || 'Request failed.'}`);
   }
   if (root._bankingRenderGeneration !== renderGeneration) return;
 
   let uncategorizedFeeds = allTransactions.filter(t => t.status === 'unmatched' || t.status === 'unreconciled');
+  let manuallyAddedTransactions = allTransactions.filter(t => t.source === 'manual' || t.status === 'manually_added');
   let matchedTransactions = allTransactions.filter(t => t.status === 'matched');
   let categorizedTransactions = allTransactions.filter(t => t.status === 'categorized');
+  let reconciledTransactions = allTransactions.filter(t => t.status === 'reconciled');
+  let excludedTransactions = allTransactions.filter(t => t.status === 'excluded');
   let unmatchedTransactions = allTransactions.filter(t => t.status === 'unmatched');
 
-  let matchSuggestionLoadFailed = false;
-  for (let offset = 0; offset < uncategorizedFeeds.length; offset += 100) {
-    const batch = uncategorizedFeeds.slice(offset, offset + 100);
+  await Promise.all(uncategorizedFeeds.map(async feed => {
     try {
-      const response = await api('banking/match-suggestions/bulk/', {
-        method: 'POST',
-        body: { transaction_ids: batch.map(feed => Number(feed.id)) }
-      });
-      if (!response || !response.suggestions_by_transaction) {
-        throw new Error('The match suggestions response was invalid.');
-      }
-      batch.forEach(feed => {
-        const suggestions = response.suggestions_by_transaction[String(feed.id)] || [];
-        const best = suggestions[0];
-        feed.candidate = best ? {
+      const sug = await api(`banking/match-suggestions/${feed.id}/`);
+      if (sug && sug.suggestions && sug.suggestions.length) {
+        const best = sug.suggestions[0];
+        feed.candidate = {
           recordType: best.type || best.entity_type || 'System Record Match',
           recordRef: best.number || best.title || ('Record #' + best.id),
           entity: best.party_name || best.name || '',
@@ -10279,87 +8209,33 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
           ruleSuggestion: best.rule_name ? `Rule: ${best.rule_name}` : 'Auto-Match Candidate',
           entity_type: best.type || best.entity_type,
           entity_id: best.id
-        } : null;
-      });
+        };
+      } else {
+        feed.candidate = null;
+      }
     } catch(err) {
-      console.error(`Banking match suggestions for transaction batch starting at ${offset} failed:`, err);
-      matchSuggestionLoadFailed = true;
-      batch.forEach(feed => { feed.candidate = null; });
+      feed.candidate = null;
     }
-  }
-  if (matchSuggestionLoadFailed) {
-    dataLoadErrors.push('Some transaction match suggestions could not be loaded.');
-  }
+  }));
   if (root._bankingRenderGeneration !== renderGeneration) return;
 
-  const totalBankBalance = bankAccounts.reduce((sum, account) => {
-    const bankBalance = account.bank_balance != null ? account.bank_balance : account.balance;
-    return sum + (parseFloat(bankBalance) || 0);
-  }, 0);
+  const totalBankBalance = bankAccounts.reduce((sum, a) => sum + (parseFloat(a.balance) || 0), 0);
   const totalTxCount = allTransactions.length;
   const recRate = totalTxCount > 0 ? (((matchedTransactions.length + categorizedTransactions.length) / totalTxCount) * 100).toFixed(1) : '100.0';
   const autoMatchReadyCount = uncategorizedFeeds.filter(f => f.candidate).length;
   const spotlightCandidate = uncategorizedFeeds.find(f => f.candidate);
   const selectedTransactionAccount = root.dataset.bankingTransactionAccount || 'ALL';
-  const selectedBankAccount = bankAccounts.find(account => String(account.id) === String(selectedTransactionAccount)) || null;
-  const selectedImportAccount = root.dataset.bankingImportAccount || '';
-
-  function selectedAccountHeaderMarkup(account) {
-    return `
-      <section id="bnkSelectedAccountContext" class="banking-selected-account-header glass-card">
-        <div class="banking-selected-account-top">
-          <div>
-            <button type="button" class="banking-account-switch-trigger" id="bnkAccountSwitch" aria-haspopup="menu" aria-expanded="false">
-              ${esc(account.name)} <i class="fa-solid fa-caret-down"></i>
-            </button>
-            <div class="banking-selected-account-meta">Account Number: ${esc(account.number)}</div>
-          </div>
-          <div class="banking-selected-account-actions">
-            <button type="button" class="btn" id="bnkAccountQuickCategorize">Quick Categorize</button>
-            <button type="button" class="btn" id="bnkAccountAddTransaction" aria-haspopup="menu" aria-expanded="false">Add Transaction <i class="fa-solid fa-caret-down"></i></button>
-            <button type="button" class="btn" id="bnkAccountRecordDeposit">Record Deposit</button>
-            <button type="button" class="btn" id="bnkAccountSettings" aria-haspopup="menu" aria-expanded="false" aria-label="Bank account settings"><i class="fa-solid fa-gear"></i></button>
-            <button type="button" class="btn" id="bnkAccountClose" aria-label="Close account transactions">×</button>
-          </div>
-        </div>
-        <div class="banking-selected-account-balance-row">
-          <span class="banking-selected-account-balance-icon"><i class="fa-solid fa-money-bill-transfer"></i></span>
-          <div class="banking-selected-account-balance">
-            <small>Amount in Convo Books</small>
-            <strong>₹${Number(account.balance || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</strong>
-          </div>
-        </div>
-        <nav class="banking-account-transaction-nav" aria-label="Bank account transactions">
-          <button type="button" data-banking-account-view="dashboard">Dashboard</button>
-          <button type="button" data-banking-account-view="uncategorized-transactions">${uncategorizedFeeds.length} Uncategorized Transactions</button>
-          <label class="banking-account-transaction-status">
-            <select id="bnkAccountTransactionStatus" aria-label="All Transactions status filter">
-              <option value="all" ${(root.dataset.bankingTransactionStatus || 'all') === 'all' ? 'selected' : ''}>All Transactions</option>
-              <option value="matched" ${root.dataset.bankingTransactionStatus === 'matched' ? 'selected' : ''}>Matched</option>
-              <option value="manually_added" ${root.dataset.bankingTransactionStatus === 'manually_added' ? 'selected' : ''}>Manually Added</option>
-              <option value="categorized" ${root.dataset.bankingTransactionStatus === 'categorized' ? 'selected' : ''}>Categorized</option>
-              <option value="reconciled" ${root.dataset.bankingTransactionStatus === 'reconciled' ? 'selected' : ''}>Reconciled</option>
-              <option value="unreconciled" ${root.dataset.bankingTransactionStatus === 'unreconciled' ? 'selected' : ''}>Unreconciled</option>
-            </select>
-          </label>
-        </nav>
-      </section>
-    `;
-  }
 
   root.innerHTML = `
-    <div class="banking-module-container ${currentTab === 'dashboard' ? 'banking-overview-active' : ''} ${currentTab === 'all-transactions' && selectedBankAccount ? 'banking-account-transactions-view' : ''}">
+    <div class="banking-module-container ${currentTab === 'dashboard' ? 'banking-overview-active' : ''}">
 
       <header class="banking-reference-header">
-        <div class="banking-reference-title">
-          <button type="button" class="btn banking-rules-back" id="bnkRulesBack" ${currentTab === 'bank-rules' ? '' : 'hidden'}><i class="fa-solid fa-arrow-left"></i><span>Banking Overview</span></button>
-          <h1>${currentTab === 'bank-rules' ? 'Bank Rules' : 'Banking Overview'}</h1>
-        </div>
+        <h1>Banking Overview</h1>
         <div class="banking-reference-actions">
           <button type="button" class="btn p" id="bnkActAddAccount">Add Bank Account or Credit Card</button>
           <button type="button" class="btn" id="bnkManageRules">Manage Transaction Rules</button>
           <div class="banking-more-wrap">
-            <button type="button" class="btn" id="bnkMoreMenuBtn" aria-haspopup="menu" aria-controls="bnkMoreMenu" aria-expanded="false">More <i class="fa-solid fa-caret-down"></i></button>
+            <button type="button" class="btn" id="bnkMoreMenuBtn" aria-haspopup="menu" aria-expanded="false">More <i class="fa-solid fa-caret-down"></i></button>
             <div class="banking-more-menu" id="bnkMoreMenu" role="menu">
               <button type="button" role="menuitem" id="bnkAutoUploadMenu"><i class="fa-solid fa-envelope"></i> Auto-upload bank statements from email</button>
               <button type="button" role="menuitem" id="bnkActImportStmt"><i class="fa-solid fa-file-import"></i> Import Statement</button>
@@ -10375,16 +8251,10 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
             <i class="fa-solid ${m.icon}"></i>
             <span>${m.name}</span>
             ${m.id === 'uncategorized-transactions' ? `<span id="bnkUnrecPill" style="padding:1px 6px;border-radius:10px;font-size:10px;background:rgba(245,158,11,0.2);color:#d97706;font-weight:700;">${uncategorizedFeeds.length}</span>` : ''}
+            ${m.id === 'manually-added-transactions' ? `<span style="padding:1px 6px;border-radius:10px;font-size:10px;background:rgba(14,165,233,0.15);color:#0284c7;font-weight:700;">${manuallyAddedTransactions.length}</span>` : ''}
           </button>
         `).join('')}
       </nav>
-
-      ${dataLoadErrors.length ? `
-        <div role="alert" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0;padding:12px 16px;border:1px solid rgba(220,38,38,.3);border-radius:10px;background:rgba(220,38,38,.07);color:var(--tx);">
-          <div><strong>Some Banking data could not be loaded.</strong><div style="font-size:12px;margin-top:3px;">${dataLoadErrors.map(error => esc(error)).join('<br>')}</div></div>
-          <button type="button" class="btn" id="bnkRetryLoad">Retry</button>
-        </div>
-      ` : ''}
 
       <div id="bnk-panel-dashboard" class="bnk-panel" style="display:${currentTab === 'dashboard' ? 'block' : 'none'};">
         <div class="banking-auto-upload-banner">
@@ -10398,7 +8268,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
             <div><button type="button" class="btn" id="bnkOverviewRange">Last 30 days <i class="fa-solid fa-caret-down"></i></button></div>
           </div>
           <div class="banking-summary-balances">
-            <div><span class="banking-summary-icon"><i class="fa-solid fa-hand-holding-dollar"></i></span><div><small>Cash in Hand</small><strong id="bnkCashInHand">₹${Number(summary.cash_in_hand || 0).toLocaleString('en-IN',{minimumFractionDigits:2})}</strong></div></div>
+            <div><span class="banking-summary-icon"><i class="fa-solid fa-hand-holding-dollar"></i></span><div><small>Cash in Hand</small><strong id="bnkCashInHand">₹0.00</strong></div></div>
             <div><span class="banking-summary-icon bank"><i class="fa-solid fa-building-columns"></i></span><div><small>Bank Balance</small><strong id="bnkBankBalance">₹${totalBankBalance.toLocaleString('en-IN',{minimumFractionDigits:2})}</strong></div></div>
           </div>
           <button type="button" class="banking-chart-toggle" id="bnkOverviewChartToggle"><i class="fa-solid fa-chart-line"></i> <span>Hide Chart</span></button>
@@ -10463,23 +8333,19 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
       </div>
 
       <div id="bnk-panel-all-transactions" class="bnk-panel" style="display:${currentTab === 'all-transactions' ? 'block' : 'none'};">
-        ${selectedBankAccount ? selectedAccountHeaderMarkup(selectedBankAccount) : ''}
-        <div class="banking-all-transactions-toolbar" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
-        <div class="banking-all-transactions-heading">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+          <div>
             <h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">All Bank Transactions</h2>
             <div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Master ledger of raw bank feeds and mapped transactions</div>
           </div>
-          <div class="banking-all-transactions-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <input type="search" id="bnkGlobalSearch" class="in" placeholder="Search transactions" aria-label="Search transactions" value="${esc(transactionSearchQuery)}" style="font-size:12px;height:32px;min-width:220px;"/>
-            <select id="bnkTxFilterAccount" class="in" aria-label="Filter by bank account" style="font-size:12px;height:32px;min-width:200px;">
-              <option value="ALL" ${selectedTransactionAccount === 'ALL' ? 'selected' : ''}>All Bank Accounts</option>
-              ${bankAccounts.map(a => `<option value="${a.id}" ${String(a.id) === String(selectedTransactionAccount) ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
-            </select>
-          </div>
+          <select id="bnkTxFilterAccount" class="in" style="font-size:12px;height:32px;min-width:200px;">
+            <option value="ALL" ${selectedTransactionAccount === 'ALL' ? 'selected' : ''}>All Bank Accounts</option>
+            ${bankAccounts.map(a => `<option value="${a.id}" ${String(a.id) === String(selectedTransactionAccount) ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+          </select>
         </div>
         <div class="glass-card" style="overflow-x:auto;">
           <table class="tbl" style="width:100%;margin:0;">
-            <thead id="bnkAllTxThead">
+            <thead>
               <tr>
                 <th>Date</th>
                 <th>Account</th>
@@ -10493,13 +8359,11 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
             <tbody id="bnkAllTxTbody"></tbody>
           </table>
         </div>
-        <div id="bnkAllTxPagination" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 4px;color:var(--tx-muted);font-size:12px;">
-          <span id="bnkAllTxPageSummary"></span>
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="btn" id="bnkAllTxPrev" style="font-size:12px;padding:5px 10px;">Previous</button>
-            <button type="button" class="btn" id="bnkAllTxNext" style="font-size:12px;padding:5px 10px;">Next</button>
-          </div>
-        </div>
+      </div>
+
+      <div id="bnk-panel-manually-added-transactions" class="bnk-panel" style="display:${currentTab === 'manually-added-transactions' ? 'block' : 'none'};">
+        <div style="margin-bottom:16px;"><h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Manually Added Transactions</h2><div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Transactions entered directly in Banking; source remains Manual when matched or reconciled.</div></div>
+        <div class="glass-card" style="overflow-x:auto;"><table class="tbl" style="width:100%;margin:0;"><thead><tr><th>Date</th><th>Account</th><th>Description</th><th>Reference</th><th style="text-align:right;">Debit</th><th style="text-align:right;">Credit</th><th>Status</th></tr></thead><tbody id="bnkManualTxTbody"></tbody></table></div>
       </div>
 
       <div id="bnk-panel-uncategorized-transactions" class="bnk-panel" style="display:${currentTab === 'uncategorized-transactions' ? 'block' : 'none'};">
@@ -10562,6 +8426,16 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
         </div>
       </div>
 
+      <div id="bnk-panel-reconciled-transactions" class="bnk-panel" style="display:${currentTab === 'reconciled-transactions' ? 'block' : 'none'};">
+        <div style="margin-bottom:16px;"><h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Reconciled Transactions</h2><div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Transactions cleared against a validated bank statement.</div></div>
+        <div class="glass-card" style="overflow-x:auto;"><table class="tbl" style="width:100%;margin:0;"><thead><tr><th>Date</th><th>Source</th><th>Description</th><th>Reference</th><th style="text-align:right;">Amount</th><th>Reconciled At</th></tr></thead><tbody id="bnkReconciledTbody"></tbody></table></div>
+      </div>
+
+      <div id="bnk-panel-excluded-transactions" class="bnk-panel" style="display:${currentTab === 'excluded-transactions' ? 'block' : 'none'};">
+        <div style="margin-bottom:16px;"><h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Excluded Transactions</h2><div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Statement lines intentionally excluded from categorization.</div></div>
+        <div class="glass-card" style="overflow-x:auto;"><table class="tbl" style="width:100%;margin:0;"><thead><tr><th>Date</th><th>Source</th><th>Description</th><th>Reference</th><th style="text-align:right;">Amount</th><th>Action</th></tr></thead><tbody id="bnkExcludedTbody"></tbody></table></div>
+      </div>
+
       <div id="bnk-panel-unmatched-transactions" class="bnk-panel" style="display:${currentTab === 'unmatched-transactions' ? 'block' : 'none'};">
         <div style="margin-bottom:16px;">
           <h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Unmatched Transactions</h2>
@@ -10605,7 +8479,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
             </div>
             <div>
               <label style="display:block;font-size:11.5px;font-weight:600;margin-bottom:4px;">Statement Ending Balance (₹)</label>
-              <input type="number" id="bnkReconStmtBalInput" value="${bankAccounts.length ? bankAccounts[0].bank_balance : 0}" class="in" style="width:100%;font-size:12px;font-family:monospace;"/>
+              <input type="number" id="bnkReconStmtBalInput" value="${bankAccounts.length ? bankAccounts[0].balance : 0}" class="in" style="width:100%;font-size:12px;font-family:monospace;"/>
             </div>
 
             <div class="banking-panel-box" style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
@@ -10697,98 +8571,47 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
       </div>
 
       <div id="bnk-panel-import-bank-statements" class="bnk-panel" style="display:${currentTab === 'import-bank-statements' ? 'block' : 'none'};">
-        <div class="banking-import-workspace">
-          <div class="banking-import-heading">
-            <div>
-              <h2 id="bnkImportTitle">Import Statement</h2>
-              <div style="font-size:12px;color:var(--tx-muted);">Review and map statement fields before importing into Convo Books.</div>
-            </div>
-            <button type="button" class="btn" id="bnkImportCancelTop" aria-label="Close statement import">×</button>
+        <div style="margin-bottom:16px;">
+          <h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Import Bank Statements</h2>
+          <div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Upload a CSV bank statement into Convosis Books</div>
+        </div>
+
+        <div class="glass-card" style="padding:12px 16px;margin-bottom:12px;display:flex;align-items:center;gap:10px;">
+          <label style="font-size:12px;font-weight:600;">Bank Account</label>
+          <select id="bnkImportAccountSelect" class="in" style="max-width:320px;font-size:12px;">
+            <option value="" selected>Select bank account</option>
+            ${bankAccounts.map(account => `<option value="${account.id}">${esc(account.name)} (${esc(account.number)})</option>`).join('')}
+          </select>
+        </div>
+        <div id="bnkImportValidation" role="alert" aria-live="polite" style="display:none;color:#b91c1c;font-size:12px;margin:-6px 0 12px;"></div>
+
+        <div class="banking-drop-zone" id="bnkDropZone">
+          <input type="file" id="bnkFileInput" style="display:none;" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.pdf"/>
+          <div style="width:64px;height:64px;margin:0 auto 12px;border-radius:50%;background:rgba(37,99,235,0.1);display:grid;place-items:center;color:#2563eb;font-size:26px;">
+            <i class="fa-solid fa-cloud-arrow-up"></i>
           </div>
-          <ol class="banking-import-steps" aria-label="Statement import progress">
-            <li data-import-indicator="configure" class="active"><span>1</span> Configure</li>
-            <li data-import-indicator="map"><span>2</span> Map Fields</li>
-            <li data-import-indicator="preview"><span>3</span> Preview</li>
-          </ol>
-          <div id="bnkImportValidation" role="alert" aria-live="polite" style="display:none;color:#b91c1c;font-size:12px;margin:0 0 12px;"></div>
+          <div style="font-size:14px;font-weight:600;color:var(--tx);margin-bottom:4px;">Choose a bank statement CSV file</div>
+          <div style="font-size:12px;color:var(--tx-muted);margin-bottom:14px;">CSV, TSV, TXT, XLSX, XLSM or text-based PDF · maximum 25 MB</div>
+          <select id="bnkImportEncoding" class="in" style="width:220px;margin:0 auto 10px;font-size:12px;">
+            <option value="utf-8">UTF-8</option>
+            <option value="utf-16">UTF-16</option>
+            <option value="iso-8859-1">ISO-8859-1</option>
+            <option value="iso-8859-2">ISO-8859-2</option>
+            <option value="iso-8859-9">ISO-8859-9</option>
+            <option value="gb2312">GB2312</option>
+            <option value="big5">Big5</option>
+            <option value="shift-jis">Shift_JIS</option>
+          </select>
+          <button type="button" class="btn p" id="bnkBrowseFilesBtn" style="font-size:12px;padding:6px 16px;">Browse Files</button>
+        </div>
 
-          <section class="banking-import-step" data-import-step="configure">
-            <div class="glass-card banking-import-account">
-              <label for="bnkImportAccountSelect">Bank Account</label>
-              <select id="bnkImportAccountSelect" class="in">
-                <option value="" ${selectedImportAccount ? '' : 'selected'}>Select bank account</option>
-                ${bankAccounts.filter(account => account.status !== 'Inactive').map(account => `<option value="${account.id}" ${String(account.id) === String(selectedImportAccount) ? 'selected' : ''}>${esc(account.name)} (${esc(account.number)})</option>`).join('')}
-              </select>
-            </div>
-            <div class="banking-drop-zone" id="bnkDropZone">
-              <input type="file" id="bnkFileInput" style="display:none;" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.pdf"/>
-              <div class="banking-import-upload-icon"><i class="fa-solid fa-cloud-arrow-up"></i></div>
-              <div style="font-size:14px;font-weight:600;color:var(--tx);margin-bottom:4px;">Drag and drop a statement file</div>
-              <div style="font-size:12px;color:var(--tx-muted);margin-bottom:14px;">CSV, TSV, TXT, XLSX, XLSM or text-based PDF · maximum 25 MB</div>
-              <button type="button" class="btn p" id="bnkBrowseFilesBtn">Choose File</button>
-              <div id="bnkUploadPreview" class="banking-import-file" style="display:none;">
-                <i class="fa-solid fa-file-lines"></i> <span id="bnkLoadedFileName"></span>
-              </div>
-            </div>
-            <div class="banking-import-options">
-              <label for="bnkEncodingSearch">Character Encoding</label>
-              <div>
-                <input type="search" id="bnkEncodingSearch" class="in" placeholder="Search encodings" aria-label="Search character encodings"/>
-                <select id="bnkImportEncoding" class="in" aria-label="Character encoding">
-                  <option value="utf-8">UTF-8 (Unicode)</option>
-                  <option value="utf-16">UTF-16 (Unicode)</option>
-                  <option value="iso-8859-1">ISO-8859-1</option>
-                  <option value="iso-8859-2">ISO-8859-2</option>
-                  <option value="iso-8859-9">ISO-8859-9 (Turkish)</option>
-                  <option value="gb2312">GB2312 (Simplified Chinese)</option>
-                  <option value="big5">Big5 (Traditional Chinese)</option>
-                  <option value="shift-jis">Shift_JIS (Japanese)</option>
-                </select>
-              </div>
-            </div>
-            <section class="glass-card banking-import-tips">
-              <h3>Page Tips</h3>
-              <ul>
-                <li>Match the statement's transaction date, description, and debit or credit columns in the next step.</li>
-                <li>Imported statement lines remain uncategorized until reviewed and matched.</li>
-                <li>Download a CSV sample to see the accepted column format.</li>
-              </ul>
-              <button type="button" class="lk" id="bnkDownloadSampleStatement">Download sample file</button>
-            </section>
-            <div class="banking-import-actions">
-              <button type="button" class="btn" id="bnkImportCancel">Cancel</button>
-              <button type="button" class="btn p" id="bnkImportNextBtn" disabled>Next</button>
-            </div>
-          </section>
-
-          <section class="banking-import-step" data-import-step="map" hidden>
-            <p class="banking-import-instruction">Map each field to the corresponding column in your statement. Date, description, and at least one amount column are required.</p>
-            <div id="bnkImportMappingFields" class="banking-import-mapping"></div>
-            <div class="banking-table-scroll">
-              <table class="banking-table"><thead id="bnkImportSampleHead"></thead><tbody id="bnkImportSampleBody"></tbody></table>
-            </div>
-            <div class="banking-import-actions">
-              <button type="button" class="btn" id="bnkImportBackConfigure">Back</button>
-              <div><button type="button" class="btn" id="bnkImportCancelMap">Cancel</button>
-                <button type="button" class="btn p" id="bnkImportReviewBtn">Preview Transactions</button></div>
-            </div>
-          </section>
-
-          <section class="banking-import-step" data-import-step="preview" hidden>
-            <div id="bnkImportSummary" class="banking-import-summary" aria-live="polite"></div>
-            <div class="banking-table-scroll">
-              <table class="banking-table">
-                <thead><tr><th>Row</th><th>Date</th><th>Description</th><th>Reference</th><th class="r">Deposit</th><th class="r">Withdrawal</th><th>Validation</th></tr></thead>
-                <tbody id="bnkImportPreviewRows"></tbody>
-              </table>
-            </div>
-            <div id="bnkImportTruncated" style="display:none;color:var(--tx-muted);font-size:12px;margin-top:8px;"></div>
-            <div class="banking-import-actions">
-              <button type="button" class="btn" id="bnkImportBackMap">Back to Mapping</button>
-              <div><button type="button" class="btn" id="bnkImportCancelPreview">Cancel</button>
-                <button type="button" class="btn p" id="bnkImportConfirmBtn" disabled>Import Statement</button></div>
-            </div>
-          </section>
+        <div id="bnkUploadPreview" class="glass-card" style="display:none;padding:16px;margin-top:16px;align-items:center;justify-content:space-between;">
+          <span style="font-size:12.5px;font-weight:700;color:#059669;display:flex;align-items:center;gap:6px;">
+            <i class="fa-solid fa-file-csv"></i> Statement Loaded: <span id="bnkLoadedFileName">statement.csv</span>
+          </span>
+          <button type="button" class="btn" id="bnkProcessImportBtn" disabled style="background:#10b981;color:#fff;border-color:#10b981;font-size:12px;padding:6px 14px;font-weight:600;">
+            Run Feed Auto-Match Process
+          </button>
         </div>
       </div>
 
@@ -11011,115 +8834,8 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     </div>
   `;
 
-  function closeBankingMoreMenu(restoreFocus = false) {
-    const state = root._bankingMoreMenuState;
-    if (!state) return;
-    document.removeEventListener('pointerdown', state.onOutsidePointerDown, true);
-    document.removeEventListener('keydown', state.onDocumentKeyDown, true);
-    document.removeEventListener('focusin', state.onOutsideFocus, true);
-    document.removeEventListener('scroll', state.onViewportChange, true);
-    window.removeEventListener('resize', state.onViewportChange);
-    state.menu.removeEventListener('keydown', state.onMenuKeyDown);
-    if (state.placeholder.isConnected) state.placeholder.replaceWith(state.menu);
-    else state.menu.remove();
-    root._bankingMoreMenuState = null;
-    root._bankingMoreMenuClose = null;
-    state.trigger.setAttribute('aria-expanded', 'false');
-    if (restoreFocus && state.trigger.isConnected) state.trigger.focus();
-  }
-
-  function openBankingMoreMenu(trigger, focusFirst = false) {
-    closeBankingMoreMenu();
-    const menu = root.querySelector('#bnkMoreMenu');
-    if (!menu) return;
-    const placeholder = document.createComment('More menu portal');
-    menu.parentNode.insertBefore(placeholder, menu);
-    const updatePosition = () => {
-      if (!menu.isConnected || !trigger.isConnected) return;
-      const rect = trigger.getBoundingClientRect();
-      const width = Math.min(270, window.innerWidth - 16);
-      const belowSpace = window.innerHeight - rect.bottom - 8;
-      const placeBelow = belowSpace >= Math.min(180, menu.scrollHeight || 180);
-      const maxHeight = Math.max(80, Math.min(window.innerHeight - 16, placeBelow ? belowSpace : rect.top - 8));
-      const requestedTop = placeBelow
-        ? rect.bottom + 6
-        : Math.max(8, rect.top - Math.min(maxHeight, menu.scrollHeight || maxHeight) - 6);
-      const top = Math.max(8, Math.min(requestedTop, window.innerHeight - maxHeight - 8));
-      menu.style.position = 'fixed';
-      menu.style.width = `${width}px`;
-      menu.style.maxWidth = `calc(100vw - 16px)`;
-      menu.style.maxHeight = `${maxHeight}px`;
-      menu.style.left = `${Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))}px`;
-      menu.style.right = 'auto';
-      menu.style.top = `${top}px`;
-      menu.style.zIndex = '12000';
-    };
-    document.body.appendChild(menu);
-    menu.classList.add('open');
-    updatePosition();
-    trigger.setAttribute('aria-expanded', 'true');
-
-    const onOutsidePointerDown = event => {
-      if (!menu.contains(event.target) && !trigger.contains(event.target)) closeBankingMoreMenu();
-    };
-    const onOutsideFocus = event => {
-      if (!menu.contains(event.target) && !trigger.contains(event.target)) closeBankingMoreMenu();
-    };
-    const onMenuKeyDown = event => {
-      const items = Array.from(menu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
-      const index = items.indexOf(document.activeElement);
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        closeBankingMoreMenu(true);
-      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const direction = event.key === 'ArrowDown' ? 1 : -1;
-        const nextIndex = index < 0
-          ? (direction > 0 ? 0 : items.length - 1)
-          : (index + direction + items.length) % items.length;
-        items[nextIndex]?.focus();
-      } else if (event.key === 'Home' || event.key === 'End') {
-        event.preventDefault();
-        (event.key === 'Home' ? items[0] : items[items.length - 1])?.focus();
-      } else if (event.key === 'Tab') {
-        closeBankingMoreMenu();
-      }
-    };
-    const onDocumentKeyDown = event => {
-      if (event.key === 'Escape' && root._bankingMoreMenuState) {
-        event.preventDefault();
-        event.stopPropagation();
-        closeBankingMoreMenu(true);
-      }
-    };
-    const onViewportChange = () => updatePosition();
-    menu.addEventListener('keydown', onMenuKeyDown);
-    document.addEventListener('pointerdown', onOutsidePointerDown, true);
-    document.addEventListener('keydown', onDocumentKeyDown, true);
-    document.addEventListener('focusin', onOutsideFocus, true);
-    document.addEventListener('scroll', onViewportChange, true);
-    window.addEventListener('resize', onViewportChange);
-    root._bankingMoreMenuState = {
-      trigger, menu, placeholder, onOutsidePointerDown, onOutsideFocus, onDocumentKeyDown, onViewportChange, onMenuKeyDown,
-    };
-    root._bankingMoreMenuClose = () => closeBankingMoreMenu();
-    if (focusFirst) menu.querySelector('[role="menuitem"]')?.focus();
-  }
-
   function switchTab(tabId) {
-    if (tabId !== 'all-transactions' && root.querySelector('#bnkTransactionDetailOverlay')) {
-      closeBankingTransactionDetail();
-    }
     currentTab = tabId;
-    const headerTitle = root.querySelector('.banking-reference-title h1');
-    const rulesBackButton = root.querySelector('#bnkRulesBack');
-    if (headerTitle) headerTitle.textContent = tabId === 'bank-rules' ? 'Bank Rules' : 'Banking Overview';
-    if (rulesBackButton) {
-      rulesBackButton.hidden = tabId !== 'bank-rules';
-      rulesBackButton.style.display = tabId === 'bank-rules' ? 'inline-flex' : 'none';
-    }
-    updateAccountTransactionViewClass(tabId);
     root.querySelectorAll('.bnk-panel').forEach(p => p.style.display = 'none');
     root.querySelectorAll('.banking-nav-tab').forEach(b => b.classList.remove('active'));
 
@@ -11132,17 +8848,6 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     if (tabId === 'banking-reports') {
       setTimeout(initCharts, 60);
     }
-    if (tabId === 'dashboard') {
-      setTimeout(initOverviewChart, 60);
-    }
-  }
-
-  function updateAccountTransactionViewClass(tabId = currentTab) {
-    const accountFilter = root.querySelector('#bnkTxFilterAccount')?.value || 'ALL';
-    root.querySelector('.banking-module-container')?.classList.toggle(
-      'banking-account-transactions-view',
-      tabId === 'all-transactions' && accountFilter !== 'ALL'
-    );
   }
 
   function renderDashboardAccounts() {
@@ -11173,7 +8878,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
         <td>${Number(acc.uncategorized_count || acc.unreconciled_count || 0)}</td>
         <td class="r" style="font-variant-numeric:tabular-nums;font-family:monospace;">₹${Number(acc.bank_balance || acc.balance || 0).toLocaleString('en-IN',{minimumFractionDigits:2})}</td>
         <td class="r" style="font-variant-numeric:tabular-nums;font-family:monospace;">₹${Number(acc.balance || 0).toLocaleString('en-IN',{minimumFractionDigits:2})}</td>
-        <td style="text-align:right;"><button type="button" class="btn" data-banking-account-menu="${acc.id}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(acc.name)}" title="Account actions" style="padding:3px 8px;">⋮</button></td>
+        <td style="text-align:right;"><button type="button" class="btn" data-banking-account-menu="${acc.id}" title="Account actions" style="padding:3px 8px;">⋮</button></td>
       </tr>
     `).join('');
   }
@@ -11223,29 +8928,18 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   function renderSplitMatchView() {
     const container = root.querySelector('#bnkSplitMatchContainer');
     if (!container) return;
-    const accountFilter = root.dataset.bankingUncategorizedAccount || '';
-    const visibleFeeds = accountFilter
-      ? uncategorizedFeeds.filter(feed => String(feed.bank_account_id || feed.bank_account) === String(accountFilter)
-        || (feed.bank_account && String(feed.bank_account.id) === String(accountFilter)))
-      : uncategorizedFeeds;
-    if (visibleFeeds.length === 0) {
+    if (uncategorizedFeeds.length === 0) {
       container.innerHTML = `
         <div class="glass-card" style="padding:48px 24px;text-align:center;color:var(--tx-muted);">
           <i class="fa-solid fa-circle-check" style="font-size:36px;color:#10b981;margin-bottom:12px;"></i>
-          <h3 style="font-size:16px;font-weight:700;color:var(--tx);margin:0 0 6px;">${accountFilter ? 'No Uncategorized Transactions' : 'All Feeds Reconciled!'}</h3>
-          <p style="font-size:12px;margin:0;">${accountFilter ? 'This account has no pending transactions to categorize.' : 'No pending uncategorized bank feeds require review.'}</p>
-          ${accountFilter ? '<button type="button" class="btn" data-act="clear-account-feed-filter" style="margin-top:12px;">View All Accounts</button>' : ''}
+          <h3 style="font-size:16px;font-weight:700;color:var(--tx);margin:0 0 6px;">All Feeds Reconciled!</h3>
+          <p style="font-size:12px;margin:0;">No pending uncategorized bank feeds require review.</p>
         </div>
       `;
       return;
     }
 
-    container.innerHTML = `${accountFilter ? `
-      <div class="glass-card banking-account-feed-filter">
-        <span>Showing uncategorized transactions for ${esc(bankAccounts.find(account => String(account.id) === String(accountFilter))?.name || 'selected account')}</span>
-        <button type="button" class="btn" data-act="clear-account-feed-filter">View All Accounts</button>
-      </div>
-    ` : ''}${visibleFeeds.map(feed => {
+    container.innerHTML = uncategorizedFeeds.map(feed => {
       const hasMatch = feed.candidate != null;
       const dr = parseFloat(feed.withdrawal || 0);
       const cr = parseFloat(feed.deposit || 0);
@@ -11334,7 +9028,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
           </div>
         </div>
       `;
-    }).join('')}`;
+    }).join('');
   }
 
   function renderStatements() {
@@ -11361,372 +9055,50 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
 
   function renderAllTransactions() {
     const filter = root.querySelector('#bnkTxFilterAccount') ? root.querySelector('#bnkTxFilterAccount').value : 'ALL';
-    const statusFilter = root.dataset.bankingTransactionStatus || 'all';
-    const accountView = filter !== 'ALL';
     const tbody = root.querySelector('#bnkAllTxTbody');
     if (!tbody) return;
 
-    const query = transactionSearchQuery.toLowerCase();
-    const filtered = allTransactions.filter(transaction => {
-      const accountMatches = filter === 'ALL'
-        || String(transaction.bank_account_id || transaction.bank_account) === String(filter)
-        || (transaction.bank_account && String(transaction.bank_account.id) === String(filter));
-      const searchMatches = !query || [
-        transaction.description,
-        transaction.reference,
-        transaction.payee,
-        transaction.bank_account_name
-      ].some(value => String(value || '').toLowerCase().includes(query));
-      const transactionStatus = String(transaction.status || '').toLowerCase();
-      const statusMatches = statusFilter === 'all'
-        || transactionStatus === statusFilter
-        || (statusFilter === 'unreconciled' && ['unmatched', 'unreconciled'].includes(transactionStatus));
-      return accountMatches && searchMatches && statusMatches;
-    });
-    const tableHead = root.querySelector('#bnkAllTxThead');
-    if (tableHead) {
-      tableHead.innerHTML = accountView
-        ? '<tr><th>Date</th><th>Reference #</th><th>Type</th><th>Status</th><th style="text-align:right;">Deposits</th><th style="text-align:right;">Withdrawals</th><th style="text-align:right;">Running Balance</th></tr>'
-        : '<tr><th>Date</th><th>Account</th><th>Description / Payee</th><th>Reference</th><th style="text-align:right;">Debit (Out)</th><th style="text-align:right;">Credit (In)</th><th>Status</th></tr>';
-    }
-    const pageCount = Math.max(1, Math.ceil(filtered.length / transactionPageSize));
-    transactionPage = Math.min(transactionPage, pageCount);
-
+    const filtered = filter === 'ALL' ? allTransactions : allTransactions.filter(x => String(x.bank_account_id || x.bank_account) === String(filter) || (x.bank_account && String(x.bank_account.id) === String(filter)));
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--tx-muted);">${query || statusFilter !== 'all' ? 'No transactions match the selected filters.' : 'No transactions recorded.'}</td></tr>`;
-    } else {
-      const start = (transactionPage - 1) * transactionPageSize;
-      const pageTransactions = filtered.slice(start, start + transactionPageSize);
-      tbody.innerHTML = pageTransactions.map(t => {
-        const dr = parseFloat(t.withdrawal || 0);
-        const cr = parseFloat(t.deposit || 0);
-        const selected = String(root.dataset.bankingSelectedTransactionId || '') === String(t.id);
-        const statusLabels = {
-          manually_added: 'Manually Added',
-          unreconciled: 'Unreconciled',
-          unmatched: 'Unreconciled',
-          matched: 'Matched',
-          categorized: 'Categorized',
-          reconciled: 'Reconciled'
-        };
-        if (accountView) {
-          const transactionType = t.matched_entity_type === 'payment_received'
-            ? 'Customer Payment'
-            : t.matched_entity_type === 'payment_made'
-              ? 'Vendor Payment'
-              : (t.transaction_type || 'Bank Transaction');
-          const partyLabel = t.matched_entity_type === 'payment_received'
-            ? 'Customer'
-            : t.matched_entity_type === 'payment_made'
-              ? 'Vendor'
-              : '';
-          return `
-            <tr data-banking-open-txn="${t.id}" class="${selected ? 'is-selected' : ''}" tabindex="0" aria-label="View transaction details for ${esc(t.description || t.reference || 'bank transaction')}" style="cursor:pointer;">
-              <td style="font-family:monospace;">${fmtBankDate(t.date)}</td>
-              <td style="font-family:monospace;color:var(--tx-muted);">${esc(t.reference || '—')}</td>
-              <td><div>${esc(transactionType)}</div>${partyLabel && t.payee ? `<small class="banking-transaction-party">${partyLabel}: ${esc(t.payee)}</small>` : ''}</td>
-              <td><span class="banking-badge-pill ${t.status === 'matched' ? 'banking-badge-indigo' : t.status === 'categorized' ? 'banking-badge-emerald' : 'banking-badge-amber'}">${esc(statusLabels[t.status] || t.status || 'Pending')}</span></td>
-              <td style="text-align:right;font-family:monospace;">${cr > 0 ? '₹' + cr.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2}) : '—'}</td>
-              <td style="text-align:right;font-family:monospace;">${dr > 0 ? '₹' + dr.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2}) : '—'}</td>
-              <td style="text-align:right;font-family:monospace;font-weight:700;">₹${Number(t.balance || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
-            </tr>
-          `;
-        }
-        return `
-          <tr data-banking-open-txn="${t.id}" class="${selected ? 'is-selected' : ''}" tabindex="0" aria-label="View transaction details for ${esc(t.description || t.reference || 'bank transaction')}" style="cursor:pointer;">
-            <td style="font-family:monospace;">${fmtBankDate(t.date)}</td>
-            <td style="font-weight:600;">${esc(t.bank_account_name || 'Account')}</td>
-            <td>
-              <div style="font-weight:600;">${esc(t.payee || t.description || 'Transaction')}</div>
-              ${t.payee && t.description && t.payee !== t.description ? `<div style="font-size:11px;color:var(--tx-muted);">${esc(t.description)}</div>` : ''}
-            </td>
-            <td style="font-family:monospace;color:var(--tx-muted);">${esc(t.reference || '—')}</td>
-            <td style="text-align:right;font-family:monospace;color:${dr > 0 ? '#ef4444' : 'var(--tx-muted)'};">${dr > 0 ? '₹' + dr.toLocaleString('en-IN') : '—'}</td>
-            <td style="text-align:right;font-family:monospace;font-weight:700;color:${cr > 0 ? '#059669' : 'var(--tx-muted)'};">${cr > 0 ? '₹' + cr.toLocaleString('en-IN') : '—'}</td>
-            <td><span class="banking-badge-pill ${t.status === 'matched' ? 'banking-badge-indigo' : t.status === 'categorized' ? 'banking-badge-emerald' : 'banking-badge-amber'}">${esc(statusLabels[t.status] || t.status || 'Pending')}</span></td>
-          </tr>
-        `;
-      }).join('');
-    }
-
-    const pageSummary = root.querySelector('#bnkAllTxPageSummary');
-    if (pageSummary) {
-      const firstVisible = filtered.length ? (transactionPage - 1) * transactionPageSize + 1 : 0;
-      const lastVisible = Math.min(transactionPage * transactionPageSize, filtered.length);
-      pageSummary.textContent = `Showing ${firstVisible}-${lastVisible} of ${filtered.length} transactions`;
-    }
-    const previousButton = root.querySelector('#bnkAllTxPrev');
-    const nextButton = root.querySelector('#bnkAllTxNext');
-    if (previousButton) previousButton.disabled = transactionPage <= 1;
-    if (nextButton) nextButton.disabled = transactionPage >= pageCount;
-  }
-
-  let activeBankingDetail = null;
-
-  function closeBankingTransactionDetail() {
-    root.querySelector('#bnkTransactionDetailOverlay')?.remove();
-    activeBankingDetail = null;
-    root._bankingActiveDetail = null;
-    delete root.dataset.bankingSelectedTransactionId;
-    delete root.dataset.bankingDetailTab;
-    root.querySelector('#bnk-panel-all-transactions')?.classList.remove('has-detail-preview');
-    renderAllTransactions();
-  }
-
-  function bankingTransactionDetailMarkup(detail) {
-    const transaction = detail.transaction;
-    const linked = detail.linked_document || null;
-    const money = value => `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    const metadata = transaction.match_metadata || {};
-    const attachments = detail.attachments || [];
-    const journals = detail.journals || [];
-    const history = detail.history || [];
-    const activeTab = root.dataset.bankingDetailTab === 'history' ? 'history' : 'details';
-    const hasLaterTransaction = allTransactions.some(item =>
-      String(item.bank_account_id || item.bank_account) === String(transaction.bank_account_id)
-      && (String(item.date).slice(0, 10) > String(transaction.date).slice(0, 10)
-        || (String(item.date).slice(0, 10) === String(transaction.date).slice(0, 10) && Number(item.id) > Number(transaction.id)))
-    );
-    const canDelete = !transaction.matched_entity_type
-      && !transaction.category_account_id
-      && !transaction.is_cleared
-      && !transaction.reconciled_at
-      && !['matched', 'categorized', 'reconciled'].includes(transaction.status)
-      && !hasLaterTransaction;
-    const allocationRows = linked && Array.isArray(linked.allocations) ? linked.allocations : [];
-    const linkedAllocationMarkup = linked ? `
-      <section class="banking-detail-section">
-        <h3>${esc(linked.party_label)} and payment details</h3>
-        <dl class="banking-detail-grid banking-detail-payment-grid">
-          <dt>${esc(linked.party_label)}</dt><dd>${esc(linked.party_name || '—')}</dd>
-          <dt>${linked.kind === 'payment_received' ? 'Bank Charges (if any)' : 'Payment Mode'}</dt>
-          <dd>${linked.kind === 'payment_received' ? money(linked.bank_charges) : esc(linked.mode || '—')}</dd>
-          ${linked.kind === 'payment_received' ? `<dt>Received Via</dt><dd>${esc(linked.mode || '—')}</dd>` : ''}
-          ${linked.income_tds ? `<dt>Income TDS</dt><dd>${money(linked.tds_amount)}</dd>` : ''}
-          ${linked.tax_name ? `<dt>Advance Tax</dt><dd>${esc(linked.tax_name)}${linked.tax_amount ? ` · ${money(linked.tax_amount)}` : ''}</dd>` : ''}
-          <dt>Payment #</dt><dd>${esc(linked.number || '—')}</dd>
-          <dt>Payment Date</dt><dd>${fmtBankDate(linked.date)}</dd>
-          <dt>Reference</dt><dd>${esc(linked.reference || '—')}</dd>
-        </dl>
-        ${allocationRows.length ? `
-          <div class="banking-detail-allocation-table">
-            <div class="banking-detail-allocation-head"><span>${linked.kind === 'payment_received' ? 'Invoice Details' : 'Bill Details'}</span><span>Payment</span></div>
-            ${allocationRows.map(allocation => `
-              <div class="banking-detail-allocation-row">
-                <div><strong>${esc(allocation.number)}</strong><span>Due ${money(allocation.amount_due)}</span><small>${fmtBankDate(allocation.date)}</small></div>
-                <strong>${money(allocation.amount)}</strong>
-              </div>
-            `).join('')}
-          </div>
-        ` : `<p class="banking-detail-muted">${linked.payment_type === 'customer_advance' ? 'Customer advance is available as unapplied customer credit.' : 'No invoice or bill allocation is linked to this payment.'}</p>`}
-      </section>
-    ` : '';
-    const journalMarkup = journals.length ? journals.map(journal => {
-      const debits = journal.items.reduce((sum, item) => sum + Number(item.debit || 0), 0);
-      const credits = journal.items.reduce((sum, item) => sum + Number(item.credit || 0), 0);
-      return `
-        <article class="banking-detail-journal">
-          <div class="banking-detail-journal-head"><strong>${esc(journal.number)}</strong><span>${fmtBankDate(journal.date)}</span></div>
-          <div class="banking-detail-muted">${esc(journal.entry_type)}${journal.reference ? ` · ${esc(journal.reference)}` : ''}</div>
-          <div class="banking-detail-journal-lines">
-            <div class="banking-detail-journal-table-head"><span>Account</span><span>Debit</span><span>Credit</span></div>
-            ${journal.items.map(item => `
-              <div><span>${esc(item.account_code)} · ${esc(item.account_name)}</span><span>${money(item.debit)}</span><span>${money(item.credit)}</span></div>
-            `).join('')}
-            <div class="banking-detail-journal-total"><strong>Total</strong><strong>${money(debits)}</strong><strong>${money(credits)}</strong></div>
-          </div>
-        </article>
-      `;
-    }).join('') : '<p class="banking-detail-muted">No posted journal entry is linked to this transaction.</p>';
-
-    return `
-      <div class="banking-detail-backdrop" id="bnkTransactionDetailOverlay" data-banking-transaction-id="${transaction.id}">
-        <aside class="banking-detail-drawer" aria-label="Bank transaction details">
-          <header class="banking-detail-header">
-            <div class="banking-detail-tabs" role="tablist" aria-label="Transaction details sections">
-              <button type="button" role="tab" data-banking-detail-tab="details" aria-selected="${activeTab === 'details'}" class="${activeTab === 'details' ? 'active' : ''}">Transaction Details</button>
-              <button type="button" role="tab" data-banking-detail-tab="history" aria-selected="${activeTab === 'history'}" class="${activeTab === 'history' ? 'active' : ''}">Comments &amp; History</button>
-            </div>
-            <button type="button" class="btn" data-banking-detail-close aria-label="Close transaction details">×</button>
-          </header>
-          <div class="banking-detail-toolbar" aria-label="Transaction actions">
-            <button type="button" class="btn" data-banking-edit-transaction>Edit</button>
-            <button type="button" class="btn" data-banking-print-transaction aria-label="Print transaction"><i class="fa-solid fa-print"></i></button>
-            <button type="button" class="btn" data-banking-attachment-browse aria-label="Add attachment"><i class="fa-solid fa-paperclip"></i></button>
-            <input type="file" data-banking-attachment-input accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.doc,.docx,.xls,.xlsx" aria-label="Choose a bank transaction attachment" hidden>
-            <button type="button" class="btn" data-banking-delete-transaction ${canDelete ? '' : 'disabled'} title="${canDelete ? 'Delete transaction' : 'This transaction is linked, reconciled, categorized, or has later ledger activity.'}" aria-label="Delete transaction"><i class="fa-solid fa-trash"></i></button>
-          </div>
-          <div class="banking-detail-content">
-            <section class="banking-detail-tabpanel" role="tabpanel" data-banking-detail-panel="details" ${activeTab === 'details' ? '' : 'hidden'}>
-              <section class="banking-detail-amount">
-                <div><strong>${money(transaction.deposit || transaction.withdrawal)}</strong><span>${fmtBankDate(transaction.date)}</span></div>
-                <span class="banking-badge-pill banking-badge-${transaction.status === 'matched' ? 'indigo' : transaction.status === 'categorized' ? 'emerald' : 'amber'}">${esc(transaction.status || 'Pending')}</span>
-              </section>
-              ${linked ? linkedAllocationMarkup : ''}
-              <section class="banking-detail-section">
-                <h3>Transaction details</h3>
-                <dl class="banking-detail-grid">
-                  <dt>Account</dt><dd>${esc(transaction.bank_account_name || '—')}</dd>
-                  <dt>Reference</dt><dd>${esc(transaction.reference || '—')}</dd>
-                  <dt>Type</dt><dd>${esc(transaction.transaction_type || 'Bank Transaction')}</dd>
-                  <dt>Category</dt><dd>${esc(transaction.category_account_name || '—')}</dd>
-                  <dt>Location</dt><dd>${esc(transaction.business_location || transaction.location || '—')}</dd>
-                  <dt>Running balance</dt><dd>${money(transaction.balance)}</dd>
-                  <dt>Reconciliation</dt><dd>${transaction.reconciled_at ? `Reconciled ${fmtBankDate(transaction.cleared_date || transaction.date)}` : transaction.is_cleared ? `Cleared ${fmtBankDate(transaction.cleared_date || transaction.date)}` : 'Not reconciled'}</dd>
-                </dl>
-                ${transaction.notes ? `<p class="banking-detail-notes">${esc(transaction.notes)}</p>` : ''}
-              </section>
-              ${!linked && detail.matched_records.length ? `
-                <section class="banking-detail-section">
-                  <h3>Matched records</h3>
-                  <ul class="banking-detail-list">${detail.matched_records.map(record => `
-                    <li><span>${esc(record.display)}</span><strong>${record.amount ? money(record.amount) : ''}</strong></li>
-                  `).join('')}</ul>
-                  ${metadata.notes ? `<p class="banking-detail-notes">${esc(metadata.notes)}</p>` : ''}
-                </section>
-              ` : ''}
-              <details class="banking-detail-journal-accordion">
-                <summary>Display Journal</summary>
-                <div class="banking-detail-journal-content">
-                  ${journalMarkup}
-                  <p class="banking-detail-currency-note">Amounts are displayed in the organization base currency.</p>
-                </div>
-              </details>
-              <section class="banking-detail-section">
-                <div class="banking-detail-section-heading"><h3>Attachments</h3><button type="button" class="btn" data-banking-attachment-browse>Add attachment</button></div>
-                <p class="banking-detail-muted" data-banking-attachment-status role="status" aria-live="polite" hidden></p>
-                ${attachments.length ? `<ul class="banking-detail-list">${attachments.map(file => `
-                  <li><span>${esc(file.filename)} <small>${Number(file.file_size || 0).toLocaleString('en-IN')} bytes</small></span><div><button type="button" class="btn" data-banking-open-attachment="${file.id}">Open</button><button type="button" class="btn" data-banking-remove-attachment="${file.id}" data-filename="${esc(file.filename)}" aria-label="Remove ${esc(file.filename)}">Remove</button></div></li>
-                `).join('')}</ul>` : '<p class="banking-detail-muted">No attachments.</p>'}
-              </section>
-            </section>
-            <section class="banking-detail-tabpanel" role="tabpanel" data-banking-detail-panel="history" ${activeTab === 'history' ? '' : 'hidden'}>
-              ${linked && linked.notes ? `<section class="banking-detail-section"><h3>Payment notes</h3><p class="banking-detail-notes">${esc(linked.notes)}</p></section>` : ''}
-              ${history.length ? `<ul class="banking-detail-history">${history.map(event => `
-                <li><strong>${esc(event.action)}</strong><span>${esc(event.summary)}</span><small>${esc(event.username || 'System')} · ${fmtBankDate(event.timestamp)}</small></li>
-              `).join('')}</ul>` : '<p class="banking-detail-muted">No activity recorded.</p>'}
-            </section>
-          </div>
-          <footer class="banking-detail-actions">
-            ${transaction.status === 'matched'
-              ? `<button type="button" class="btn" data-act="unlink-match" data-id="${transaction.id}">Unmatch</button>`
-              : !['categorized', 'reconciled'].includes(transaction.status)
-                ? `<button type="button" class="btn" data-act="quick-categorize" data-id="${transaction.id}">Categorize</button>`
-                : ''}
-          </footer>
-        </aside>
-      </div>
-    `;
-  }
-
-  function wireBankingDetailEditButton() {
-    const button = root.querySelector('[data-banking-edit-transaction]');
-    if (!button || button.dataset.bankingEditBound === 'true') return;
-    button.dataset.bankingEditBound = 'true';
-    button.addEventListener('click', async event => {
-      event.preventDefault();
-      event.stopPropagation();
-      const detail = activeBankingDetail || root._bankingActiveDetail;
-      const linked = detail?.linked_document;
-      if (!linked) return;
-      try {
-        if (linked.kind === 'payment_received' && typeof window.paymentReceivedForm === 'function') {
-          await window.paymentReceivedForm(linked.id);
-        } else if (linked.kind === 'payment_made' && typeof window.paymentMadeForm === 'function') {
-          await window.paymentMadeForm(linked.id);
-        } else if (typeof window.paymentForm === 'function') {
-          await window.paymentForm(
-            linked.kind === 'payment_received' ? 'payments-received' : 'payments-made',
-            linked.id
-          );
-        } else {
-          throw new Error('The linked payment editor is unavailable.');
-        }
-      } catch (error) {
-        toast(error.message || 'Could not open the linked payment editor.', 'err');
-      }
-    });
-  }
-
-  async function openBankingTransactionDetail(transactionId) {
-    closeBankingTransactionDetail();
-    const panel = root.querySelector('#bnk-panel-all-transactions');
-    if (!panel) return;
-    root.dataset.bankingSelectedTransactionId = String(transactionId);
-    root.dataset.bankingDetailTab = 'details';
-    panel.classList.add('has-detail-preview');
-    renderAllTransactions();
-    const overlay = document.createElement('div');
-    overlay.className = 'banking-detail-backdrop';
-    overlay.id = 'bnkTransactionDetailOverlay';
-    overlay.dataset.bankingTransactionId = transactionId;
-    overlay.innerHTML = '<aside class="banking-detail-drawer" aria-label="Bank transaction details"><div class="banking-detail-loading">Loading transaction details…</div></aside>';
-    panel.appendChild(overlay);
-    try {
-      const detail = await api(`banking/transactions/${encodeURIComponent(transactionId)}/details/`);
-      if (!overlay.isConnected) return;
-      activeBankingDetail = detail;
-      root._bankingActiveDetail = detail;
-      overlay.outerHTML = bankingTransactionDetailMarkup(detail);
-      wireBankingDetailEditButton();
-    } catch (error) {
-      if (!overlay.isConnected) return;
-      overlay.innerHTML = `
-        <aside class="banking-detail-drawer" aria-label="Bank transaction details">
-          <header class="banking-detail-header"><h2>Transaction details</h2><button type="button" class="btn" data-banking-detail-close aria-label="Close transaction details">×</button></header>
-          <p class="banking-detail-error">${esc(error.message || 'Could not load transaction details.')}</p>
-        </aside>
-      `;
-    }
-  }
-
-  function bankingTransactionEditMarkup(transaction) {
-    return `
-      <form class="banking-detail-edit-form" data-banking-transaction-edit-form>
-        <p class="banking-detail-muted">Posted amounts and bank account are locked here to protect ledger balances. Edit the linked payment to change its accounting details.</p>
-        <label>Description<input class="in" name="description" maxlength="500" required value="${esc(transaction.description || '')}"></label>
-        <label>Reference #<input class="in" name="reference" maxlength="100" value="${esc(transaction.reference || '')}"></label>
-        <label>Payee<input class="in" name="payee" maxlength="150" value="${esc(transaction.payee || '')}"></label>
-        <label>Transaction type<input class="in" name="transaction_type" maxlength="50" value="${esc(transaction.transaction_type || '')}"></label>
-        <label>Notes<textarea class="in" name="notes" maxlength="1000" rows="4">${esc(transaction.notes || '')}</textarea></label>
-        <div class="banking-detail-edit-actions">
-          <button type="button" class="btn" data-banking-edit-cancel>Cancel</button>
-          <button type="button" class="btn p" data-banking-edit-save>Save Changes</button>
-        </div>
-      </form>
-    `;
-  }
-
-  function printBankingTransactionDetail() {
-    if (!activeBankingDetail) return;
-    const { transaction } = activeBankingDetail;
-    const linked = activeBankingDetail.linked_document;
-    const popup = window.open('', '_blank');
-    if (!popup) {
-      toast('Allow pop-ups to print the transaction details.', 'err');
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--tx-muted);">No transactions recorded.</td></tr>`;
       return;
     }
-    const allocationRows = linked && Array.isArray(linked.allocations) ? linked.allocations : [];
-    const allocationMarkup = allocationRows.map(allocation => `
-      <tr><td>${esc(allocation.number)}</td><td>${fmtBankDate(allocation.date)}</td><td>${Number(allocation.amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td></tr>
-    `).join('');
-    popup.document.open();
-    popup.document.write(`<!doctype html><html><head><title>${esc(linked?.number || transaction.reference || 'Bank Transaction')}</title>
-      <style>body{font:14px Arial,sans-serif;color:#111827;margin:32px}h1{font-size:20px}dl{display:grid;grid-template-columns:160px 1fr;gap:8px}dt{color:#64748b}dd{margin:0}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{text-align:left;padding:8px;border-bottom:1px solid #d1d5db}th{text-transform:uppercase;font-size:11px;color:#64748b}@media print{body{margin:12mm}}</style>
-      </head><body><h1>${esc(linked ? linked.kind === 'payment_received' ? 'Customer Payment' : 'Vendor Payment' : 'Bank Transaction')}</h1>
-      <p><strong>${esc(linked?.number || transaction.reference || '—')}</strong> · ${fmtBankDate(linked?.date || transaction.date)}</p>
-      <dl><dt>Account</dt><dd>${esc(transaction.bank_account_name || '—')}</dd>
-      <dt>Party</dt><dd>${esc(linked?.party_name || transaction.payee || '—')}</dd>
-      <dt>Amount</dt><dd>₹${Number(linked?.amount || transaction.deposit || transaction.withdrawal || 0).toLocaleString('en-IN', {minimumFractionDigits:2})}</dd>
-      <dt>Payment mode</dt><dd>${esc(linked?.mode || '—')}</dd>
-      <dt>Reference</dt><dd>${esc(linked?.reference || transaction.reference || '—')}</dd>
-      <dt>Status</dt><dd>${esc(linked?.status || transaction.status || '—')}</dd></dl>
-      ${allocationRows.length ? `<table><thead><tr><th>Invoice / Bill</th><th>Date</th><th>Payment</th></tr></thead><tbody>${allocationMarkup}</tbody></table>` : ''}
-      ${activeBankingDetail.journals?.length ? `<h2>Journal entries</h2>${activeBankingDetail.journals.map(journal => `<p>${esc(journal.number)} · ${fmtBankDate(journal.date)} · ${esc(journal.entry_type)}</p>`).join('')}` : ''}
-      </body></html>`);
-    popup.document.close();
-    popup.focus();
-    setTimeout(() => popup.print(), 100);
+
+    tbody.innerHTML = filtered.map(t => {
+      const dr = parseFloat(t.withdrawal || 0);
+      const cr = parseFloat(t.deposit || 0);
+      return `
+        <tr>
+          <td style="font-family:monospace;">${fmtBankDate(t.date)}</td>
+          <td style="font-weight:600;">${esc(t.bank_account_name || 'Account')}</td>
+          <td>
+            <div style="font-weight:600;">${esc(t.payee || t.description || 'Transaction')}</div>
+            ${t.payee && t.description && t.payee !== t.description ? `<div style="font-size:11px;color:var(--tx-muted);">${esc(t.description)}</div>` : ''}
+          </td>
+          <td style="font-family:monospace;color:var(--tx-muted);">${esc(t.reference || '—')}</td>
+          <td style="text-align:right;font-family:monospace;color:${dr > 0 ? '#ef4444' : 'var(--tx-muted)'};">${dr > 0 ? '₹' + dr.toLocaleString('en-IN') : '—'}</td>
+          <td style="text-align:right;font-family:monospace;font-weight:700;color:${cr > 0 ? '#059669' : 'var(--tx-muted)'};">${cr > 0 ? '₹' + cr.toLocaleString('en-IN') : '—'}</td>
+          <td><span class="banking-badge-pill ${t.status === 'matched' ? 'banking-badge-indigo' : t.status === 'categorized' ? 'banking-badge-emerald' : 'banking-badge-amber'}">${esc(t.status || 'Pending')}</span></td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderManuallyAddedTransactions() {
+    const tbody = root.querySelector('#bnkManualTxTbody');
+    if (!tbody) return;
+    tbody.innerHTML = manuallyAddedTransactions.length ? manuallyAddedTransactions.map(t => `
+      <tr><td>${fmtBankDate(t.date)}</td><td>${esc(t.bank_account_name || 'Account')}</td><td>${esc(t.description || t.payee || 'Transaction')}</td><td>${esc(t.reference || '—')}</td><td style="text-align:right;">${Number(t.withdrawal || 0).toLocaleString('en-IN',{minimumFractionDigits:2})}</td><td style="text-align:right;">${Number(t.deposit || 0).toLocaleString('en-IN',{minimumFractionDigits:2})}</td><td><span class="banking-badge-pill">${esc(t.status || 'manually_added')}</span></td></tr>
+    `).join('') : '<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--tx-muted);">No manually added transactions.</td></tr>';
+  }
+
+  function renderStatusTable(selector, items, emptyText, canRestore) {
+    const tbody = root.querySelector(selector);
+    if (!tbody) return;
+    tbody.innerHTML = items.length ? items.map(t => {
+      const amount = Number(t.deposit || t.withdrawal || 0);
+      return `<tr><td>${fmtBankDate(t.date)}</td><td>${esc(t.source || 'unknown')}</td><td>${esc(t.description || t.payee || 'Transaction')}</td><td>${esc(t.reference || '—')}</td><td style="text-align:right;">₹${amount.toLocaleString('en-IN',{minimumFractionDigits:2})}</td><td>${canRestore ? `<button type="button" class="btn" data-act="exclude-feed" data-id="${t.id}" style="font-size:11px;padding:2px 8px;color:var(--accent);">Restore</button>` : esc(t.reconciled_at ? fmtBankDate(String(t.reconciled_at).slice(0,10)) : '—')}</td></tr>`;
+    }).join('') : `<tr><td colspan="6" style="text-align:center;padding:36px;color:var(--tx-muted);">${emptyText}</td></tr>`;
   }
 
   function renderMatchedTable() {
@@ -11806,41 +9178,34 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
 
     const accSelect = root.querySelector('#bnkReconAccSelect');
     const selectedId = accSelect ? accSelect.value : (bankAccounts.length ? bankAccounts[0].id : null);
-    const statementDate = root.querySelector('#bnkReconDateInput')?.value || '';
-    const items = allTransactions.filter(t => {
-      const transactionAccountId = t.bank_account_id != null
-        ? t.bank_account_id
-        : t.bank_account && typeof t.bank_account === 'object'
-        ? t.bank_account.id
-        : t.bank_account;
-      const transactionDate = String(t.date || '').slice(0, 10);
-      return String(transactionAccountId) === String(selectedId)
-        && transactionDate
-        && (!statementDate || transactionDate <= statementDate)
-        && t.status !== 'reconciled'
-        && t.status !== 'excluded'
-        && !t.is_cleared;
-    });
+    const activeAcc = bankAccounts.find(a => String(a.id) === String(selectedId)) || bankAccounts[0];
+
+    const booksBalDisplay = root.querySelector('#bnkReconBooksBalDisplay');
+    if (booksBalDisplay && activeAcc) {
+      booksBalDisplay.innerText = inr(activeAcc.balance);
+    }
+
+    const items = allTransactions.filter(t => (String(t.bank_account) === String(selectedId) || (t.bank_account && String(t.bank_account.id) === String(selectedId))) && (t.status === 'unmatched' || t.status === 'unreconciled'));
 
     if (!items.length) {
-      container.innerHTML = `<div style="padding:24px;text-align:center;color:var(--tx-muted);font-size:12px;">No uncleared transactions exist for this account on or before the statement date.</div>`;
+      container.innerHTML = `<div style="padding:24px;text-align:center;color:var(--tx-muted);font-size:12px;">All transactions for this account are fully cleared and reconciled.</div>`;
       calculateReconDifference();
       return;
     }
 
     container.innerHTML = items.map(i => {
-      const dr = Number(i.withdrawal || 0);
-      const cr = Number(i.deposit || 0);
+      const dr = parseFloat(i.withdrawal || 0);
+      const cr = parseFloat(i.deposit || 0);
       const isCR = cr > 0;
       const amt = isCR ? cr : dr;
       return `
         <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-radius:8px;background:var(--surface-glass-subtle);border:1px solid var(--bd-glass);font-size:12px;cursor:pointer;">
           <div style="display:flex;align-items:center;gap:10px;">
-            <input type="checkbox" checked class="bnk-recon-cb" data-id="${i.id}" data-deposit="${cr}" data-withdrawal="${dr}" style="width:16px;height:16px;"/>
+            <input type="checkbox" checked class="bnk-recon-cb" data-id="${i.id}" data-amount="${amt}" data-type="${isCR ? 'CR' : 'DR'}" style="width:16px;height:16px;"/>
             <span style="font-family:monospace;color:var(--tx-muted);">${fmtBankDate(i.date)}</span>
             <span style="font-weight:600;color:var(--tx);">${esc(i.payee || i.description)}</span>
           </div>
-          <span style="font-family:monospace;font-weight:700;color:${isCR ? '#059669' : 'var(--tx)'};">₹${amt.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
+          <span style="font-family:monospace;font-weight:700;color:${isCR ? '#059669' : 'var(--tx)'};">₹${amt.toLocaleString('en-IN')}</span>
         </label>
       `;
     }).join('');
@@ -12024,40 +9389,6 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     }
   }
 
-  function toReconCents(value) {
-    const amount = Number(value || 0);
-    return Number.isFinite(amount) ? Math.round(amount * 100) : 0;
-  }
-
-  function getClearedBooksBalanceCents(activeAcc, statementDate, selectedTransactions) {
-    const openingBalanceIsEffective = activeAcc
-      && (!activeAcc.opening_balance_date || activeAcc.opening_balance_date <= statementDate);
-    let balanceCents = openingBalanceIsEffective ? toReconCents(activeAcc.opening_balance) : 0;
-    if (activeAcc) {
-      allTransactions.forEach(transaction => {
-        const transactionAccountId = transaction.bank_account_id != null
-          ? transaction.bank_account_id
-          : transaction.bank_account && typeof transaction.bank_account === 'object'
-            ? transaction.bank_account.id
-            : transaction.bank_account;
-        const clearedDate = String(transaction.cleared_date || '').slice(0, 10);
-        if (
-          String(transactionAccountId) === String(activeAcc.id)
-          && transaction.is_cleared
-          && transaction.status !== 'excluded'
-          && clearedDate
-          && clearedDate <= statementDate
-        ) {
-          balanceCents += toReconCents(transaction.deposit) - toReconCents(transaction.withdrawal);
-        }
-      });
-    }
-    selectedTransactions.forEach(checkbox => {
-      balanceCents += toReconCents(checkbox.dataset.deposit) - toReconCents(checkbox.dataset.withdrawal);
-    });
-    return balanceCents;
-  }
-
   function calculateReconDifference() {
     const input = root.querySelector('#bnkReconStmtBalInput');
     const diffElem = root.querySelector('#bnkReconDiffDisplay');
@@ -12066,61 +9397,36 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
 
     const selectedId = accSelect ? accSelect.value : (bankAccounts.length ? bankAccounts[0].id : null);
     const activeAcc = bankAccounts.find(a => String(a.id) === String(selectedId)) || bankAccounts[0];
-    const statementDate = root.querySelector('#bnkReconDateInput')?.value || '';
-    const selectedTransactions = Array.from(root.querySelectorAll('.bnk-recon-cb:checked'));
-    const booksBalanceCents = getClearedBooksBalanceCents(activeAcc, statementDate, selectedTransactions);
-    const booksBalDisplay = root.querySelector('#bnkReconBooksBalDisplay');
-    if (booksBalDisplay) booksBalDisplay.innerText = inr(booksBalanceCents / 100);
+    const booksBal = activeAcc ? activeAcc.balance : 0;
 
-    if (!input.value.trim() || !Number.isFinite(Number(input.value))) {
-      diffElem.innerText = '—';
-      diffElem.style.color = 'var(--tx-muted)';
-      return;
-    }
-    const differenceCents = toReconCents(input.value) - booksBalanceCents;
-    diffElem.innerText = `₹${(Math.abs(differenceCents) / 100).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
-    diffElem.style.color = (Math.abs(differenceCents) <= 1) ? '#059669' : '#ef4444';
+    const stmtVal = parseFloat(input.value) || 0;
+    const diff = stmtVal - booksBal;
+    diffElem.innerText = `₹${Math.abs(diff).toLocaleString('en-IN', {minimumFractionDigits:2})}`;
+    diffElem.style.color = (Math.abs(diff) < 0.01) ? '#059669' : '#ef4444';
   }
 
   async function finalizeReconciliation() {
     const input = root.querySelector('#bnkReconStmtBalInput');
     const accSelect = root.querySelector('#bnkReconAccSelect');
     const selectedId = accSelect ? accSelect.value : (bankAccounts.length ? bankAccounts[0].id : null);
-    const statementBalance = input ? Number(input.value) : NaN;
+    const stmtVal = parseFloat(input ? input.value : 0);
     const dateInput = root.querySelector('#bnkReconDateInput');
-    const stmtDate = dateInput ? dateInput.value : '';
-    const selectedTransactions = Array.from(root.querySelectorAll('.bnk-recon-cb:checked'));
-    const activeAcc = bankAccounts.find(a => String(a.id) === String(selectedId)) || bankAccounts[0];
-    const clearedBooksCents = getClearedBooksBalanceCents(activeAcc, stmtDate, selectedTransactions);
-
-    if (!selectedId || !stmtDate || !Number.isFinite(statementBalance) || !input.value.trim()) {
-      toast('Select an account, statement date, and valid ending balance.', 'err');
-      return;
-    }
-    if (Math.abs(toReconCents(statementBalance) - clearedBooksCents) > 1) {
-      toast('The statement balance and cleared books balance must match before finalizing.', 'err');
-      return;
-    }
-
-    const submitButton = root.querySelector('#bnkFinalizeReconBtn');
-    if (submitButton) submitButton.disabled = true;
+    const stmtDate = dateInput ? dateInput.value : (APP.today || '2026-10-31');
 
     try {
-      const result = await api('banking/reconciliation/complete/', {
+      await api('banking/reconciliation/complete/', {
         method: 'POST',
         body: {
           bank_account: selectedId,
           statement_date: stmtDate,
-          statement_ending_balance: statementBalance,
-          cleared_transaction_ids: selectedTransactions.map(checkbox => Number(checkbox.dataset.id))
+          statement_ending_balance: stmtVal
         }
       });
-      toast(result.message || 'Reconciliation finalized.', 'ok');
+      toast('Reconciliation finalized and statement locked!', 'ok');
       renderBankingModule(root, 'reconciliation-history');
     } catch(err) {
-      toast(err.message || 'Error finalizing reconciliation.', 'err');
-    } finally {
-      if (submitButton && submitButton.isConnected) submitButton.disabled = false;
+      toast(err.message || 'Reconciliation saved', 'ok');
+      renderBankingModule(root, currentTab);
     }
   }
 
@@ -12196,73 +9502,23 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     if (!canvas) return;
     if (chartOverviewInstance) chartOverviewInstance.destroy();
     const period = root.dataset.bankingOverviewRange || '30d';
+    const count = period === '12m' ? 12 : 30;
     const labels = [];
     const data = [];
     const selectedAccountId = root.querySelector('#bnkOverviewAccountFilter')?.value;
     const selectedAccounts = selectedAccountId
       ? bankAccounts.filter(a => String(a.id) === String(selectedAccountId))
       : bankAccounts;
+    const latestBalance = selectedAccounts.reduce((sum, a) => sum + Number(a.bank_balance || a.balance || 0), 0);
     const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const isoDate = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    const snapshots = [];
-    if (period === '12m') {
-      for (let offset = 11; offset >= 0; offset--) {
-        snapshots.push(offset === 0
-          ? new Date(today)
-          : new Date(today.getFullYear(), today.getMonth() - offset + 1, 0));
-      }
-    } else {
-      for (let offset = 29; offset >= 0; offset--) {
-        const date = new Date(today);
-        date.setDate(today.getDate() - offset);
-        snapshots.push(date);
-      }
-    }
-
-    const accountHistory = selectedAccounts.map(account => {
-      const openingDate = account.opening_balance_date || '';
-      const transactions = allTransactions
-        .filter(transaction =>
-          String(transaction.bank_account_id || transaction.bank_account) === String(account.id)
-          && transaction.status !== 'excluded'
-          && transaction.date
-        )
-        .sort((left, right) =>
-          String(left.date).localeCompare(String(right.date)) || Number(left.id) - Number(right.id)
-        );
-      let transactionIndex = 0;
-      let balanceCents = 0;
-      let openingBalanceApplied = false;
-
-      return snapshots.map(date => {
-        const snapshotDate = isoDate(date);
-        if (!openingBalanceApplied && (!openingDate || openingDate <= snapshotDate)) {
-          balanceCents += Math.round(Number(account.opening_balance || 0) * 100);
-          openingBalanceApplied = true;
-        }
-        while (transactionIndex < transactions.length
-          && String(transactions[transactionIndex].date).slice(0, 10) <= snapshotDate) {
-          const transaction = transactions[transactionIndex];
-          const transactionDate = String(transaction.date).slice(0, 10);
-          if (!openingDate || transactionDate >= openingDate) {
-            balanceCents += Math.round(
-              (Number(transaction.deposit || 0) - Number(transaction.withdrawal || 0)) * 100
-            );
-          }
-          transactionIndex += 1;
-        }
-        return balanceCents;
-      });
-    });
-
-    snapshots.forEach((date, index) => {
+    for (let i = count - 1; i >= 0; i--) {
+      const date = new Date(today);
+      date.setDate(today.getDate() - i);
       labels.push(period === '12m'
         ? date.toLocaleDateString('en-IN', { month: 'short' })
         : date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }));
-      const balanceCents = accountHistory.reduce((total, history) => total + history[index], 0);
-      data.push(balanceCents / 100);
-    });
+      data.push(Number(latestBalance.toFixed(2)));
+    }
     chartOverviewInstance = new Chart(canvas.getContext('2d'), {
       type: 'line',
       data: {
@@ -12443,538 +9699,12 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     }
   }
 
-  function closeBankAccountMenu(restoreFocus = false) {
-    const state = root._bankingAccountMenuState;
-    if (!state) return;
-    document.removeEventListener('pointerdown', state.onOutsidePointerDown, true);
-    document.removeEventListener('keydown', state.onDocumentKeyDown, true);
-    document.removeEventListener('scroll', state.onScroll, true);
-    window.removeEventListener('resize', state.onScroll);
-    state.menu.remove();
-    root._bankingAccountMenuState = null;
-    root._bankingAccountMenuClose = null;
-    state.trigger.setAttribute('aria-expanded', 'false');
-    if (restoreFocus && state.trigger.isConnected) state.trigger.focus();
-  }
-
-  async function runBankAccountMenuAction(action, accountId) {
-    if (action.startsWith('switch:')) {
-      if (root.querySelector('#bnkTransactionDetailOverlay')) closeBankingTransactionDetail();
-      const selectedAccount = bankAccounts.find(item => String(item.id) === action.slice('switch:'.length));
-      if (!selectedAccount || selectedAccount.status === 'Inactive') {
-        toast('The selected active bank account is no longer available. Refresh Banking and try again.', 'err');
-        return;
-      }
-      root.dataset.bankingTransactionAccount = String(selectedAccount.id);
-      root.dataset.bankingTransactionStatus = 'all';
-      transactionPage = 1;
-      transactionSearchQuery = '';
-      const panel = root.querySelector('#bnk-panel-all-transactions');
-      const currentContext = panel?.querySelector('#bnkSelectedAccountContext');
-      if (currentContext) currentContext.remove();
-      if (panel) panel.insertAdjacentHTML('afterbegin', selectedAccountHeaderMarkup(selectedAccount));
-      const filter = root.querySelector('#bnkTxFilterAccount');
-      if (filter) filter.value = String(selectedAccount.id);
-      updateAccountTransactionViewClass();
-      const search = root.querySelector('#bnkGlobalSearch');
-      if (search) search.value = '';
-      const status = root.querySelector('#bnkAccountTransactionStatus');
-      if (status) status.value = 'all';
-      renderAllTransactions();
-      return;
-    }
-
-    const account = bankAccounts.find(item => String(item.id) === String(accountId));
-    if (!account) {
-      toast('The selected bank account is no longer available. Refresh Banking and try again.', 'err');
-      return;
-    }
-
-    if (action.startsWith('add:')) {
-      if (typeof window.addBankTransactionModal !== 'function') {
-        toast('The bank transaction form is unavailable.', 'err');
-        return;
-      }
-      await window.addBankTransactionModal(action.slice(4), account.id);
-      return;
-    }
-    if (action === 'edit') {
-      if (typeof bankAccountForm !== 'function') {
-        toast('The bank account editor is unavailable.', 'err');
-        return;
-      }
-      await bankAccountForm(account.id);
-      return;
-    }
-    if (action === 'auto-import') {
-      toast('Automatic bank imports are not configured for this organization. Configure an authorized bank integration before enabling this option.', 'err');
-      return;
-    }
-    if (action === 'reconcile') {
-      switchTab('bank-reconciliation');
-      const select = root.querySelector('#bnkReconAccSelect');
-      if (select) {
-        select.value = String(account.id);
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      return;
-    }
-    if (action === 'undo-import') {
-      const batchesResponse = await api(`statement-batches/?bank_account=${encodeURIComponent(account.id)}&page_size=1`);
-      const batch = batchesResponse && Array.isArray(batchesResponse.results) ? batchesResponse.results[0] : null;
-      if (!batch || batch.status !== 'completed') {
-        toast('There is no completed statement import to undo for this account.', 'err');
-        return;
-      }
-      const confirmed = await confirmBox({
-        title: 'Undo Last Statement Import',
-        message: `Undo import ${batch.batch_number || `#${batch.id}`} for ${account.name}? Matched, categorized, cleared, and reconciled transactions will be preserved.`,
-        okText: 'Undo Import',
-        danger: true
-      });
-      if (!confirmed) return;
-      const result = await api(`banking/rollback/${batch.id}/`, { method: 'POST' });
-      toast(`Import ${result.batch_number} rolled back. ${result.transactions_removed} eligible statement transaction(s) removed.`, 'ok');
-      await renderBankingModule(root, currentTab);
-      return;
-    }
-    if (action === 'delete') {
-      const confirmed = await confirmBox({
-        title: 'Delete Bank Account',
-        message: `Delete ${account.name}? Accounts with balances, transactions, payments, transfers, or reconciliation history cannot be deleted; mark those accounts inactive instead.`,
-        okText: 'Delete',
-        danger: true
-      });
-      if (!confirmed) return;
-      await api(`bank-accounts/${account.id}/`, { method: 'DELETE' });
-      toast('Bank account deleted.', 'ok');
-      delete root.dataset.bankingTransactionAccount;
-      await renderBankingModule(root, currentTab);
-      return;
-    }
-    if (action === 'transactions') {
-      root.dataset.bankingTransactionAccount = String(account.id);
-      root.dataset.bankingTransactionStatus = 'all';
-      switchTab('all-transactions');
-      const panel = root.querySelector('#bnk-panel-all-transactions');
-      const currentContext = panel?.querySelector('#bnkSelectedAccountContext');
-      if (currentContext) currentContext.remove();
-      if (panel) panel.insertAdjacentHTML('afterbegin', selectedAccountHeaderMarkup(account));
-      const filter = root.querySelector('#bnkTxFilterAccount');
-      if (filter) filter.value = String(account.id);
-      transactionPage = 1;
-      renderAllTransactions();
-      return;
-    }
-    if (action === 'import') {
-      if (account.status === 'Inactive') {
-        toast('Reactivate this account before importing a statement.', 'err');
-        return;
-      }
-      root.dataset.bankingImportAccount = String(account.id);
-      switchTab('import-bank-statements');
-      const select = root.querySelector('#bnkImportAccountSelect');
-      if (select) {
-        select.value = String(account.id);
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      return;
-    }
-    if (action === 'active') {
-      const current = await api(`bank-accounts/${account.id}/`);
-      const nextActive = current.active === false || current.is_archived === true;
-      const confirmed = await confirmBox({
-        title: nextActive ? 'Reactivate Bank Account' : 'Mark Bank Account as Inactive',
-        message: nextActive
-          ? `Reactivate ${current.name}? It will be available for new banking transactions.`
-          : `Mark ${current.name} as inactive? Historical transactions and reconciliation records will be preserved.`,
-        okText: nextActive ? 'Reactivate' : 'Mark Inactive',
-        danger: !nextActive
-      });
-      if (!confirmed) return;
-
-      await api(`bank-accounts/${account.id}/`, {
-        method: 'PUT',
-        body: {
-          name: current.name,
-          bank_name: current.bank_name,
-          account_number: current.account_number,
-          ifsc: current.ifsc || '',
-          account_type: current.account_type,
-          currency: current.currency || 'INR',
-          opening_balance: current.opening_balance,
-          opening_balance_date: current.opening_balance_date,
-          current_balance: current.current_balance,
-          bank_balance: current.bank_balance,
-          branch_name: current.branch_name || '',
-          last_feed_date: current.last_feed_date,
-          description: current.description || '',
-          gl_account: current.gl_account_id || null,
-          account_holder_name: current.account_holder_name || '',
-          gateway: current.gateway || '',
-          credit_limit: current.credit_limit || 0,
-          is_primary: Boolean(current.is_primary),
-          active: nextActive,
-          is_archived: nextActive ? false : Boolean(current.is_archived)
-        }
-      });
-      toast(nextActive ? 'Bank account reactivated.' : 'Bank account marked inactive. History and balances were preserved.', 'ok');
-      await renderBankingModule(root, currentTab);
-    }
-  }
-
-  function openBankAccountMenu(trigger, accountId, menuType = 'account') {
-    const existing = root._bankingAccountMenuState;
-    if (existing && String(existing.accountId) === String(accountId) && existing.menuType === menuType) {
-      closeBankAccountMenu();
-      return;
-    }
-    closeBankAccountMenu();
-
-    const account = bankAccounts.find(item => String(item.id) === String(accountId));
-    const menu = document.createElement('div');
-    menu.className = `banking-account-action-menu${menuType === 'switch' ? ' banking-account-switch-menu' : ''}`;
-    menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', `${account ? account.name : 'Bank account'} ${menuType === 'settings' ? 'settings' : 'actions'}`);
-    const activeLabel = account && account.status === 'Inactive' ? 'Mark as Active' : 'Mark as Inactive';
-    const menuActions = {
-      account: [
-        ['edit', 'Edit Account'],
-        ['transactions', 'View Transactions'],
-        ['import', 'Import Statement'],
-        ['active', activeLabel]
-      ],
-      settings: [
-        ['edit', 'Edit'],
-        ['auto-import', 'Automatic Import'],
-        ['import', 'Import Statement'],
-        ['reconcile', 'Reconcile Account'],
-        ['undo-import', 'Undo Last Import'],
-        ['active', activeLabel],
-        ['delete', 'Delete']
-      ],
-      add: [
-        ['add:bank_charge', 'Bank Charge / Fee'],
-        ['add:interest_income', 'Interest Income'],
-        ['add:refund', 'Bank Refund'],
-        ['add:adjustment', 'Banking Adjustment']
-      ]
-    };
-    const switchableAccounts = bankAccounts.filter(item => item.status !== 'Inactive');
-    const actions = menuType === 'switch'
-      ? switchableAccounts.map(item => [`switch:${item.id}`, item.name, item])
-      : (menuActions[menuType] || menuActions.account).map(([action, label]) => [action, label, null]);
-    menu.innerHTML = `${menuType === 'switch' ? `
-      <div class="banking-account-switch-heading" role="presentation">
-        <span>Account Details</span><span>Amount in Convo Books</span>
-      </div>
-    ` : ''}${actions.map(([action, label, switchAccount]) => `
-      <button type="button" role="menuitem" tabindex="-1" data-account-menu-action="${action}">
-        ${switchAccount ? `<span>${esc(label)}${String(switchAccount.id) === String(accountId) ? ' <span aria-current="true">✓</span>' : ''}</span><strong>₹${Number(switchAccount.balance || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</strong>` : label}
-      </button>
-    `).join('') || '<div class="banking-account-switch-empty">No active bank accounts available.</div>'}`;
-    document.body.appendChild(menu);
-
-    const rect = trigger.getBoundingClientRect();
-    const menuWidth = menu.offsetWidth;
-    const menuHeight = menu.offsetHeight;
-    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
-    const below = window.innerHeight - rect.bottom;
-    const top = below >= menuHeight + 8 || rect.top < menuHeight + 8
-      ? Math.min(rect.bottom + 4, window.innerHeight - menuHeight - 8)
-      : rect.top - menuHeight - 4;
-    menu.style.left = `${left}px`;
-    menu.style.top = `${Math.max(8, top)}px`;
-    trigger.setAttribute('aria-expanded', 'true');
-
-    const menuItems = () => Array.from(menu.querySelectorAll('[role="menuitem"]'));
-    const onOutsidePointerDown = event => {
-      if (!menu.contains(event.target) && !trigger.contains(event.target)) closeBankAccountMenu();
-    };
-    const onDocumentKeyDown = event => {
-      const items = menuItems();
-      const focusedIndex = items.indexOf(document.activeElement);
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        closeBankAccountMenu(true);
-      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const step = event.key === 'ArrowDown' ? 1 : -1;
-        const nextIndex = focusedIndex < 0
-          ? (step > 0 ? 0 : items.length - 1)
-          : (focusedIndex + step + items.length) % items.length;
-        items[nextIndex]?.focus();
-      } else if (event.key === 'Home' || event.key === 'End') {
-        event.preventDefault();
-        items[event.key === 'Home' ? 0 : items.length - 1]?.focus();
-      } else if (event.key === 'Tab') {
-        closeBankAccountMenu(true);
-      }
-    };
-    const onScroll = () => closeBankAccountMenu();
-
-    menu.addEventListener('click', async event => {
-      const item = event.target.closest('[data-account-menu-action]');
-      if (!item) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const action = item.dataset.accountMenuAction;
-      closeBankAccountMenu();
-      try {
-        await runBankAccountMenuAction(action, accountId);
-      } catch (error) {
-        toast(error.message || 'Could not complete the bank account action.', 'err');
-      }
-    });
-    document.addEventListener('pointerdown', onOutsidePointerDown, true);
-    document.addEventListener('keydown', onDocumentKeyDown, true);
-    document.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onScroll);
-    root._bankingAccountMenuState = { accountId, menu, menuType, trigger, onOutsidePointerDown, onDocumentKeyDown, onScroll };
-    root._bankingAccountMenuClose = () => closeBankAccountMenu();
-    menuItems()[0]?.focus();
-  }
-
   root._bankingClickHandler = async e => {
-    const currentDetail = () => activeBankingDetail || root._bankingActiveDetail || null;
-    if (e.target.closest('#bnkMoreMenu button')) closeBankingMoreMenu();
-    const detailTab = e.target.closest('button[data-banking-detail-tab]');
-    if (detailTab && currentDetail()) {
-      root.dataset.bankingDetailTab = detailTab.dataset.bankingDetailTab;
-      const overlay = root.querySelector('#bnkTransactionDetailOverlay');
-      if (overlay) {
-        overlay.outerHTML = bankingTransactionDetailMarkup(currentDetail());
-        wireBankingDetailEditButton();
-      }
-      return;
-    }
-    if (e.target.closest('[data-banking-detail-close]')) {
-      closeBankingTransactionDetail();
-      return;
-    }
-    if (e.target.closest('[data-banking-edit-transaction]')) {
-      const detail = currentDetail();
-      if (!detail) return;
-      const linked = detail.linked_document;
-      if (linked && ['payment_received', 'payment_made'].includes(linked.kind)) {
-        try {
-          if (typeof window.paymentForm === 'function') {
-            await window.paymentForm(linked.kind === 'payment_received' ? 'payments-received' : 'payments-made', linked.id);
-          } else if (linked.kind === 'payment_received' && typeof window.paymentReceivedForm === 'function') {
-            await window.paymentReceivedForm(linked.id);
-          } else if (linked.kind === 'payment_made' && typeof window.paymentMadeForm === 'function') {
-            await window.paymentMadeForm(linked.id);
-          } else {
-            throw new Error('The linked payment editor is unavailable.');
-          }
-        } catch (error) {
-          toast(error.message || 'Could not open the linked payment editor.', 'err');
-        }
-        return;
-      }
-      root.dataset.bankingDetailTab = 'details';
-      const currentOverlay = root.querySelector('#bnkTransactionDetailOverlay');
-      if (currentOverlay) currentOverlay.outerHTML = bankingTransactionDetailMarkup(detail);
-      const content = root.querySelector('#bnkTransactionDetailOverlay .banking-detail-tabpanel[data-banking-detail-panel="details"]');
-      if (content) content.innerHTML = bankingTransactionEditMarkup(activeBankingDetail.transaction);
-      return;
-    }
-    if (e.target.closest('[data-banking-edit-cancel]')) {
-      const detail = currentDetail();
-      if (detail) await openBankingTransactionDetail(detail.transaction.id);
-      return;
-    }
-    if (e.target.closest('[data-banking-edit-save]')) {
-      const overlay = root.querySelector('#bnkTransactionDetailOverlay');
-      const form = overlay?.querySelector('[data-banking-transaction-edit-form]');
-      const transaction = currentDetail()?.transaction;
-      if (!form || !transaction) return;
-      const saveButton = e.target.closest('[data-banking-edit-save]');
-      const body = {
-        description: form.elements.description.value.trim(),
-        reference: form.elements.reference.value.trim(),
-        payee: form.elements.payee.value.trim(),
-        transaction_type: form.elements.transaction_type.value.trim(),
-        notes: form.elements.notes.value.trim(),
-      };
-      if (!body.description) {
-        toast('Enter a transaction description.', 'err');
-        form.elements.description.focus();
-        return;
-      }
-      if (saveButton) {
-        saveButton.disabled = true;
-        saveButton.textContent = 'Saving…';
-      }
-      try {
-        const updated = await api(`bank-transactions/${encodeURIComponent(transaction.id)}/`, {
-          method: 'PUT',
-          body,
-        });
-        const saved = updated && String(updated.id) === String(transaction.id)
-          ? updated
-          : await api(`bank-transactions/${encodeURIComponent(transaction.id)}/`);
-        if (!saved || String(saved.id) !== String(transaction.id)) {
-          throw new Error('The saved transaction could not be reloaded.');
-        }
-        const index = allTransactions.findIndex(item => String(item.id) === String(saved.id));
-        if (index >= 0) allTransactions[index] = saved;
-        renderAllTransactions();
-        toast('Transaction details updated.', 'ok');
-        await openBankingTransactionDetail(transaction.id);
-      } catch (error) {
-        toast(error.message || 'Could not update the transaction.', 'err');
-        if (saveButton && saveButton.isConnected) {
-          saveButton.disabled = false;
-          saveButton.textContent = 'Save Changes';
-        }
-      }
-      return;
-    }
-    if (e.target.closest('[data-banking-print-transaction]')) {
-      printBankingTransactionDetail();
-      return;
-    }
-    const deleteTransactionButton = e.target.closest('[data-banking-delete-transaction]');
-    if (deleteTransactionButton) {
-      if (deleteTransactionButton.disabled || !activeBankingDetail) return;
-      const transaction = activeBankingDetail.transaction;
-      const confirmed = await confirmBox({
-        title: 'Delete bank transaction?',
-        message: 'This will remove the latest unlinked transaction from the bank ledger. Reconciled, categorized, matched, and earlier ledger entries cannot be deleted here.',
-        okText: 'Delete',
-        danger: true,
-      });
-      if (!confirmed) return;
-      try {
-        await api(`bank-transactions/${encodeURIComponent(transaction.id)}/`, { method: 'DELETE' });
-        toast('Bank transaction deleted.', 'ok');
-        await renderBankingModule(root, currentTab);
-      } catch (error) {
-        toast(error.message || 'Could not delete the bank transaction.', 'err');
-      }
-      return;
-    }
-    if (e.target.closest('[data-banking-attachment-browse]')) {
-      root.querySelector('[data-banking-attachment-input]')?.click();
-      return;
-    }
-    const removeAttachmentButton = e.target.closest('[data-banking-remove-attachment]');
-    if (removeAttachmentButton) {
-      const attachmentId = removeAttachmentButton.dataset.bankingRemoveAttachment;
-      const confirmed = await confirmBox({
-        title: 'Remove attachment?',
-        message: `Remove ${removeAttachmentButton.dataset.filename || 'this attachment'} from the transaction?`,
-        okText: 'Remove',
-        danger: true,
-      });
-      if (!confirmed) return;
-      try {
-        await api(`attachments/${encodeURIComponent(attachmentId)}/`, { method: 'DELETE' });
-        toast('Attachment removed.', 'ok');
-        const transactionId = root.querySelector('#bnkTransactionDetailOverlay')?.dataset.bankingTransactionId;
-        if (transactionId) await openBankingTransactionDetail(transactionId);
-      } catch (error) {
-        toast(error.message || 'Could not remove the attachment.', 'err');
-      }
-      return;
-    }
-    const attachmentButton = e.target.closest('[data-banking-open-attachment]');
-    if (attachmentButton) {
-      const attachmentWindow = window.open('about:blank', '_blank');
-      if (attachmentWindow) attachmentWindow.opener = null;
-      try {
-        const attachment = await api(`attachments/${encodeURIComponent(attachmentButton.dataset.bankingOpenAttachment)}/`);
-        const attachmentUrl = attachment.url || attachment.file_data;
-        if (!attachmentUrl) throw new Error('This attachment is unavailable.');
-        const protocol = new URL(attachmentUrl, window.location.href).protocol;
-        if (!['http:', 'https:', 'data:', 'blob:'].includes(protocol)) {
-          throw new Error('This attachment has an unsupported URL.');
-        }
-        if (attachmentWindow) attachmentWindow.location.href = attachmentUrl;
-        else toast('Allow pop-ups to open this attachment.', 'err');
-      } catch (error) {
-        attachmentWindow?.close();
-        toast(error.message || 'Could not open the attachment.', 'err');
-      }
-      return;
-    }
-    const transactionRow = e.target.closest('[data-banking-open-txn]');
-    if (transactionRow && !e.target.closest('button, a, input, select, textarea')) {
-      await openBankingTransactionDetail(transactionRow.dataset.bankingOpenTxn);
-      return;
-    }
-    const accountViewTrigger = e.target.closest('[data-banking-account-view]');
-    if (accountViewTrigger) {
-      const tabId = accountViewTrigger.dataset.bankingAccountView;
-      if (tabId === 'uncategorized-transactions') {
-        root.dataset.bankingUncategorizedAccount = root.dataset.bankingTransactionAccount || '';
-        switchTab(tabId);
-        renderSplitMatchView();
-      } else {
-        switchTab(tabId);
-      }
-      return;
-    }
-    const accountMenuTrigger = e.target.closest('[data-banking-account-menu]');
-    if (accountMenuTrigger) {
-      e.preventDefault();
-      e.stopPropagation();
-      openBankAccountMenu(accountMenuTrigger, accountMenuTrigger.dataset.bankingAccountMenu);
-      return;
-    }
-    if (e.target.closest('#bnkAccountSwitch')) {
-      openBankAccountMenu(e.target.closest('#bnkAccountSwitch'), root.dataset.bankingTransactionAccount, 'switch');
-      return;
-    }
-    if (e.target.closest('#bnkAccountQuickCategorize')) {
-      const accountId = root.dataset.bankingTransactionAccount;
-      root.dataset.bankingUncategorizedAccount = accountId || '';
-      switchTab('uncategorized-transactions');
-      renderSplitMatchView();
-      return;
-    }
-    if (e.target.closest('#bnkAccountAddTransaction')) {
-      openBankAccountMenu(e.target.closest('#bnkAccountAddTransaction'), root.dataset.bankingTransactionAccount, 'add');
-      return;
-    }
-    if (e.target.closest('#bnkAccountSettings')) {
-      openBankAccountMenu(e.target.closest('#bnkAccountSettings'), root.dataset.bankingTransactionAccount, 'settings');
-      return;
-    }
-    if (e.target.closest('#bnkAccountImportStatement')) {
-      await runBankAccountMenuAction('import', root.dataset.bankingTransactionAccount);
-      return;
-    }
-    if (e.target.closest('#bnkAccountRecordDeposit')) {
-      const accountId = root.dataset.bankingTransactionAccount;
-      if (typeof window.recordDepositModal === 'function') {
-        try {
-          await window.recordDepositModal(accountId);
-        } catch (error) {
-          toast(error.message || 'Could not open the deposit form.', 'err');
-        }
-      } else {
-        toast('The deposit form is unavailable.', 'err');
-      }
-      return;
-    }
-    if (e.target.closest('#bnkAccountClose')) {
-      delete root.dataset.bankingTransactionAccount;
-      delete root.dataset.bankingTransactionStatus;
-      delete root.dataset.bankingUncategorizedAccount;
-      delete root.dataset.bankingImportAccount;
-      await renderBankingModule(root, 'dashboard');
-      return;
-    }
-    if (e.target.closest('#bnkRulesBack')) {
-      switchTab('dashboard');
-      return;
-    }
     const moreBtn = e.target.closest('#bnkMoreMenuBtn');
     if (moreBtn) {
-      if (root._bankingMoreMenuState) closeBankingMoreMenu(true);
-      else openBankingMoreMenu(moreBtn);
+      const menu = root.querySelector('#bnkMoreMenu');
+      const open = menu?.classList.toggle('open');
+      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
       return;
     }
     if (e.target.closest('#bnkDismissBanner')) {
@@ -13097,15 +9827,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
         const accountFilter = root.querySelector('#bnkTxFilterAccount');
         if (accountFilter) {
           root.dataset.bankingTransactionAccount = accountCard.dataset.bankingAccountCard;
-          root.dataset.bankingTransactionStatus = 'all';
           accountFilter.value = root.dataset.bankingTransactionAccount;
-            updateAccountTransactionViewClass();
-          const selectedAccount = bankAccounts.find(account => String(account.id) === String(root.dataset.bankingTransactionAccount));
-          const panel = root.querySelector('#bnk-panel-all-transactions');
-          const context = panel?.querySelector('#bnkSelectedAccountContext');
-          if (context) context.remove();
-          if (panel && selectedAccount) panel.insertAdjacentHTML('afterbegin', selectedAccountHeaderMarkup(selectedAccount));
-          transactionPage = 1;
           renderAllTransactions();
         }
       }, 0);
@@ -13115,15 +9837,6 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     const btn = e.target.closest('button, [data-tab], [data-close-modal], [data-act]');
     if (!btn) return;
 
-    if (btn.id === 'bnkRetryLoad') {
-      renderBankingModule(root, currentTab);
-      return;
-    }
-    if (btn.id === 'bnkAllTxPrev' || btn.id === 'bnkAllTxNext') {
-      transactionPage += btn.id === 'bnkAllTxPrev' ? -1 : 1;
-      renderAllTransactions();
-      return;
-    }
     if (btn.dataset.tab) {
       switchTab(btn.dataset.tab);
       return;
@@ -13215,11 +9928,6 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
       dismissFeed(btn.dataset.id);
       return;
     }
-    if (btn.dataset.act === 'clear-account-feed-filter') {
-      delete root.dataset.bankingUncategorizedAccount;
-      renderSplitMatchView();
-      return;
-    }
     if (btn.dataset.act === 'unlink-match') {
       api(`banking/unmatch/${btn.dataset.id}/`, { method: 'POST' }).then(() => {
         toast('Match unlinked', 'ok');
@@ -13243,140 +9951,40 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
       return;
     }
 
-    if (btn.id === 'bnkImportCancelTop' || btn.id === 'bnkImportCancel' || btn.id === 'bnkImportCancelMap' || btn.id === 'bnkImportCancelPreview') {
-      cancelBankStatementImport();
-      return;
-    }
-    if (btn.id === 'bnkImportBackConfigure') {
-      setBankStatementStep('configure');
-      return;
-    }
-    if (btn.id === 'bnkImportBackMap') {
-      setBankStatementStep('map');
-      return;
-    }
-    if (btn.id === 'bnkImportNextBtn') {
-      const fileError = root.querySelector('#bnkFileInput')?.files?.[0]
-        ? bankStatementFileError(root.querySelector('#bnkFileInput').files[0])
-        : 'Choose a statement file before continuing.';
-      if (fileError || !root.querySelector('#bnkImportAccountSelect')?.value) {
-        updateBankStatementImportState(fileError || 'Select a bank account before continuing.');
+    if (btn.id === 'bnkProcessImportBtn') {
+      const fileInput = root.querySelector('#bnkFileInput');
+      const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+      const importAccount = root.querySelector('#bnkImportAccountSelect')?.value;
+      const fileError = file ? bankStatementFileError(file) : 'Choose a CSV statement file before importing.';
+      if (fileError || !importAccount) {
+        updateBankStatementImportState(fileError || 'Select a bank account before importing.');
         return;
       }
-      try {
-        btn.disabled = true;
-        btn.textContent = 'Reading file...';
-        const data = await requestBankStatementStage('configure');
-        if (!Array.isArray(data.headers) || !data.headers.length) throw new Error('No columns were found in the selected statement.');
-        renderBankStatementMapping(data);
-        setBankStatementStep('map');
-      } catch (err) {
-        updateBankStatementImportState(err.message || 'Could not read the statement file.');
-      } finally {
-        if (btn.isConnected) {
-          btn.textContent = 'Next';
-          updateBankStatementImportState();
-        }
-      }
-      return;
-    }
-    if (btn.id === 'bnkImportReviewBtn') {
-      const mapping = getBankStatementFieldMapping();
-      const hasAmount = ['deposit', 'withdrawal', 'amount'].some(field => mapping[field] != null);
-      if (mapping.date == null || mapping.description == null || !hasAmount) {
-        updateBankStatementImportState('Map Transaction Date, Description, and at least one amount column.');
-        return;
-      }
-      try {
-        btn.disabled = true;
-        btn.textContent = 'Validating...';
-        const data = await requestBankStatementStage('review', mapping);
-        renderBankStatementPreview(data);
-        setBankStatementStep('preview');
-      } catch (err) {
-        updateBankStatementImportState(err.message || 'Could not validate the statement mapping.');
-      } finally {
-        if (btn.isConnected) {
-          btn.disabled = false;
-          btn.textContent = 'Preview Transactions';
-        }
-      }
-      return;
-    }
-    if (btn.id === 'bnkImportConfirmBtn') {
-      if (!bankStatementPreviewData || bankStatementPreviewData.invalid_count || btn.disabled) return;
-      const file = root.querySelector('#bnkFileInput')?.files?.[0];
-      const accountId = root.querySelector('#bnkImportAccountSelect')?.value;
-      if (!file || !accountId) {
-        updateBankStatementImportState('Select a bank account and statement file before importing.');
-        return;
-      }
+
       const formData = new FormData();
       formData.append('file', file);
-      formData.append('bank_account', accountId);
-      formData.append('encoding', root.querySelector('#bnkImportEncoding')?.value || 'utf-8');
-      formData.append('field_mapping', JSON.stringify(getBankStatementFieldMapping()));
+      formData.append('bank_account', importAccount);
+      const encoding = root.querySelector('#bnkImportEncoding')?.value || 'utf-8';
+      formData.append('encoding', encoding);
+      const importButton = btn;
+      importButton.disabled = true;
+      importButton.textContent = 'Importing...';
       try {
-        btn.disabled = true;
-        btn.textContent = 'Importing...';
-        const result = await api('banking/statement-import/', { method: 'POST', body: formData });
-        toast(result.message || 'Statement imported successfully.', 'ok');
-        await renderBankingModule(root, 'uncategorized-transactions');
+        const data = await api('banking/statement-import/', { method: 'POST', body: formData });
+        toast(data.message || 'Statement imported successfully', 'ok');
+        renderBankingModule(root, 'uncategorized-transactions');
       } catch (err) {
-        updateBankStatementImportState(err.message || 'Could not import the statement.');
+        toast(err.message || 'Could not import bank statement.', 'err');
       } finally {
-        if (btn.isConnected) {
-          btn.disabled = false;
-          btn.textContent = 'Import Statement';
+        if (importButton.isConnected) {
+          importButton.textContent = 'Run Feed Auto-Match Process';
+          updateBankStatementImportState();
         }
       }
       return;
     }
   };
   root.addEventListener('click', root._bankingClickHandler);
-  const moreMenu = root.querySelector('#bnkMoreMenu');
-  if (moreMenu) moreMenu.addEventListener('click', root._bankingClickHandler);
-  root._bankingKeyHandler = event => {
-    if (event.key === 'Escape' && root.querySelector('#bnkTransactionDetailOverlay')) {
-      closeBankingTransactionDetail();
-      return;
-    }
-    const moreMenuTrigger = event.target.closest('#bnkMoreMenuBtn');
-    if (moreMenuTrigger && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-      event.preventDefault();
-      event.stopPropagation();
-      openBankingMoreMenu(moreMenuTrigger, event.key === 'ArrowDown');
-      if (event.key === 'ArrowUp') {
-        const items = root._bankingMoreMenuState?.menu.querySelectorAll('[role="menuitem"]');
-        items?.[items.length - 1]?.focus();
-      }
-      return;
-    }
-    const transactionRow = event.target.closest('[data-banking-open-txn]');
-    if (transactionRow && (event.key === 'Enter' || event.key === ' ')) {
-      event.preventDefault();
-      openBankingTransactionDetail(transactionRow.dataset.bankingOpenTxn);
-      return;
-    }
-    const trigger = event.target.closest('[data-banking-account-menu], #bnkAccountAddTransaction, #bnkAccountSettings, #bnkAccountSwitch');
-    if (!trigger || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const menuType = trigger.id === 'bnkAccountSettings'
-      ? 'settings'
-      : trigger.id === 'bnkAccountAddTransaction'
-        ? 'add'
-        : trigger.id === 'bnkAccountSwitch'
-          ? 'switch'
-        : 'account';
-    const accountId = trigger.dataset.bankingAccountMenu || root.dataset.bankingTransactionAccount;
-    openBankAccountMenu(trigger, accountId, menuType);
-    if (event.key === 'ArrowUp') {
-      const items = root._bankingAccountMenuState?.menu.querySelectorAll('[role="menuitem"]');
-      items?.[items.length - 1]?.focus();
-    }
-  };
-  root.addEventListener('keydown', root._bankingKeyHandler);
 
   const addAccountForm = root.querySelector('#bnkAddAccountForm');
   if (addAccountForm) {
@@ -13574,63 +10182,9 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     });
   }
 
-  root._bankingChangeHandler = async e => {
-    if (e.target?.matches('[data-banking-attachment-input]')) {
-      const file = e.target.files?.[0];
-      const input = e.target;
-      const transactionId = root.querySelector('#bnkTransactionDetailOverlay')?.dataset.bankingTransactionId;
-      if (!file || !transactionId) return;
-      if (file.size > 20 * 1024 * 1024) {
-        toast('Bank transaction attachments must be 20 MB or smaller.', 'err');
-        input.value = '';
-        return;
-      }
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('entity_type', 'bank_transaction');
-      formData.append('entity_id', transactionId);
-      const status = root.querySelector('[data-banking-attachment-status]');
-      const attachmentButtons = root.querySelectorAll('[data-banking-attachment-browse]');
-      input.disabled = true;
-      attachmentButtons.forEach(button => { button.disabled = true; });
-      if (status) {
-        status.hidden = false;
-        status.textContent = `Uploading ${file.name}…`;
-      }
-      try {
-        await api('attachments/', { method: 'POST', body: formData });
-        toast('Attachment added.', 'ok');
-        await openBankingTransactionDetail(transactionId);
-      } catch (error) {
-        if (status?.isConnected) status.textContent = error.message || 'Could not add the attachment.';
-        toast(error.message || 'Could not add the attachment.', 'err');
-      } finally {
-        if (input.isConnected) {
-          input.disabled = false;
-          input.value = '';
-        }
-        attachmentButtons.forEach(button => {
-          if (button.isConnected) button.disabled = false;
-        });
-      }
-      return;
-    }
+  root._bankingChangeHandler = e => {
     if (e.target && e.target.id === 'bnkTxFilterAccount') {
       root.dataset.bankingTransactionAccount = e.target.value;
-      if (e.target.value === 'ALL') root.dataset.bankingTransactionStatus = 'all';
-      updateAccountTransactionViewClass();
-      const panel = root.querySelector('#bnk-panel-all-transactions');
-      const context = panel?.querySelector('#bnkSelectedAccountContext');
-      if (context) context.remove();
-      const selectedAccount = bankAccounts.find(account => String(account.id) === String(e.target.value));
-      if (panel && selectedAccount) panel.insertAdjacentHTML('afterbegin', selectedAccountHeaderMarkup(selectedAccount));
-      transactionPage = 1;
-      renderAllTransactions();
-      return;
-    }
-    if (e.target && e.target.id === 'bnkAccountTransactionStatus') {
-      root.dataset.bankingTransactionStatus = e.target.value || 'all';
-      transactionPage = 1;
       renderAllTransactions();
       return;
     }
@@ -13781,9 +10335,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
 
   const fileInput = root.querySelector('#bnkFileInput');
   const importAccountSelect = root.querySelector('#bnkImportAccountSelect');
-  const importButton = root.querySelector('#bnkImportNextBtn');
-  let bankStatementConfigureData = null;
-  let bankStatementPreviewData = null;
+  const importButton = root.querySelector('#bnkProcessImportBtn');
 
   function bankStatementFileError(file) {
     const extension = file.name.split('.').pop().toLowerCase();
@@ -13801,146 +10353,13 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     const file = fileInput && fileInput.files ? fileInput.files[0] : null;
     const fileError = file ? bankStatementFileError(file) : '';
     const error = message || fileError || (file && !importAccountSelect?.value
-      ? 'Select a bank account before continuing.'
+      ? 'Select a bank account before importing.'
       : '');
     if (validation) {
       validation.textContent = error;
       validation.style.display = error ? 'block' : 'none';
     }
     if (importButton) importButton.disabled = !file || !importAccountSelect?.value || Boolean(error);
-    const account = bankAccounts.find(item => String(item.id) === String(importAccountSelect?.value));
-    const title = root.querySelector('#bnkImportTitle');
-    if (title) title.textContent = account ? `Import Statements for ${account.name}` : 'Import Statement';
-  }
-
-  function setBankStatementStep(step) {
-    root.querySelectorAll('[data-import-step]').forEach(section => {
-      section.hidden = section.dataset.importStep !== step;
-    });
-    root.querySelectorAll('[data-import-indicator]').forEach(indicator => {
-      indicator.classList.toggle('active', indicator.dataset.importIndicator === step);
-    });
-    const validation = root.querySelector('#bnkImportValidation');
-    if (validation) {
-      validation.textContent = '';
-      validation.style.display = 'none';
-    }
-  }
-
-  function getBankStatementFieldMapping() {
-    const mapping = {};
-    root.querySelectorAll('[data-import-mapping]').forEach(select => {
-      mapping[select.dataset.importMapping] = select.value === '' ? null : Number(select.value);
-    });
-    return mapping;
-  }
-
-  function renderBankStatementMapping(data) {
-    bankStatementConfigureData = data;
-    bankStatementMappingSuggestion = data.suggested_mapping || {};
-    const mappingRoot = root.querySelector('#bnkImportMappingFields');
-    const tableHead = root.querySelector('#bnkImportSampleHead');
-    const tableBody = root.querySelector('#bnkImportSampleBody');
-    if (!mappingRoot || !tableHead || !tableBody) return;
-
-    const fields = [
-      ['date', 'Transaction Date*'],
-      ['description', 'Description*'],
-      ['reference', 'Reference Number'],
-      ['deposit', 'Deposit / Credit'],
-      ['withdrawal', 'Withdrawal / Debit'],
-      ['amount', 'Amount'],
-    ];
-    const headers = data.headers || [];
-    mappingRoot.innerHTML = fields.map(([field, label]) => {
-      const suggested = bankStatementMappingSuggestion[field];
-      return `
-        <label class="banking-import-map-field">${label}
-          <select class="in" data-import-mapping="${field}">
-            <option value="">Not mapped</option>
-            ${headers.map((header, index) => `<option value="${index}" ${suggested != null && Number(suggested) === index ? 'selected' : ''}>${esc(header || `Column ${index + 1}`)}</option>`).join('')}
-          </select>
-        </label>
-      `;
-    }).join('');
-    tableHead.innerHTML = `<tr>${headers.map(header => `<th>${esc(header)}</th>`).join('')}</tr>`;
-    tableBody.innerHTML = (data.sample_rows || []).map(row => `
-      <tr>${headers.map((_, index) => `<td>${esc(row[index] || '')}</td>`).join('')}</tr>
-    `).join('') || `<tr><td colspan="${Math.max(1, headers.length)}" style="text-align:center;padding:20px;color:var(--tx-muted);">No statement rows found.</td></tr>`;
-  }
-
-  async function requestBankStatementStage(previewMode, fieldMapping) {
-    const file = fileInput && fileInput.files ? fileInput.files[0] : null;
-    const accountId = importAccountSelect?.value;
-    if (!file || !accountId) throw new Error('Select a bank account and statement file before continuing.');
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('bank_account', accountId);
-    formData.append('encoding', root.querySelector('#bnkImportEncoding')?.value || 'utf-8');
-    formData.append('preview_mode', previewMode);
-    if (fieldMapping) formData.append('field_mapping', JSON.stringify(fieldMapping));
-    return api('banking/statement-import/', { method: 'POST', body: formData });
-  }
-
-  function renderBankStatementPreview(data) {
-    bankStatementPreviewData = data;
-    const summary = root.querySelector('#bnkImportSummary');
-    const tableBody = root.querySelector('#bnkImportPreviewRows');
-    const confirmButton = root.querySelector('#bnkImportConfirmBtn');
-    const truncated = root.querySelector('#bnkImportTruncated');
-    if (summary) {
-      summary.innerHTML = `
-        <span><strong>${Number(data.row_count || 0)}</strong> statement rows</span>
-        <span><strong>${Number(data.valid_count || 0)}</strong> valid</span>
-        <span><strong>${Number(data.duplicate_count || 0)}</strong> possible duplicates (will be skipped)</span>
-        <span><strong>${Number(data.invalid_count || 0)}</strong> invalid</span>
-      `;
-    }
-    if (tableBody) {
-      tableBody.innerHTML = (data.rows || []).map(row => {
-        const invalid = row.errors && row.errors.length;
-        const state = invalid
-          ? `<span class="banking-import-validation-state">${esc(row.errors.join(' '))}</span>`
-          : row.duplicate
-            ? '<span class="banking-import-duplicate-state">Possible duplicate</span>'
-            : '<span>Ready to import</span>';
-        return `
-          <tr class="banking-import-preview-row ${invalid ? 'invalid' : row.duplicate ? 'duplicate' : ''}">
-            <td>${row.row_number}</td><td>${esc(row.date)}</td><td>${esc(row.description)}</td><td>${esc(row.reference)}</td>
-            <td class="r">${esc(row.deposit)}</td><td class="r">${esc(row.withdrawal)}</td><td>${state}</td>
-          </tr>
-        `;
-      }).join('') || '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--tx-muted);">No transaction rows found.</td></tr>';
-    }
-    if (truncated) {
-      truncated.style.display = data.rows_truncated ? 'block' : 'none';
-      truncated.textContent = data.rows_truncated ? 'Showing the first 100 rows. All rows will be validated again when you confirm the import.' : '';
-    }
-    if (confirmButton) confirmButton.disabled = !data.row_count || Boolean(data.invalid_count);
-  }
-
-  async function cancelBankStatementImport() {
-    const hasPendingImport = Boolean(fileInput?.files?.length || bankStatementPreviewData);
-    if (hasPendingImport) {
-      const confirmed = await confirmBox({
-        title: 'Discard statement import?',
-        message: 'The selected statement and its mapping will be cleared. No transactions have been imported yet.',
-        okText: 'Discard Import',
-        danger: true,
-      });
-      if (!confirmed) return;
-    }
-    if (fileInput) fileInput.value = '';
-    bankStatementConfigureData = null;
-    bankStatementPreviewData = null;
-    const uploadPreview = root.querySelector('#bnkUploadPreview');
-    if (uploadPreview) uploadPreview.style.display = 'none';
-    const fileName = root.querySelector('#bnkLoadedFileName');
-    if (fileName) fileName.textContent = '';
-    setBankStatementStep('configure');
-    updateBankStatementImportState();
-    const target = root.dataset.bankingTransactionAccount ? 'all-transactions' : 'dashboard';
-    switchTab(target);
   }
 
   if (fileInput) {
@@ -13956,72 +10375,48 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
         if (nameElem) nameElem.innerText = file.name;
         const preview = root.querySelector('#bnkUploadPreview');
         if (preview) preview.style.display = 'flex';
-        bankStatementConfigureData = null;
-        bankStatementPreviewData = null;
       } else {
         const preview = root.querySelector('#bnkUploadPreview');
         if (preview) preview.style.display = 'none';
       }
       updateBankStatementImportState(fileError);
     });
-    const dropZone = root.querySelector('#bnkDropZone');
-    if (dropZone) {
-      dropZone.addEventListener('dragover', event => {
-        event.preventDefault();
-        dropZone.classList.add('is-dragging');
-      });
-      dropZone.addEventListener('dragleave', () => dropZone.classList.remove('is-dragging'));
-      dropZone.addEventListener('drop', event => {
-        event.preventDefault();
-        dropZone.classList.remove('is-dragging');
-        if (!event.dataTransfer?.files?.length) return;
-        fileInput.files = event.dataTransfer.files;
-        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-    }
   }
   if (importAccountSelect) {
-    importAccountSelect.addEventListener('change', () => {
-      bankStatementConfigureData = null;
-      bankStatementPreviewData = null;
-      updateBankStatementImportState();
-    });
-  }
-  const encodingSearch = root.querySelector('#bnkEncodingSearch');
-  const encodingSelect = root.querySelector('#bnkImportEncoding');
-  if (encodingSearch && encodingSelect) {
-    encodingSearch.addEventListener('input', () => {
-      const query = encodingSearch.value.trim().toLowerCase();
-      Array.from(encodingSelect.options).forEach(option => {
-        option.hidden = Boolean(query && !option.text.toLowerCase().includes(query));
-      });
-    });
-  }
-  const sampleStatementButton = root.querySelector('#bnkDownloadSampleStatement');
-  if (sampleStatementButton) {
-    sampleStatementButton.addEventListener('click', () => {
-      const sample = 'Date,Description,Reference,Deposit,Withdrawal\r\n2026-01-15,Customer payment,UTR-001,1200.00,0.00\r\n2026-01-16,Bank fee,FEE-001,0.00,25.00\r\n';
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(new Blob([sample], { type: 'text/csv;charset=utf-8' }));
-      link.download = 'convo-bank-statement-sample.csv';
-      link.click();
-      URL.revokeObjectURL(link.href);
-    });
+    importAccountSelect.addEventListener('change', () => updateBankStatementImportState());
   }
   updateBankStatementImportState();
 
   const searchInput = root.querySelector('#bnkGlobalSearch');
   if (searchInput) {
-    searchInput.addEventListener('input', () => {
+    searchInput.addEventListener('keyup', () => {
       const q = searchInput.value.toLowerCase().trim();
       if (q.length > 1) {
         switchTab('all-transactions');
-        transactionSearchQuery = q;
-        transactionPage = 1;
-        renderAllTransactions();
+        const tbody = root.querySelector('#bnkAllTxTbody');
+        if (tbody) {
+          const matches = allTransactions.filter(t => (t.description || '').toLowerCase().includes(q) || (t.reference || '').toLowerCase().includes(q) || (t.payee || '').toLowerCase().includes(q));
+          if (!matches.length) {
+            tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--tx-muted);">No transactions matching "${esc(q)}".</td></tr>`;
+          } else {
+            tbody.innerHTML = matches.map(t => {
+              const dr = parseFloat(t.withdrawal || 0);
+              const cr = parseFloat(t.deposit || 0);
+              return `
+                <tr>
+                  <td style="font-family:monospace;">${fmtBankDate(t.date)}</td>
+                  <td style="font-weight:600;">${esc(t.bank_account_name || 'Account')}</td>
+                  <td>${esc(t.payee || t.description)}</td>
+                  <td style="font-family:monospace;color:var(--tx-muted);">${esc(t.reference || '—')}</td>
+                  <td style="text-align:right;font-family:monospace;color:${dr > 0 ? '#ef4444' : 'var(--tx-muted)'};">${dr > 0 ? '₹' + dr.toLocaleString('en-IN') : '—'}</td>
+                  <td style="text-align:right;font-family:monospace;font-weight:700;color:${cr > 0 ? '#059669' : 'var(--tx-muted)'};">${cr > 0 ? '₹' + cr.toLocaleString('en-IN') : '—'}</td>
+                  <td><span class="banking-badge-pill banking-badge-indigo">${esc(t.status || 'Pending')}</span></td>
+                </tr>
+              `;
+            }).join('');
+          }
+        }
       } else {
-        transactionSearchQuery = '';
-        transactionPage = 1;
         renderAllTransactions();
       }
     });
@@ -14029,23 +10424,11 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
 
   const reconBalInput = root.querySelector('#bnkReconStmtBalInput');
   if (reconBalInput) {
-    reconBalInput.addEventListener('input', () => {
-      calculateReconDifference();
-    });
+    reconBalInput.addEventListener('input', calculateReconDifference);
   }
   const reconAccSelect = root.querySelector('#bnkReconAccSelect');
   if (reconAccSelect) {
-    reconAccSelect.addEventListener('change', () => {
-      const activeAcc = bankAccounts.find(a => String(a.id) === String(reconAccSelect.value));
-      if (reconBalInput) {
-        reconBalInput.value = activeAcc ? activeAcc.bank_balance : '';
-      }
-      renderReconChecklist();
-    });
-  }
-  const reconDateInput = root.querySelector('#bnkReconDateInput');
-  if (reconDateInput) {
-    reconDateInput.addEventListener('change', renderReconChecklist);
+    reconAccSelect.addEventListener('change', renderReconChecklist);
   }
   const overviewAccountSelect = root.querySelector('#bnkOverviewAccountFilter');
   if (overviewAccountSelect) {
@@ -14065,6 +10448,9 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   renderAccountsGrid();
   renderStatements();
   renderAllTransactions();
+  renderManuallyAddedTransactions();
+  renderStatusTable('#bnkReconciledTbody', reconciledTransactions, 'No reconciled transactions.', false);
+  renderStatusTable('#bnkExcludedTbody', excludedTransactions, 'No excluded transactions.', true);
   renderSplitMatchView();
   renderMatchedTable();
   renderCategorizedTable();
@@ -14102,6 +10488,9 @@ async function bankingMainPage(root, filterTab = 'all') {
     'uncategorized': 'uncategorized-transactions',
     'matched': 'matched-transactions',
     'categorized': 'categorized-transactions',
+    'manually_added': 'manually-added-transactions',
+    'reconciled': 'reconciled-transactions',
+    'excluded': 'excluded-transactions',
     'unmatched': 'unmatched-transactions'
   };
   return renderBankingModule(root, map[filterTab] || 'all-transactions');
@@ -14110,39 +10499,36 @@ async function bankingMainPage(root, filterTab = 'all') {
 async function gstFilingPage(root, tab = 'overview') {
   PAGE.reload = () => gstFilingPage(root, tab);
   const tabLinks = [
+    ['GST Overview', '#/filing/gst-filing', tab === 'overview'],
     ['List of GSTINs', '#/filing/gst-gstins', tab === 'registrations'],
-    ...(APP.org?.enabled_modules?.gstr1_summary ? [['GSTR-1 Summary', '#/filing/gstr-1-summary', tab === 'gstr1']] : []),
-    ...(APP.org?.enabled_modules?.gstr3b_summary ? [['GSTR-3B Summary', '#/filing/gstr-3b-summary', tab === 'gstr3b']] : []),
-    ...(APP.org?.enabled_modules?.input_tax_credit_summary ? [['Input Tax Credit Summary', '#/filing/input-tax-credit-summary', tab === 'itc']] : []),
-    ...(APP.org?.enabled_modules?.tax_liability_summary ? [['Tax Liability Summary', '#/filing/tax-liability-summary', tab === 'tax']] : []),
+    ['GSTR-1 Draft', '#/filing/gstr-1-summary', tab === 'gstr1'],
+    ['GSTR-3B Draft', '#/filing/gstr-3b-summary', tab === 'gstr3b'],
+    ['Recorded Input Tax', '#/filing/input-tax-credit-summary', tab === 'itc'],
+    ['Tax Summary', '#/filing/tax-liability-summary', tab === 'tax'],
   ];
   const monthValue = iso(new Date()).slice(0, 7);
 
-  const isRegistrationList = tab === 'registrations';
   root.innerHTML = `
     <div class="bc">Home / Filing & Compliance</div>
-    ${isRegistrationList
-      ? `<div class="hd"><div><h1>List of GSTINs</h1></div></div>`
-      : `<div class="hd">
-          <div>
-            <h1>GST Filing Preparation</h1>
-            <div class="sub" style="margin-top:2px;">Organization-scoped GST return drafts from recorded transactions</div>
-          </div>
-          <div class="act">
-            <label class="sub" for="gst-registration-select">GSTIN</label>
-            <select class="in" id="gst-registration-select" style="max-width:250px;"></select>
-            <label class="sub" for="gst-period-select">Period</label>
-            <input class="in" id="gst-period-select" type="month" value="${monthValue}" style="max-width:160px;">
-            ${APP.org?.enabled_modules?.gstr1_summary ? '<button class="btn p" id="gst-export-gstr1" type="button">Download GSTR-1 draft</button>' : ''}
-            ${APP.org?.enabled_modules?.gstr3b_summary ? '<button class="btn p" id="gst-export-gstr3b" type="button">Download GSTR-3B draft</button>' : ''}
-            <button class="btn" id="gst-returns-hist" type="button">Draft history</button>
-          </div>
-        </div>`
-    }
+    <div class="hd">
+      <div>
+        <h1>GST Filing Preparation</h1>
+        <div class="sub" style="margin-top:2px;">Organization-scoped GST return drafts from recorded transactions</div>
+      </div>
+      <div class="act">
+        <label class="sub" for="gst-registration-select">GSTIN</label>
+        <select class="in" id="gst-registration-select" style="max-width:250px;"></select>
+        <label class="sub" for="gst-period-select">Period</label>
+        <input class="in" id="gst-period-select" type="month" value="${monthValue}" style="max-width:160px;">
+        <button class="btn p" id="gst-export-gstr1" type="button">Download GSTR-1 draft</button>
+        <button class="btn p" id="gst-export-gstr3b" type="button">Download GSTR-3B draft</button>
+        <button class="btn" id="gst-returns-hist" type="button">Draft history</button>
+      </div>
+    </div>
 
-    ${tabLinks.length > 1 ? `<div class="tabs" style="margin:14px 0;">
+    <div class="tabs" style="margin:14px 0;">
       ${tabLinks.map(t => `<a href="${t[1]}" class="${t[2] ? 'on' : ''}">${esc(t[0])}</a>`).join('')}
-    </div>` : ''}
+    </div>
 
     <div id="gst-content-box">${spinner}</div>
   `;
@@ -14275,32 +10661,27 @@ async function gstFilingPage(root, tab = 'overview') {
 
     if (tab === 'registrations') {
       const rows = (settingsData?.gst_registrations || []).map(registration => `
-        <article class="card" style="padding:24px;margin-bottom:14px;">
-          <h2 style="margin:0 0 8px;font-size:18px;">GSTIN: ${esc(registration.gstin)}</h2>
-          <div class="sub"><span>Location:</span> ${esc(registration.business_location || 'Organization (no branch)')}</div>
-          <p style="margin:18px 0 12px;">${registration.filing_enabled
-            ? 'GST filing draft preparation is enabled for this GSTIN.'
-            : 'GST filing has not been enabled for this GSTIN. Enable GST Filing in Online Filing Settings to prepare return drafts.'}</p>
-          <div style="display:flex;justify-content:flex-end;">
-            <button class="btn" type="button" data-gst-settings="${registration.id}">${registration.filing_enabled ? 'Open Online Filing Settings' : 'Enable GST Filing'}</button>
-          </div>
-        </article>
+        <tr>
+          <td><b>${esc(registration.gstin)}</b><div class="sub">${esc(registration.legal_name || 'Name not verified')}</div></td>
+          <td>${esc(registration.business_location || 'Organization (no branch)')}</td>
+          <td>${registration.active ? 'Active' : 'Inactive'}</td>
+          <td>${registration.filing_enabled ? 'Enabled for draft preparation' : 'Not enabled'}</td>
+          <td><button class="btn" type="button" data-gst-settings="${registration.id}">${registration.filing_enabled ? 'Open settings' : 'Enable GST Filing'}</button></td>
+        </tr>
       `).join('');
       content.innerHTML = `
-        <div style="display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:24px;align-items:start;">
-          <div>
-            ${rows || '<div class="card" style="padding:24px;"><div class="empty">No GST registrations configured.</div></div>'}
-          </div>
-          <aside class="card" style="padding:20px;">
-            <h3 style="margin:0 0 14px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;">Related Tips</h3>
-            <ul style="padding-left:20px;margin:0;display:grid;gap:12px;">
-              <li><a href="https://www.gst.gov.in/" target="_blank" rel="noopener noreferrer">GST portal and return services</a></li>
-              <li><a href="https://tutorial.gst.gov.in/" target="_blank" rel="noopener noreferrer">GST portal tutorials</a></li>
-              <li><a href="https://tutorial.gst.gov.in/userguide/returns/index.htm" target="_blank" rel="noopener noreferrer">GST return filing guidance</a></li>
-            </ul>
-          </aside>
+        <div class="card">
+          <div class="tb"><h3 style="margin:0;font-size:14px;">Registered GSTINs</h3><button class="btn p" id="gst-add-registration" type="button">New GSTIN</button></div>
+          <div class="cb sub">GSTIN details are organization-managed and are not verified with GSTN. Enabling filing allows offline draft preparation only.</div>
+          <div class="tw"><table><thead><tr><th>GSTIN</th><th>Branch</th><th>Status</th><th>GST filing</th><th></th></tr></thead><tbody>
+            ${rows || '<tr><td colspan="5"><div class="empty">No GST registrations configured.</div></td></tr>'}
+          </tbody></table></div>
         </div>
       `;
+      $('#gst-add-registration', root).addEventListener('click', () => {
+        APP.createGstRegistration = true;
+        location.hash = '#/settings/taxes';
+      });
       content.querySelectorAll('[data-gst-settings]').forEach(button => {
         button.addEventListener('click', async () => {
           const registration = (settingsData.gst_registrations || []).find(
@@ -14308,7 +10689,17 @@ async function gstFilingPage(root, tab = 'overview') {
           );
           if (!registration) return;
           APP.selectedGstRegistrationId = registration.id;
-          APP.initialGstSettingsTab = 'online';
+          if (!registration.filing_enabled) {
+            try {
+              await api('/settings/taxes/', {
+                method: 'POST',
+                body: { gst_registration: { id: registration.id, filing_enabled: true } }
+              });
+            } catch (error) {
+              toast(error.message || 'Could not enable GST draft preparation.', 'err');
+              return;
+            }
+          }
           location.hash = '#/settings/taxes';
         });
       });
@@ -14395,9 +10786,9 @@ async function gstFilingPage(root, tab = 'overview') {
     }
   }
 
-  $('#gst-export-gstr1', root)?.addEventListener('click', () => prepareDraft('GSTR1'));
-  $('#gst-export-gstr3b', root)?.addEventListener('click', () => prepareDraft('GSTR3B'));
-  $('#gst-returns-hist', root)?.addEventListener('click', async () => {
+  $('#gst-export-gstr1', root).addEventListener('click', () => prepareDraft('GSTR1'));
+  $('#gst-export-gstr3b', root).addEventListener('click', () => prepareDraft('GSTR3B'));
+  $('#gst-returns-hist', root).addEventListener('click', async () => {
     try {
       const hist = await api('gst/returns/history/');
       Modal.open({
@@ -14413,14 +10804,10 @@ async function gstFilingPage(root, tab = 'overview') {
     } catch (e) { toast(e.message, 'err'); }
   });
 
-  periodSelect?.addEventListener('change', clearDraftView);
-  registrationSelect?.addEventListener('change', clearDraftView);
+  periodSelect.addEventListener('change', clearDraftView);
+  registrationSelect.addEventListener('change', clearDraftView);
   try {
     settingsData = await api('/settings/taxes/');
-    if (tab === 'registrations') {
-      renderPreparedView();
-      return;
-    }
     const registrations = settingsData.gst_registrations || [];
     const active = registrations.filter(item => item.active);
     const preferredId = APP.selectedGstRegistrationId || active.find(item => item.gstin === APP.org?.gstin)?.id;
@@ -14551,10 +10938,6 @@ async function trialBalancePage(root) {
               <td class="r" style="color:var(--accent);">${inr(res.total_debit)}</td>
               <td class="r" style="color:var(--accent);">${inr(res.total_credit)}</td>
             </tr>
-            <tr style="font-weight:700;">
-              <td colspan="3">Difference (Debit − Credit)</td>
-              <td class="r" colspan="2">${inr(res.difference || 0)}</td>
-            </tr>
           </tfoot>
         </table>
       `;
@@ -14578,11 +10961,11 @@ async function profitAndLossPage(root) {
     <div class="hd">
       <div>
         <h1>Profit and Loss Statement</h1>
-        <div class="sub" style="margin-top:2px;">Ledger-based income, expenses and net profit for the selected period</div>
+        <div class="sub" style="margin-top:2px;">Operating income, cost of goods sold, overhead expenses and net profit margin</div>
       </div>
       <div class="act">
         <button class="btn" id="pl-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
-        ${renderFinancialExcelExportMenu('profit-loss', () => new URLSearchParams({ start: startInput.value, end: endInput.value, branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: formatInput.value }))}
+        ${renderFinancialExcelExportMenu('profit-loss', () => new URLSearchParams({ start: $('#pl-start', root)?.value || '', end: $('#pl-end', root)?.value || '', branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: $('#pl-format', root)?.value || 'vertical' }))}
         <button class="btn" id="pl-print-btn" type="button">Print / PDF</button>
       </div>
     </div>
@@ -14599,8 +10982,8 @@ async function profitAndLossPage(root) {
         </label>
         <label class="financial-report-filter-field" for="pl-format">Format
           <select class="in" id="pl-format">
-          <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
-          <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
+            <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
+            <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
           </select>
         </label>
         <button class="btn p financial-report-filter-run" id="pl-run-btn" type="button">Run Report</button>
@@ -14608,126 +10991,97 @@ async function profitAndLossPage(root) {
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="pl-container">${spinner}</div>
   `;
-  let generation = 0;
   const startInput = $('#pl-start', root);
   const endInput = $('#pl-end', root);
   const formatInput = $('#pl-format', root);
-  bindFinancialExcelExportMenu(root, formatInput.value === 'horizontal' ? 'pnl-horizontal' : 'profit-loss', () => new URLSearchParams({ start: startInput.value, end: endInput.value, branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: formatInput.value }));
-  const renderRows = (rows, indent = false) => rows.length
-    ? rows.map(row => `<tr><td style="${indent ? 'padding-left:24px;' : ''}">${esc(row.name)}</td><td class="r">${inr(row.amount)}</td></tr>`).join('')
-    : '';
+  const plExp = $('#pl-export-csv', root);
+  if (plExp) plExp.addEventListener('click', () => exportTableToCsv($('#pl-container', root), `profit_and_loss_${startInput.value}_${endInput.value}.csv`));
+  bindFinancialExcelExportMenu(root, 'profit-loss', () => new URLSearchParams({ start: startInput.value, end: endInput.value, branch_id: APP.reportBusinessLocationFilters?.['profit-loss'] || '', format: formatInput.value }));
+  $('#pl-print-btn', root).addEventListener('click', () => window.print());
+  let generation = 0;
   async function loadProfitAndLoss() {
     const currentGeneration = ++generation;
-    if (!startInput.value || !endInput.value || startInput.value > endInput.value) {
+    const start = startInput.value;
+    const end = endInput.value;
+    if (!start || !end || start > end) {
       $('#pl-container', root).innerHTML = errBox('Enter a valid date range with From on or before To.', true);
       return;
     }
     $('#pl-container', root).innerHTML = spinner;
-    const params = new URLSearchParams({ start: startInput.value, end: endInput.value });
-    const locationId = APP.reportBusinessLocationFilters?.['profit-loss'];
-    if (locationId) params.set('branch_id', locationId);
+    const params = new URLSearchParams({ start, end });
+    const branchId = APP.reportBusinessLocationFilters?.['profit-loss'];
+    if (branchId) params.set('branch_id', branchId);
     try {
       const res = await api(`reports/profit-loss/?${params.toString()}`);
       if (!root.isConnected || currentGeneration !== generation) return;
       const format = formatInput.value;
       pref.set('report-profit-loss-format', format);
-      const totalOperatingIncome = Number(res.total_revenue_from_operations || 0);
-      const totalOtherIncome = Number(res.total_other_income || 0);
-      const totalIncome = Number(res.total_income || 0);
-      const totalCogs = Number(res.total_cogs || 0);
-      const grossProfit = Number(res.gross_profit || 0);
-      const categorized = res.categorized_expenses || {};
-      const cogsRows = res.cogs || [];
-      const otherRows = categorized.other_expenses || [];
-      const employeeRows = categorized.employee_benefits || [];
-      const financeRows = categorized.finance_costs || [];
-      const depreciationRows = categorized.depreciation || [];
-      const taxRows = res.current_tax_expense || [];
-      const preTaxExpenses = [...employeeRows, ...financeRows, ...depreciationRows, ...otherRows]
-        .reduce((sum, row) => sum + Number(row.amount || 0), 0);
-      const totalExpenses = totalCogs + preTaxExpenses + Number(res.total_current_tax_expense || 0);
-      const netProfit = Number(res.net_profit || 0);
-      const companyName = APP.org?.name || '';
-      let statement;
-      if (format === 'horizontal') {
-        const tradingDifference = Math.abs(grossProfit);
-        const firstLeft = grossProfit >= 0
-          ? [...cogsRows.map(row => ({ label: `To ${row.name}`, amount: row.amount })), { label: 'To Gross Profit c/d', amount: tradingDifference }]
-          : [...cogsRows.map(row => ({ label: `To ${row.name}`, amount: row.amount }))];
-        const firstRight = [
-          ...res.revenue_from_operations.map(row => ({ label: `By ${row.name}`, amount: row.amount })),
-          ...(grossProfit < 0 ? [{ label: 'By Gross Loss c/d', amount: tradingDifference }] : []),
-        ];
-        const secondLeft = [
-          ...employeeRows, ...otherRows, ...depreciationRows, ...financeRows, ...taxRows,
-        ].map(row => ({ label: `To ${row.name}`, amount: row.amount }));
-        const secondRight = [
-          ...(grossProfit >= 0 && grossProfit !== 0 ? [{ label: 'By Gross Profit b/d', amount: grossProfit }] : []),
-          ...(grossProfit < 0 ? [{ label: 'To Gross Loss b/d', amount: tradingDifference }] : []),
-          ...res.other_income.map(row => ({ label: `By ${row.name}`, amount: row.amount })),
-        ];
-        const secondLeftTotal = secondLeft.reduce((sum, row) => sum + Number(row.amount || 0), 0) + (grossProfit < 0 ? tradingDifference : 0);
-        const secondRightTotal = secondRight.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-        if (netProfit >= 0 && netProfit !== 0) secondLeft.push({ label: 'To Net Profit', amount: netProfit });
-        else if (netProfit < 0) secondRight.push({ label: 'By Net Loss', amount: -netProfit });
-        const makeHorizontalRows = (left, right) => {
-          const rowCount = Math.max(left.length, right.length);
-          return Array.from({ length: rowCount }, (_, index) => {
-            const debit = left[index];
-            const credit = right[index];
-            return `<tr><td>${esc(debit?.label || '')}</td><td class="r">${debit ? inr(debit.amount) : ''}</td><td>${esc(credit?.label || '')}</td><td class="r">${credit ? inr(credit.amount) : ''}</td></tr>`;
-          }).join('');
-        };
-        const tradingTotalsLeft = totalCogs + (grossProfit > 0 ? tradingDifference : 0);
-        const tradingTotalsRight = totalOperatingIncome + (grossProfit < 0 ? tradingDifference : 0);
-        statement = `<table style="width:100%;border-collapse:collapse;">
-          <thead><tr><th style="text-align:left;">Dr. Particulars</th><th class="r">Amount (₹)</th><th style="text-align:left;">Cr. Particulars</th><th class="r">Amount (₹)</th></tr></thead>
-          <tbody>${makeHorizontalRows(firstLeft, firstRight)}
-            <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>Total</td><td class="r">${inr(tradingTotalsLeft)}</td><td>Total</td><td class="r">${inr(tradingTotalsRight)}</td></tr>
-            ${makeHorizontalRows(secondLeft, secondRight)}
-          </tbody>
-          <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><td>Total</td><td class="r">${inr(totalExpenses + Math.max(netProfit, 0))}</td><th>Total</th><td class="r">${inr(totalIncome + Math.max(-netProfit, 0))}</td></tr></tfoot>
-        </table>`;
-      } else {
-        statement = `<table style="width:100%;"><thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead><tbody>
-          <tr><td><b>I. Revenue from Operations</b></td><td></td></tr>${renderRows(res.revenue_from_operations || [], true)}
-          <tr><td><b>Total Revenue from Operations</b></td><td class="r">${inr(totalOperatingIncome)}</td></tr>
-          <tr><td><b>II. Other Income</b></td><td></td></tr>${renderRows(res.other_income || [], true)}
-          <tr><td><b>Total Other Income</b></td><td class="r">${inr(totalOtherIncome)}</td></tr>
-          <tr><td><b>III. Total Income (I + II)</b></td><td class="r">${inr(totalIncome)}</td></tr>
+    const revenueRows = (res.revenue_from_operations || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
+    const otherIncomeRows = (res.other_income || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
+    const cogsRows = (res.cogs || []).map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('');
+    const categorized = res.categorized_expenses || {};
+    const employeeRows = categorized.employee_benefits || [];
+    const financeRows = categorized.finance_costs || [];
+    const depreciationRows = categorized.depreciation || [];
+    const otherRows = categorized.other_expenses || [];
+    const vertical = `
+      <table style="width:100%;">
+        <thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          <tr><td><b>I. Revenue from Operations</b></td><td></td></tr>${revenueRows}
+          <tr><td><b>Total Revenue from Operations</b></td><td class="r">${inr(res.total_revenue_from_operations || 0)}</td></tr>
+          <tr><td><b>II. Other Income</b></td><td></td></tr>${otherIncomeRows}
+          <tr><td><b>Total Other Income</b></td><td class="r">${inr(res.total_other_income || 0)}</td></tr>
+          <tr><td><b>III. Total Income (I + II)</b></td><td class="r">${inr(res.total_income || 0)}</td></tr>
           <tr><td><b>IV. Expenses</b></td><td></td></tr>
-          <tr><td><b>Cost of Goods Sold</b></td><td class="r"></td></tr>${renderRows(cogsRows, true)}
-          <tr><td><b>Employee Benefit Expenses</b></td><td class="r"></td></tr>${renderRows(employeeRows, true)}
-          <tr><td><b>Finance Costs</b></td><td class="r"></td></tr>${renderRows(financeRows, true)}
-          <tr><td><b>Depreciation</b></td><td class="r"></td></tr>${renderRows(depreciationRows, true)}
-          <tr><td><b>Other Expenses (see schedule)</b></td><td class="r"></td></tr>
-          <tr><td><b>Total Expenses before Tax</b></td><td class="r">${inr(totalCogs + preTaxExpenses)}</td></tr>
+          <tr><td>Cost of Goods Sold</td><td></td></tr>${cogsRows}
+          ${[employeeRows, financeRows, depreciationRows, otherRows].map(rows => rows.map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')).join('')}
+          <tr><td><b>Total Expenses</b></td><td class="r">${inr(res.total_expenses || 0)}</td></tr>
           <tr><td><b>V. Profit Before Tax</b></td><td class="r">${inr(res.profit_before_tax || 0)}</td></tr>
-          <tr><td>VI. Tax Expense – Current Tax</td><td class="r">${inr(res.total_current_tax_expense || 0)}</td></tr>${renderRows(taxRows, true)}
-          <tr><td><b>VII. Profit After Tax</b></td><td class="r">${inr(netProfit)}</td></tr>
+          <tr><td>VI. Tax Expense – Current Tax</td><td class="r">${inr(res.total_current_tax_expense || 0)}</td></tr>
+          <tr><td><b>VII. Profit After Tax</b></td><td class="r">${inr(res.net_profit || 0)}</td></tr>
           <tr><td><b>Key Ratios</b></td><td></td></tr>
-          <tr><td>Gross Profit</td><td class="r">${inr(grossProfit)}</td></tr>
+          <tr><td>Gross Profit</td><td class="r">${inr(res.gross_profit || 0)}</td></tr>
           <tr><td>Gross Profit Margin</td><td class="r">${Number(res.gross_profit_margin || 0).toFixed(2)}%</td></tr>
           <tr><td>Net Profit Margin</td><td class="r">${Number(res.net_profit_margin || 0).toFixed(2)}%</td></tr>
-          <tr><td><b>Schedule – Other Expenses</b></td><td></td></tr>${renderRows(otherRows, true)}
-          <tr><td><b>Total Other Expenses</b></td><td class="r">${inr(otherRows.reduce((sum, row) => sum + Number(row.amount || 0), 0))}</td></tr>
-        </tbody></table>`;
-      }
-      $('#pl-container', root).innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:16px;border-bottom:1px solid var(--bd);padding-bottom:12px;"><div><b>${esc(companyName)}</b><div class="sub">${esc(startInput.value)} to ${esc(endInput.value)}</div></div><b>${format === 'horizontal' ? 'Trading and Profit & Loss Account' : 'Statement of Profit and Loss'}</b></div>${statement}`;
+          <tr><td><b>Schedule – Other Expenses</b></td><td></td></tr>
+          ${otherRows.map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr><td><b>Total Other Expenses</b></td><td class="r">${inr(otherRows.reduce((sum, a) => sum + Number(a.amount || 0), 0))}</td></tr>
+        </tbody>
+      </table>`;
+    const left = [
+      ...cogsRows,
+    ];
+    const horizontal = `
+      <table style="width:100%;">
+        <thead><tr><th>Dr. Particulars</th><th class="r">Amount (₹)</th><th>Cr. Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          ${(res.cogs || []).map(a => `<tr><td>To ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td><td></td><td></td></tr>`).join('')}
+          ${(res.revenue_from_operations || []).map((a, i) => `<tr><td></td><td></td><td>By ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          ${[employeeRows, financeRows, depreciationRows, otherRows].map(rows => rows.map(a => `<tr><td>To ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td><td></td><td></td></tr>`).join('')).join('')}
+          ${(res.other_income || []).map(a => `<tr><td></td><td></td><td>By ${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+        </tbody>
+        <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><th>Total Expenses</th><th class="r">${inr(res.total_expenses || 0)}</th><th>Total Income</th><th class="r">${inr(res.total_income || 0)}</th></tr></tfoot>
+      </table>`;
+    $('#pl-container', root).innerHTML = `
+      <div style="display:flex;justify-content:space-between;margin-bottom:20px;border-bottom:1px solid var(--bd);padding-bottom:12px;">
+        <div><b>${esc(APP.org.name)}</b><div class="sub">${esc(start)} to ${esc(end)}</div></div>
+        <div class="r"><b>Net Profit: <span style="color:var(--up);font-size:18px;">${inr(res.net_profit || 0)}</span></b></div>
+      </div>
+      ${format === 'horizontal' ? horizontal : vertical}
+    `;
     } catch (error) {
       if (currentGeneration === generation) $('#pl-container', root).innerHTML = errBox(error.message, true);
     }
   }
   $('#pl-run-btn', root).addEventListener('click', loadProfitAndLoss);
   formatInput.addEventListener('change', loadProfitAndLoss);
-  $('#pl-print-btn', root).addEventListener('click', () => window.print());
-  $('#pl-export-csv', root).addEventListener('click', () => exportTableToCsv($('#pl-container', root), `profit_and_loss_${startInput.value}_${endInput.value}.csv`));
   try {
-    await populateReportBusinessLocationFilter(
-      $('#pl-business-location', root), 'profit-loss', loadProfitAndLoss
-    );
+    await populateReportBusinessLocationFilter($('#pl-business-location', root), 'profit-loss', loadProfitAndLoss);
     if (root.isConnected) await loadProfitAndLoss();
-  } catch (error) { $('#pl-container', root).innerHTML = errBox(error.message, true); }
+  } catch (error) {
+    if (root.isConnected) $('#pl-container', root).innerHTML = errBox(error.message, true);
+  }
 }
 
 async function balanceSheetPage(root) {
@@ -14739,8 +11093,8 @@ async function balanceSheetPage(root) {
       <h1>Balance Sheet</h1>
       <div class="act">
         <button class="btn" id="bs-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
-        ${renderFinancialExcelExportMenu('balance-sheet', () => new URLSearchParams({ as_of: dateInput.value, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: formatInput.value }))}
-        <button class="btn" id="bs-print-btn" type="button">Print / PDF</button>
+        ${renderFinancialExcelExportMenu('balance-sheet', () => new URLSearchParams({ as_of: $('#bs-date', root)?.value || APP.today, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: $('#bs-format', root)?.value || 'vertical' }))}
+        <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
       </div>
     </div>
     <div class="card financial-report-filter-card">
@@ -14753,8 +11107,8 @@ async function balanceSheetPage(root) {
         </label>
         <label class="financial-report-filter-field" for="bs-format">Format
           <select class="in" id="bs-format">
-          <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
-          <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
+            <option value="vertical" ${savedFormat === 'vertical' ? 'selected' : ''}>Vertical</option>
+            <option value="horizontal" ${savedFormat === 'horizontal' ? 'selected' : ''}>Horizontal</option>
           </select>
         </label>
         <button class="btn p financial-report-filter-run" id="bs-run-btn" type="button">Run Report</button>
@@ -14762,10 +11116,12 @@ async function balanceSheetPage(root) {
     </div>
     <div class="card" style="margin-top:14px;padding:20px;" id="bs-container">${spinner}</div>
   `;
-  let generation = 0;
   const dateInput = $('#bs-date', root);
   const formatInput = $('#bs-format', root);
-  bindFinancialExcelExportMenu(root, formatInput.value === 'horizontal' ? 'balance-sheet-horizontal' : 'balance-sheet', () => new URLSearchParams({ as_of: dateInput.value, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: formatInput.value }));
+  const bsExp = $('#bs-export-csv', root);
+  if (bsExp) bsExp.addEventListener('click', () => exportTableToCsv($('#bs-container', root), `balance_sheet_${dateInput.value}_${formatInput.value}.csv`));
+  bindFinancialExcelExportMenu(root, 'balance-sheet', () => new URLSearchParams({ as_of: dateInput.value, branch_id: APP.reportBusinessLocationFilters?.['balance-sheet'] || '', format: formatInput.value }));
+  let generation = 0;
   async function loadBalanceSheet() {
     const currentGeneration = ++generation;
     if (!dateInput.value) {
@@ -14774,86 +11130,69 @@ async function balanceSheetPage(root) {
     }
     $('#bs-container', root).innerHTML = spinner;
     const params = new URLSearchParams({ as_of: dateInput.value });
-    const locationId = APP.reportBusinessLocationFilters?.['balance-sheet'];
-    if (locationId) params.set('branch_id', locationId);
+    const branchId = APP.reportBusinessLocationFilters?.['balance-sheet'];
+    if (branchId) params.set('branch_id', branchId);
     try {
       const res = await api(`reports/balance-sheet/?${params.toString()}`);
       if (!root.isConnected || currentGeneration !== generation) return;
       const format = formatInput.value;
       pref.set('report-balance-sheet-format', format);
-      const sectionRows = (rows, section) => rows
-        .filter(row => row.statement_section === section)
-        .map(row => `<tr><td>${esc(row.name)}</td><td class="r">${inr(row.amount)}</td></tr>`).join('');
-      let statement;
-      if (format === 'horizontal') {
-        const equityRows = res.equity || [];
-        const liabilityRows = res.liabilities || [];
-        const assetRows = res.assets || [];
-        const openingReserve = equityRows.find(row => row.name.toLowerCase().includes('reserve') || row.name.toLowerCase().includes('surplus'));
-        const currentEarnings = equityRows.find(row => row.name === 'Current Period Net Earnings');
-        const shareholders = equityRows.filter(row => row.name !== 'Current Period Net Earnings');
-        const leftRows = [];
-        leftRows.push({ label: 'Shareholders\' Funds', amount: null, heading: true });
-        leftRows.push(...shareholders.map(row => ({ label: row.name, amount: row.amount })));
-        if (currentEarnings) leftRows.push({ label: 'Add: Net Profit for the year', amount: currentEarnings.amount });
-        const secured = liabilityRows.filter(row => row.statement_section === 'non_current_liabilities');
-        const current = liabilityRows.filter(row => row.statement_section === 'current_liabilities');
-        leftRows.push({ label: 'Secured Loans', amount: null, heading: true });
-        leftRows.push(...secured.map(row => ({ label: row.name, amount: row.amount })));
-        leftRows.push({ label: 'Current Liabilities & Provisions', amount: null, heading: true });
-        leftRows.push(...current.map(row => ({ label: row.name, amount: row.amount })));
-        const rightRows = [
-          { label: 'Fixed Assets', amount: null, heading: true },
-          ...assetRows.filter(row => row.statement_section === 'non_current_assets').map(row => ({ label: row.name, amount: row.amount })),
-          { label: 'Accumulated Depreciation', amount: null, heading: true },
-          { label: 'Current Assets, Loans & Advances', amount: null, heading: true },
-          ...assetRows.filter(row => row.statement_section === 'current_assets').map(row => ({ label: row.name, amount: row.amount })),
-        ];
-        const rowCount = Math.max(leftRows.length, rightRows.length);
-        const rows = Array.from({ length: rowCount }, (_, index) => {
-          const left = leftRows[index];
-          const right = rightRows[index];
-          return `<tr><td style="${left?.heading ? 'font-weight:700;' : 'padding-left:24px;' }">${esc(left?.label || '')}</td><td class="r">${left?.amount != null ? inr(left.amount) : ''}</td><td>${esc(right?.label || '')}</td><td class="r">${right?.amount != null ? inr(right.amount) : ''}</td></tr>`;
-        }).join('');
-        statement = `<table style="width:100%;border-collapse:collapse;">
-          <thead><tr><th style="text-align:left;">Liabilities</th><th class="r">Amount (₹)</th><th style="text-align:left;">Assets</th><th class="r">Amount (₹)</th></tr></thead>
-          <tbody>${rows}</tbody>
-          <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><th>Total Equity and Liabilities</th><th class="r">${inr(res.total_liabilities_and_equity || 0)}</th><th>Total Assets</th><th class="r">${inr(res.total_assets || 0)}</th></tr></tfoot>
-        </table>`;
-      } else {
-        statement = `<table style="width:100%;border-collapse:collapse;">
-          <thead><tr><th style="text-align:left;">Particulars</th><th class="r">Amount (₹)</th></tr></thead>
-          <tbody>
-            <tr><td><b>I. EQUITY AND LIABILITIES</b></td><td></td></tr>
-            <tr><td><b>Shareholders' Funds</b></td><td></td></tr>
-            ${sectionRows((res.equity || []).filter(row => row.name !== 'Current Period Net Earnings'), 'shareholders_funds')}
-            <tr><td style="padding-left:24px;">Add: Profit for the Year</td><td class="r">${inr((res.equity || []).filter(row => row.name === 'Current Period Net Earnings').reduce((sum, row) => sum + Number(row.amount || 0), 0))}</td></tr>
-            <tr><td><b>Non-Current Liabilities</b></td><td></td></tr>${sectionRows(res.liabilities || [], 'non_current_liabilities')}
-            <tr><td><b>Current Liabilities</b></td><td></td></tr>${sectionRows(res.liabilities || [], 'current_liabilities')}
-            <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL EQUITY AND LIABILITIES</td><td class="r">${inr(res.total_liabilities_and_equity || 0)}</td></tr>
-            <tr><td><b>II. ASSETS</b></td><td></td></tr>
-            <tr><td><b>Non-Current Assets</b></td><td></td></tr>${sectionRows(res.assets || [], 'non_current_assets')}
-            <tr><td><b>Current Assets</b></td><td></td></tr>${sectionRows(res.assets || [], 'current_assets')}
-            <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL ASSETS</td><td class="r">${inr(res.total_assets || 0)}</td></tr>
-          </tbody>
-        </table>`;
-      }
-      const difference = Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0);
-      $('#bs-container', root).innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:16px;border-bottom:1px solid var(--bd);padding-bottom:12px;"><div><b>${esc(APP.org?.name || '')}</b><div class="sub">As at ${esc(dateInput.value)}</div></div><b>${format === 'horizontal' ? 'Balance Sheet (Horizontal)' : 'Balance Sheet'}</b></div>${statement}<div class="${Math.abs(difference) < 0.005 ? 'note' : 'error-msg-card'}" style="margin-top:12px;">Check: Total Assets − Total Equity and Liabilities = ${inr(difference)} ${Math.abs(difference) < 0.005 ? '✓ Balanced' : '⚠ Difference detected'}</div>`;
+    const equityRows = (res.equity || []).filter(a => a.name !== 'Current Period Net Earnings');
+    const earnings = (res.equity || []).filter(a => a.name === 'Current Period Net Earnings');
+    const liabilities = res.liabilities || [];
+    const assets = res.assets || [];
+    const vertical = `
+      <table style="width:100%;">
+        <thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          <tr><td><b>I. EQUITY AND LIABILITIES</b></td><td></td></tr>
+          <tr><td><b>Shareholders' Funds</b></td><td></td></tr>
+          ${equityRows.map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.balance ?? a.amount)}</td></tr>`).join('')}
+          <tr><td style="padding-left:24px;">Add: Profit for the Year</td><td class="r">${inr(earnings.reduce((sum, a) => sum + Number(a.amount || 0), 0))}</td></tr>
+          <tr><td><b>Non-Current Liabilities</b></td><td></td></tr>
+          ${liabilities.filter(a => a.statement_section === 'non_current_liabilities').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr><td><b>Current Liabilities</b></td><td></td></tr>
+          ${liabilities.filter(a => a.statement_section === 'current_liabilities').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL EQUITY AND LIABILITIES</td><td class="r">${inr(res.total_liabilities_and_equity || 0)}</td></tr>
+          <tr><td><b>II. ASSETS</b></td><td></td></tr>
+          <tr><td><b>Non-Current Assets</b></td><td></td></tr>
+          ${assets.filter(a => a.statement_section === 'non_current_assets').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr><td><b>Current Assets</b></td><td></td></tr>
+          ${assets.filter(a => a.statement_section === 'current_assets').map(a => `<tr><td style="padding-left:24px;">${esc(a.name)}</td><td class="r">${inr(a.amount)}</td></tr>`).join('')}
+          <tr style="font-weight:700;border-top:1px solid var(--bd);"><td>TOTAL ASSETS</td><td class="r">${inr(res.total_assets || 0)}</td></tr>
+        </tbody>
+      </table>`;
+    const left = [
+      ...equityRows.map(a => ({ label: a.name, amount: a.amount })),
+      ...earnings.map(a => ({ label: 'Add: Net Profit for the year', amount: a.amount })),
+      ...liabilities.map(a => ({ label: a.name, amount: a.amount })),
+    ];
+    const right = assets.map(a => ({ label: a.name, amount: a.amount }));
+    const rowCount = Math.max(left.length, right.length);
+    const horizontal = `
+      <table style="width:100%;">
+        <thead><tr><th>Liabilities</th><th class="r">Amount (₹)</th><th>Assets</th><th class="r">Amount (₹)</th></tr></thead>
+        <tbody>
+          ${Array.from({ length: rowCount }, (_, i) => `<tr><td>${esc(left[i]?.label || '')}</td><td class="r">${left[i]?.amount != null ? inr(left[i].amount) : ''}</td><td>${esc(right[i]?.label || '')}</td><td class="r">${right[i]?.amount != null ? inr(right[i].amount) : ''}</td></tr>`).join('')}
+        </tbody>
+        <tfoot><tr style="font-weight:700;border-top:2px solid var(--bd);"><th>Total Equity and Liabilities</th><th class="r">${inr(res.total_liabilities_and_equity || 0)}</th><th>Total Assets</th><th class="r">${inr(res.total_assets || 0)}</th></tr></tfoot>
+      </table>`;
+    $('#bs-container', root).innerHTML = `
+      ${format === 'horizontal' ? horizontal : vertical}
+      <div class="${Math.abs(Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0)) < 0.005 ? 'note' : 'error-msg-card'}" style="margin-top:12px;">Check: Total Assets − Total Equity and Liabilities = ${inr(Number(res.total_assets || 0) - Number(res.total_liabilities_and_equity || 0))}</div>
+    `;
     } catch (error) {
       if (currentGeneration === generation) $('#bs-container', root).innerHTML = errBox(error.message, true);
     }
   }
   $('#bs-run-btn', root).addEventListener('click', loadBalanceSheet);
   formatInput.addEventListener('change', loadBalanceSheet);
-  $('#bs-print-btn', root).addEventListener('click', () => window.print());
-  $('#bs-export-csv', root).addEventListener('click', () => exportTableToCsv($('#bs-container', root), `balance_sheet_${dateInput.value}_${formatInput.value}.csv`));
   try {
-    await populateReportBusinessLocationFilter(
-      $('#bs-business-location', root), 'balance-sheet', loadBalanceSheet
-    );
+    await populateReportBusinessLocationFilter($('#bs-business-location', root), 'balance-sheet', loadBalanceSheet);
     if (root.isConnected) await loadBalanceSheet();
-  } catch (error) { $('#bs-container', root).innerHTML = errBox(error.message, true); }
+  } catch (error) {
+    if (root.isConnected) $('#bs-container', root).innerHTML = errBox(error.message, true);
+  }
 }
 
 async function cashFlowPage(root) {
@@ -14910,6 +11249,7 @@ async function cashFlowPage(root) {
       $('#cf-container', root).innerHTML = errBox('Start date must not be after end date.', true);
       return;
     }
+
     appliedFilters = null;
     cfExp.disabled = true;
     $('#cf-container', root).innerHTML = spinner;
@@ -15041,6 +11381,8 @@ function reportsCenterPage(root) {
   }, { passive: true });
   function drawCatalog() {
     const query = search.value.trim().toLocaleLowerCase();
+    const timeZoneMatch = (APP.org?.time_zone || '').match(/\(([^()]+\/[^()]+)\)\s*$/);
+    const dateOptions = timeZoneMatch ? { timeZone: timeZoneMatch[1] } : undefined;
     APP.reportsCenterState.query = search.value;
     APP.reportsCenterState.activeCategory = activeCategory;
     APP.reportsCenterState.activeView = activeView;
@@ -15059,7 +11401,7 @@ function reportsCenterPage(root) {
       ? '<tr><th>Report Name</th><th>Created By</th><th>Last Visited</th></tr>'
       : '<tr><th>Report Name</th><th>Report Category</th><th>Created By</th><th>Last Visited</th></tr>';
     rows.innerHTML = visible.length
-      ? visible.map(report => `<tr><td><div class="reports-catalog-name"><button type="button" class="reports-favorite-toggle${report.is_favorite ? ' is-favorite' : ''}" data-report-favorite="${esc(report.key)}" aria-label="${report.is_favorite ? 'Remove' : 'Add'} ${esc(report.name)} ${report.is_favorite ? 'from' : 'to'} Favorites" aria-pressed="${!!report.is_favorite}" title="${report.is_favorite ? 'Remove from Favorites' : 'Mark as Favorite'}"${pendingFavoriteKeys.has(report.key) ? ' disabled' : ''}><i class="${report.is_favorite ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></div></td>${activityView ? '' : `<td>${esc(report.category)}</td>`}<td>${esc(report.created_by || 'System Generated')}</td><td>${report.last_visited ? esc(formatDateTime(report.last_visited)) : '—'}</td></tr>`).join('')
+      ? visible.map(report => `<tr><td><div class="reports-catalog-name"><button type="button" class="reports-favorite-toggle${report.is_favorite ? ' is-favorite' : ''}" data-report-favorite="${esc(report.key)}" aria-label="${report.is_favorite ? 'Remove' : 'Add'} ${esc(report.name)} ${report.is_favorite ? 'from' : 'to'} Favorites" aria-pressed="${!!report.is_favorite}" title="${report.is_favorite ? 'Remove from Favorites' : 'Mark as Favorite'}"${pendingFavoriteKeys.has(report.key) ? ' disabled' : ''}><i class="${report.is_favorite ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button><a href="${esc(report.route)}" style="color:var(--accent);text-decoration:none;font-weight:600;">${esc(report.name)}</a></div></td>${activityView ? '' : `<td>${esc(report.category)}</td>`}<td>${esc(report.created_by || 'System Generated')}</td><td>${report.last_visited ? esc(formatDateTime(report.last_visited, dateOptions)) : '—'}</td></tr>`).join('')
       : `<tr><td colspan="${activityView ? 3 : 4}" class="empty">${isFavoritesView ? (query ? 'No favorite reports match this search.' : 'No reports have been added to Favorites yet.') : 'No enabled reports match this search.'}</td></tr>`;
     root.querySelectorAll('[data-report-nav]').forEach(button => {
       button.classList.toggle('p', button.dataset.reportNav === (isFavoritesView ? 'favorites' : 'home'));
@@ -15121,23 +11463,25 @@ function reportsCenterPage(root) {
     }
   });
   $('#createReportDisabled', root).addEventListener('click', () => {
-    const options = catalog.map(report =>
-      `<option value="${esc(report.route)}">${esc(report.name)} — ${esc(report.category)}</option>`
-    ).join('');
-    const modal = Modal.open({
-      title: 'Create New Report',
-      dialog: true,
-      body: `<div style="display:flex;flex-direction:column;gap:10px;">
-        <label for="create-from-report">Create from existing report</label>
-        <select class="in" id="create-from-report">${options}</select>
-      </div>`,
-      footer: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn p" id="create-from-report-proceed">Proceed</button>`
-    });
-    $('#create-from-report-proceed', modal.el)?.addEventListener('click', () => {
-      const route = $('#create-from-report', modal.el)?.value;
-      if (!route) return;
-      modal.close();
-      location.hash = route.replace(/^#/, '');
+    api('reports/catalog/').then(response => {
+      const options = (response.reports || []).map(report =>
+        `<option value="${esc(report.route)}">${esc(report.name)} — ${esc(report.category)}</option>`
+      ).join('');
+      const modal = Modal.open({
+        title: 'Create New Report',
+        dialog: true,
+        body: `<div style="display:flex;flex-direction:column;gap:10px;">
+          <label for="create-from-report">Create from existing report</label>
+          <select class="in" id="create-from-report">${options}</select>
+        </div>`,
+        footer: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn p" id="create-from-report-proceed">Proceed</button>`
+      });
+      $('#create-from-report-proceed', modal.el)?.addEventListener('click', () => {
+        const route = $('#create-from-report', modal.el)?.value;
+        if (!route) return;
+        modal.close();
+        location.hash = route.replace(/^#/, '');
+      });
     });
   });
   api('reports/catalog/').then(response => {
@@ -15798,7 +12142,7 @@ async function reportTablePage(root, reportName, title, bc) {
       <h1>${esc(title)}</h1>
       <div class="act">
         <button class="btn" id="rt-export-csv" type="button"><i class="fa-solid fa-file-export"></i> Export CSV</button>
-        <button class="btn" id="rt-print-btn" type="button">Print / PDF</button>
+        <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
       </div>
     </div>
     <div class="card rt-report-filter-card">
@@ -15824,7 +12168,7 @@ async function reportTablePage(root, reportName, title, bc) {
   `;
   const rtExp = $('#rt-export-csv', root);
   rtExp.addEventListener('click', () => exportTableToCsv($('#rt-table', root), `${reportName}_report_${$('#rt-start', root).value}_${$('#rt-end', root).value}.csv`));
-  $('#rt-print-btn', root).addEventListener('click', () => window.print());
+  $('#rt-print-btn', root)?.addEventListener('click', () => window.print());
   const loadReport = async () => {
     const start = $('#rt-start', root).value;
     const end = $('#rt-end', root).value;
@@ -15839,17 +12183,17 @@ async function reportTablePage(root, reportName, title, bc) {
     try {
       const res = await api(`reports/${reportName}/?${params.toString()}`);
       if (!root.isConnected) return;
-      const items = res.results || res.invoices || res.bills || [];
-      if (!items.length) {
-        $('#rt-table', root).innerHTML = `<div class="empty">No records found for this report period.</div>`;
-        return;
-      }
-      const cols = Object.keys(items[0]);
-      $('#rt-table', root).innerHTML = `
-        <table><thead><tr>${cols.map(c => `<th>${esc(c.replace(/_/g, ' ').toUpperCase())}</th>`).join('')}</tr></thead><tbody>
-          ${items.map(row => `<tr>${cols.map(column => `<td>${typeof row[column] === 'number' ? (column.includes('total') || column.includes('valuation') || column.includes('price') || column.includes('balance') || column.includes('amount') ? inr(row[column]) : row[column]) : esc(row[column] || '—')}</td>`).join('')}</tr>`).join('')}
-        </tbody></table>
-      `;
+    const items = res.results || res.invoices || res.bills || [];
+    if (!items.length) {
+      $('#rt-table', root).innerHTML = `<div class="empty">No records found for this report period.</div>`;
+      return;
+    }
+    const cols = Object.keys(items[0]);
+    $('#rt-table', root).innerHTML = `
+      <table><thead><tr>${cols.map(c => `<th>${esc(c.replace(/_/g, ' ').toUpperCase())}</th>`).join('')}</tr></thead><tbody>
+        ${items.map(r => `<tr>${cols.map(c => `<td>${typeof r[c] === 'number' ? (c.includes('total') || c.includes('valuation') || c.includes('price') || c.includes('balance') || c.includes('amount') || c.includes('taxable') ? inr(r[c]) : r[c]) : esc(r[c] || '—')}</td>`).join('')}</tr>`).join('')}
+      </tbody></table>
+    `;
     } catch (error) { $('#rt-table', root).innerHTML = errBox(error.message, true); }
   };
   $('#rt-run-btn', root).addEventListener('click', loadReport);
@@ -18524,27 +14868,15 @@ async function developerPlatformPage(root, tab = 'keys') {
   }
 }
 
-const conversionRequestsInFlight = new Set();
-
-function beginConversionRequest(type, id) {
-  const key = `${type}:${id}`;
-  if (conversionRequestsInFlight.has(key)) return null;
-  conversionRequestsInFlight.add(key);
-  return key;
-}
-
-function endConversionRequest(key) {
-  conversionRequestsInFlight.delete(key);
-}
-
 async function convertQuoteToInvoice(id) {
-  const conversionKey = beginConversionRequest('quote', id);
-  if (!conversionKey) return;
   try {
     const q = await api(`quotes/${id}/`);
-    if (q.has_active_sales_order || q.has_active_direct_invoice ||
-        q.converted_to_invoice_id || q.converted_to_sales_order_id) {
-      toast(q.conversion_unavailable_reason || 'This quote already has a linked transaction and cannot be converted again.', 'err');
+    if (q.status === 'invoiced' || q.converted_to_invoice_id) {
+      toast('This quote has already been converted to an invoice.', 'err');
+      return;
+    }
+    if (q.status === 'ordered' || q.converted_to_sales_order_id) {
+      toast(`This quote has already been converted to Sales Order ${q.converted_to_sales_order_number || ''}. It cannot be converted multiple times.`, 'err');
       return;
     }
     if (q.status === 'declined') {
@@ -18561,20 +14893,18 @@ async function convertQuoteToInvoice(id) {
     location.hash = '#/sales/invoices';
   } catch (e) {
     toast(e.message, 'err');
-    if (e.status === 409) refresh();
-  } finally {
-    endConversionRequest(conversionKey);
   }
 }
 
 async function convertQuoteToSalesOrder(id) {
-  const conversionKey = beginConversionRequest('quote', id);
-  if (!conversionKey) return;
   try {
     const q = await api(`quotes/${id}/`);
-    if (q.has_active_sales_order || q.has_active_direct_invoice ||
-        q.converted_to_invoice_id || q.converted_to_sales_order_id) {
-      toast(q.conversion_unavailable_reason || 'This quote already has a linked transaction and cannot be converted again.', 'err');
+    if (q.status === 'ordered' || q.converted_to_sales_order_id) {
+      toast('This quote has already been converted to a sales order.', 'err');
+      return;
+    }
+    if (q.status === 'invoiced' || q.converted_to_invoice_id) {
+      toast(`This quote has already been converted to Invoice ${q.converted_to_invoice_number || ''}. It cannot be converted multiple times.`, 'err');
       return;
     }
     if (q.status === 'declined') {
@@ -18594,9 +14924,6 @@ async function convertQuoteToSalesOrder(id) {
     }, 150);
   } catch (e) {
     toast(e.message, 'err');
-    if (e.status === 409) refresh();
-  } finally {
-    endConversionRequest(conversionKey);
   }
 }
 
@@ -18620,10 +14947,7 @@ async function viewQuoteDetail(id) {
     };
     const billingAddress = resolveQuoteAddress(q.billing_address_data, q.party_details && q.party_details.billing_address);
     const shippingAddress = resolveQuoteAddress(q.shipping_address_data, q.party_details && q.party_details.shipping_address);
-    const isConverted = Boolean(
-      q.has_active_sales_order || q.has_active_direct_invoice ||
-      q.converted_to_invoice_id || q.converted_to_sales_order_id
-    );
+    const isConverted = q.status === 'invoiced' || q.status === 'ordered' || !!q.converted_to_invoice_id || !!q.converted_to_sales_order_id;
     Modal.open({
       title: `Quote ${q.number}`,
       dialog: true,
@@ -18774,10 +15098,10 @@ async function viewQuoteDetail(id) {
           <div style="display:flex;gap:8px;align-items:center;">
             ${q.status === 'declined' ? `
               <span class="pastel-chip chip-rose" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-ban"></i> Quote Declined (Cannot be converted)</span>
-            ` : (q.has_active_direct_invoice || q.converted_to_invoice_number) ? `
-              ${q.converted_to_invoice_id ? `<button type="button" class="pastel-chip chip-indigo" id="btn-q-open-linked" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Invoice ${esc(q.converted_to_invoice_number || '')}</button>` : `<span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Invoice ${esc(q.converted_to_invoice_number || '')}</span>`}
-            ` : (q.has_active_sales_order || q.converted_to_sales_order_number) ? `
-              ${q.converted_to_sales_order_id ? `<button type="button" class="pastel-chip chip-indigo" id="btn-q-open-linked" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Sales Order ${esc(q.converted_to_sales_order_number || '')}</button>` : `<span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Sales Order ${esc(q.converted_to_sales_order_number || '')}</span>`}
+            ` : (q.status === 'invoiced' || q.converted_to_invoice_number) ? `
+              <span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Invoice ${esc(q.converted_to_invoice_number || '')}</span>
+            ` : (q.status === 'ordered' || q.converted_to_sales_order_number) ? `
+              <span class="pastel-chip chip-indigo" style="font-size:12px;padding:6px 12px;"><i class="fa-solid fa-check"></i> Converted to Sales Order ${esc(q.converted_to_sales_order_number || '')}</span>
             ` : `
               ${q.status === 'draft' ? `<button type="button" class="btn" id="btn-q-mark-sent"><i class="fa-solid fa-paper-plane"></i> Mark Sent</button>` : ''}
               ${q.status === 'sent' ? `<button type="button" class="btn" id="btn-q-mark-viewed"><i class="fa-solid fa-eye"></i> Mark as Viewed</button>` : ''}
@@ -18804,15 +15128,6 @@ async function viewQuoteDetail(id) {
     };
     $('#btn-q-sign')?.addEventListener('click', triggerQuoteSign);
     $('#q-detail-sig-box')?.addEventListener('click', triggerQuoteSign);
-    $('#btn-q-open-linked')?.addEventListener('click', () => {
-      Modal.close();
-      if (q.converted_to_sales_order_id) {
-        viewSalesOrderDetail(q.converted_to_sales_order_id);
-      } else if (q.converted_to_invoice_id) {
-        location.hash = '#/sales/invoices';
-        setTimeout(() => docMasterDetail($('#pg'), 'invoices', q.converted_to_invoice_id), 100);
-      }
-    });
 
     $('#btn-view-edit-q')?.addEventListener('click', () => {
       Modal.close();
@@ -19002,12 +15317,11 @@ async function viewSalesOrderDetail(id) {
               <button type="button" class="btn" id="btn-so-mark-open"><i class="fa-solid fa-folder-open"></i> Convert to Open</button>
               <button type="button" class="btn" id="btn-so-mark-confirmed"><i class="fa-solid fa-check"></i> Confirm</button>
             ` : ''}
-            ${so.status !== 'void' ? `
+            ${so.status !== 'void' && so.status !== 'closed' ? `
               <button type="button" class="btn" id="btn-so-check-stock"><i class="fa-solid fa-boxes-stacked"></i> Check Stock</button>
               <button type="button" class="btn" id="btn-so-to-po"><i class="fa-solid fa-file-lines"></i> Convert to PO</button>
               <button type="button" class="btn" id="btn-so-to-challan"><i class="fa-solid fa-truck-ramp-box"></i> Delivery Challan</button>
-              ${so.has_linked_invoice && so.converted_to_invoice_id ? `<button type="button" class="btn" id="btn-so-open-linked-invoice">Open Invoice ${esc(so.converted_to_invoice_number || '')}</button>` : ''}
-              ${so.has_invoiceable_quantity ? `<button type="button" class="btn p" id="btn-so-to-inv" style="background:#059669;border:none;">
+          ${so.has_invoiceable_quantity ? `<button type="button" class="btn p" id="btn-so-to-inv" style="background:#059669;border:none;">
                 <i class="fa-solid fa-file-invoice"></i> ${so.invoicing_status === 'partially_invoiced' ? 'Create Invoice' : 'Convert to Invoice'}
               </button>` : ''}
             ` : ''}
@@ -19026,11 +15340,6 @@ async function viewSalesOrderDetail(id) {
     };
     $('#btn-so-sign')?.addEventListener('click', triggerSoSign);
     $('#so-detail-sig-box')?.addEventListener('click', triggerSoSign);
-    $('#btn-so-open-linked-invoice')?.addEventListener('click', () => {
-      Modal.close();
-      location.hash = '#/sales/invoices';
-      setTimeout(() => docMasterDetail($('#pg'), 'invoices', so.converted_to_invoice_id), 100);
-    });
 
     $('#btn-view-edit-so')?.addEventListener('click', () => {
       Modal.close();
@@ -19089,10 +15398,6 @@ async function viewSalesOrderDetail(id) {
       } catch (err) { toast(err.message, 'err'); }
     });
     $('#btn-so-to-inv')?.addEventListener('click', async () => {
-      const conversionKey = beginConversionRequest('sales-order', so.id);
-      if (!conversionKey) return;
-      const conversionButton = $('#btn-so-to-inv');
-      if (conversionButton) conversionButton.disabled = true;
       try {
         const res = await api(`sales-orders/${so.id}/convert-to-invoice/`, { method: 'POST', body: {} });
         toast(`Sales Order ${so.number} converted to Invoice ${res.number || ''}!`, 'ok');
@@ -19101,13 +15406,7 @@ async function viewSalesOrderDetail(id) {
         setTimeout(() => {
           if (typeof docMasterDetail === 'function') docMasterDetail($('#pg'), 'invoices', res.id || res.invoice_id);
         }, 100);
-      } catch (err) {
-        toast(err.message, 'err');
-        if (err.status === 409) refresh();
-      } finally {
-        endConversionRequest(conversionKey);
-        if (conversionButton && conversionButton.isConnected) conversionButton.disabled = false;
-      }
+      } catch (err) { toast(err.message, 'err'); }
     });
     $('#btn-so-mark-confirmed')?.addEventListener('click', async () => {
       try {
@@ -19946,7 +16245,10 @@ async function chartOfAccountsPage(root) {
       });
       // Sort header click
       wrap.querySelectorAll('th[data-sort]').forEach(th => {
-        th.addEventListener('click', () => { curOrdering = th.dataset.sort; loadAccounts(); });
+        th.addEventListener('click', () => {
+          curOrdering = th.dataset.sort === 'account_type' ? 'type' : th.dataset.sort;
+          loadAccounts();
+        });
       });
     } catch (e) {
       if (root.isConnected) { const wrap2 = $('#coa-table-wrap', root); if (wrap2) wrap2.innerHTML = errBox(e.message, true); }
@@ -19960,7 +16262,6 @@ window.chartOfAccountsPage = chartOfAccountsPage;
 if (typeof window !== 'undefined') {
   window.partyDetail = partyDetail;
   window.listPage = listPage;
-  window.paymentsReceivedPage = paymentsReceivedPage;
   window.docMasterDetail = docMasterDetail;
   window.docDetail = docDetail;
   window.renderBankingModule = renderBankingModule;

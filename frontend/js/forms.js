@@ -734,19 +734,20 @@ const TdsEngine = {
     return { applicable: enabled, rate: tax.rate, section: tax.section };
   },
 
+  renderModeSelect(pfx, currentMode, extraClass = '') {
+    const mode = currentMode === 'line' ? 'line' : (currentMode === 'transaction' ? 'transaction' : 'none');
+    return `<select class="in ${pfx}-tds-mode ${extraClass}" id="${pfx}-tds-mode" name="${pfx}_tds_mode" aria-label="TDS mode" style="width:160px;height:34px;font-size:12px;padding:4px 8px;">
+      <option value="none" ${mode === 'none' ? 'selected' : ''}>None</option>
+      <option value="transaction" ${mode === 'transaction' ? 'selected' : ''}>Transaction Level</option>
+      <option value="line" ${mode === 'line' ? 'selected' : ''}>Line Item Level</option>
+    </select>`;
+  },
+
   renderTotalsSection(pfx, currentMode, currentRate, currentSection) {
     const mode = currentMode === 'line' ? 'line' : (currentMode === 'transaction' || (Number(currentRate) > 0) ? 'transaction' : 'none');
     const rate = Number(currentRate) || 0;
     return `
       <div class="tds-controls-wrap" style="margin-bottom:14px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--bd-glass);border-radius:8px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <label style="font-size:12.5px;font-weight:600;color:var(--tx);" for="${pfx}-tds-mode">TDS</label>
-          <select class="in ${pfx}-tds-mode" id="${pfx}-tds-mode" name="${pfx}_tds_mode" style="width:160px;font-size:12px;padding:4px 8px;">
-            <option value="none" ${mode === 'none' ? 'selected' : ''}>None</option>
-            <option value="transaction" ${mode === 'transaction' ? 'selected' : ''}>Transaction Level</option>
-            <option value="line" ${mode === 'line' ? 'selected' : ''}>Line Item Level</option>
-          </select>
-        </div>
         <div class="${pfx}-tds-txn-box" style="display:${mode === 'transaction' ? 'flex' : 'none'};align-items:center;justify-content:space-between;padding-top:8px;border-top:1px dashed var(--bd-glass);">
           <select class="in ${pfx}-tds-rate-select" name="tds_tax_rate" style="width:230px;font-size:12px;padding:4px 8px;">
             ${TdsEngine.getRateOptionsHtml(rate, currentSection)}
@@ -2129,6 +2130,49 @@ document.addEventListener('click', e => {
     openGstPricingExplainerModal(kind);
   }
 });
+
+function transactionDiscountPreview(row, discountType, discountValue) {
+  const parseScaled = (value, scale) => {
+    const text = String(value ?? '').trim();
+    if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+    const [whole, fraction = ''] = text.split('.');
+    const digits = String(scale).length - 1;
+    if (fraction.length > digits) return null;
+    return BigInt(whole) * BigInt(scale) + BigInt((fraction + '0'.repeat(digits)).slice(0, digits) || '0');
+  };
+  const roundDivide = (numerator, denominator) => (numerator + denominator / 2n) / denominator;
+  const quantityMilli = parseScaled(row.querySelector('.l-qty')?.value || '0', 1000);
+  const rateCents = parseScaled(row.querySelector('.l-rate')?.value || '0', 100);
+  const value = parseScaled(discountValue, 100);
+  if (quantityMilli === null || rateCents === null || value === null) return null;
+  const grossCents = roundDivide(quantityMilli * rateCents, 1000n);
+  const discountCents = discountType === 'amount' ? value : roundDivide(grossCents * value, 10000n);
+  const applied = discountCents > grossCents ? grossCents : discountCents;
+  return { grossCents, valueCents: value, discountCents: applied, netCents: grossCents - applied };
+}
+
+function formatTransactionDiscountCents(cents) {
+  const absolute = cents < 0n ? -cents : cents;
+  const whole = absolute / 100n;
+  const fraction = String(absolute % 100n).padStart(2, '0');
+  const formattedWhole = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(whole);
+  return `${cents < 0n ? '-' : ''}₹${formattedWhole}.${fraction}`;
+}
+
+function ensureTransactionItemToolsStyles() {}
+
+function bindTransactionItemRowTools(tbody, options = {}) {
+  const menuItems = [['details', 'fa-list', 'Additional Information'], ['discount', 'fa-percent', 'Discount'], ['insert-row', 'fa-plus', 'Insert New Row Below']];
+  const row = tbody?.querySelector('tr');
+  const discountInput = row.querySelector('.l-disc');
+  const discountTypeInput = row.querySelector('.l-disc-type');
+  const onChange = options.onChange;
+  const discountRemoveButton = tbody?.querySelector('[data-discount-remove]');
+  if (discountRemoveButton) discountRemoveButton.disabled = !discountInput || Number(discountInput.value || 0) <= 0;
+  if (options.onChange) options.onChange();
+  if (typeof onChange === 'function') onChange();
+  return { menuItems, discountInput, discountTypeInput };
+}
 
 function renderDiscountCell(l = {}, extraClasses = '') {
   if (typeof ensureTransactionCardStyles === 'function') {
@@ -6029,6 +6073,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="${kind}" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${TdsEngine.renderModeSelect('doc', docTdsMode)}
             </div>
           </div>
           <div class="tw" style="border:1px solid var(--bd-glass); border-radius:8px; overflow-x:auto;">
@@ -13285,6 +13330,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="recurring-invoices" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${TdsEngine.renderModeSelect('rec', rTdsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-rec-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#0284c7;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 14px;border-radius:6px;">
@@ -14983,6 +15029,7 @@ async function quoteForm(id, targetEl, onDone, extraOpts = {}) {
   const qTdsTax = rec ? num(rec.tds_tcs_tax || 0) : 0;
   const qTdsRate = rec ? num(rec.tds_tax_rate || (qTaxType === 'tds' ? rec.tds_tcs_tax : 0) || 0) : 0;
   const qTdsSection = rec ? (rec.tds_section || '') : '';
+  const qTcsRate = rec ? num(rec.tcs_rate || (qTaxType === 'tcs' ? rec.tds_tcs_tax : 0) || 0) : 0;
   const qAdj = rec ? num(rec.adjustment || 0) : 0;
   const qAdjLabel = rec ? (rec.adjustment_label || 'Adjustment') : 'Adjustment';
   const qLines = (rec && rec.lines && rec.lines.length) ? rec.lines : [{ quantity: 1, rate: 0, discount_percent: 0, gst_rate: 0 }];
@@ -15477,6 +15524,7 @@ ${renderStockQuantityCell(l, items, whList)}
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="quotes" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${TdsEngine.renderModeSelect('q', qTdsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-quote-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#2563eb;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 12px;border-radius:6px;">
@@ -15539,27 +15587,6 @@ ${renderStockQuantityCell(l, items, whList)}
             </div>
 
             ${TdsEngine.renderTotalsSection('q', qTdsMode, qTdsRate, qTdsSection)}
-            <div id="q-legacy-tax-row" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
-              <div style="display:flex;align-items:center;gap:14px;">
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:500;font-size:13px;">
-                  <input type="radio" name="tax_type" value="tds" ${qTaxType === 'tds' ? 'checked' : ''}> TDS
-                </label>
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:500;font-size:13px;">
-                  <input type="radio" name="tax_type" value="tcs" ${qTaxType === 'tcs' ? 'checked' : ''}> TCS
-                </label>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px;">
-                <select class="in" id="q-tds-tax" name="tds_tcs_tax" style="width:150px;">
-                  <option value="0">None</option>
-                  <option value="1" ${qTdsTax === 1 ? 'selected' : ''}>1%</option>
-                  <option value="2" ${qTdsTax === 2 ? 'selected' : ''}>2%</option>
-                  <option value="5" ${qTdsTax === 5 ? 'selected' : ''}>5%</option>
-                  <option value="10" ${qTdsTax === 10 ? 'selected' : ''}>10%</option>
-                </select>
-                <span id="q-tds-amt" style="font-weight:600;min-width:60px;text-align:right;">- 0.00</span>
-              </div>
-            </div>
-
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
               <div style="display:flex;align-items:center;gap:6px;">
                 <input class="in" id="q-adj-label" value="${esc(qAdjLabel)}" style="width:90px;font-size:12px;padding:3px 6px;">
@@ -15568,6 +15595,21 @@ ${renderStockQuantityCell(l, items, whList)}
               <div style="display:flex;align-items:center;gap:10px;">
                 <input type="number" step="0.01" class="in" id="q-adj-val" name="adjustment" value="${qAdj}" style="width:110px;text-align:right;">
                 <span id="q-adj-display" style="font-weight:600;min-width:60px;text-align:right;">0.00</span>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+              <span style="font-weight:500;color:var(--tx);font-size:13px;">TCS</span>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <select class="in" id="q-tcs-rate" name="tcs_rate" style="width:150px;">
+                  <option value="0" ${qTcsRate === 0 ? 'selected' : ''}>None</option>
+                  <option value="0.075" ${qTcsRate === 0.075 ? 'selected' : ''}>TCS [0.075%]</option>
+                  <option value="0.1" ${qTcsRate === 0.1 ? 'selected' : ''}>TCS [0.1%]</option>
+                  <option value="1" ${qTcsRate === 1 ? 'selected' : ''}>TCS [1%]</option>
+                  <option value="2" ${qTcsRate === 2 ? 'selected' : ''}>TCS [2%]</option>
+                  <option value="5" ${qTcsRate === 5 ? 'selected' : ''}>TCS [5%]</option>
+                </select>
+                <span id="q-tcs-amt" style="font-weight:600;min-width:60px;text-align:right;">0.00</span>
               </div>
             </div>
 
@@ -15834,7 +15876,6 @@ ${renderStockQuantityCell(l, items, whList)}
     let totalQty = 0;
     let totalLineTds = 0;
     let eligibleTdsBase = 0;
-    const taxType = form.querySelector('input[name="tax_type"]:checked')?.value || 'tds';
     const tdsMode = form.querySelector('select[name="q_tds_mode"]')?.value || 'none';
     const tdsTable = tbody.closest('table');
 
@@ -15873,7 +15914,7 @@ ${renderStockQuantityCell(l, items, whList)}
       totalTax += taxAmt;
       const lineTdsConfig = TdsEngine.getLineTaxConfig(tr);
       if (lineTdsConfig.applicable) eligibleTdsBase += taxable;
-      const lineTds = taxType === 'tds' && tdsMode === 'line' && lineTdsConfig.applicable && lineTdsConfig.rate > 0
+      const lineTds = tdsMode === 'line' && lineTdsConfig.applicable && lineTdsConfig.rate > 0
         ? r2(taxable * lineTdsConfig.rate / 100)
         : 0;
       totalLineTds += lineTds;
@@ -15888,21 +15929,19 @@ ${renderStockQuantityCell(l, items, whList)}
     });
 
     const transactionTds = TdsEngine.getSelectedTax(form.querySelector('.q-tds-rate-select'));
-    const tdsAmt = taxType !== 'tds' ? 0 : (
+    const tdsAmt = (
       tdsMode === 'line' ? totalLineTds :
       (tdsMode === 'transaction' ? r2(eligibleTdsBase * transactionTds.rate / 100) : 0)
     );
-    const tcsRate = num($('#q-tds-tax', form).value) || 0;
-    const tcsAmt = taxType === 'tcs' ? r2(subtotal * tcsRate / 100) : 0;
-    const tdsDisplay = $('#q-tds-amt', form);
-    if (tdsDisplay) {
-      tdsDisplay.textContent = (taxType === 'tcs' ? '+ ' : '- ') + inr(taxType === 'tcs' ? tcsAmt : tdsAmt).replace('₹', '').trim();
-    }
+    const tcsRate = num($('#q-tcs-rate', form)?.value) || 0;
+    const tcsAmt = r2(subtotal * tcsRate / 100);
+    const tcsDisplay = $('#q-tcs-amt', form);
+    if (tcsDisplay) tcsDisplay.textContent = inr(tcsAmt).replace('₹', '').trim();
 
-    const lineMode = taxType === 'tds' && tdsMode === 'line';
+    const lineMode = tdsMode === 'line';
     const txnBox = form.querySelector('.q-tds-txn-box');
     const lineBox = form.querySelector('.q-tds-line-box');
-    if (txnBox) txnBox.style.display = taxType === 'tds' && tdsMode === 'transaction' ? 'flex' : 'none';
+    if (txnBox) txnBox.style.display = tdsMode === 'transaction' ? 'flex' : 'none';
     if (lineBox) lineBox.style.display = lineMode ? 'flex' : 'none';
     if (tdsTable) {
       tdsTable.querySelectorAll('.th-tds, .td-tds').forEach(cell => { cell.style.display = lineMode ? '' : 'none'; });
@@ -15914,10 +15953,6 @@ ${renderStockQuantityCell(l, items, whList)}
       });
       if (!lineMode) tdsTable.querySelectorAll('.l-tds-amt').forEach(amount => { amount.style.display = 'none'; });
     }
-    const qTdsMode = form.querySelector('select[name="q_tds_mode"]');
-    if (qTdsMode) qTdsMode.disabled = taxType !== 'tds';
-    const legacyTaxRow = $('#q-legacy-tax-row', form);
-    if (legacyTaxRow) legacyTaxRow.style.display = taxType === 'tcs' ? 'flex' : 'none';
     const lineTdsTotal = form.querySelector('.q-tds-line-amt');
     if (lineTdsTotal) lineTdsTotal.textContent = `- ${inr(totalLineTds).replace('₹', '').trim()}`;
     const txnTdsTotal = form.querySelector('.q-tds-amt');
@@ -16015,7 +16050,7 @@ ${renderStockQuantityCell(l, items, whList)}
     });
   });
 
-  $('#q-tds-tax', form)?.addEventListener('change', calcQuote);
+  $('#q-tcs-rate', form)?.addEventListener('change', calcQuote);
   TdsEngine.bindControls(form, 'q', tbody.closest('table'), calcQuote);
   $$('.btn-tax-mode', form).forEach(btn => {
     btn.addEventListener('click', (e) => {
@@ -16282,9 +16317,8 @@ ${renderStockQuantityCell(l, items, whList)}
 
     const totals = calcQuote();
     const custObj = parties.find(p => String(p.id) === String(custId));
-    const taxType = form.querySelector('input[name="tax_type"]:checked')?.value || 'tds';
     const selectedTdsMode = form.querySelector('select[name="q_tds_mode"]')?.value || 'none';
-    const quoteTdsMode = taxType === 'tds' ? selectedTdsMode : 'none';
+    const quoteTdsMode = selectedTdsMode;
     const quoteTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.q-tds-rate-select'));
     const quoteTdsRate = quoteTdsMode === 'transaction' ? quoteTdsConfig.rate : 0;
 
@@ -16309,11 +16343,13 @@ ${renderStockQuantityCell(l, items, whList)}
       subject: ($('#q-subject', form)?.value || '').trim(),
       notes: $('#q-notes', form).value.trim(),
       terms: $('#q-terms', form).value.trim(),
-      tax_type: taxType,
-      tds_tcs_tax: taxType === 'tcs' ? (num($('#q-tds-tax', form).value) || 0) : quoteTdsRate,
+      tax_type: quoteTdsMode !== 'none' ? 'tds' : 'none',
+      tds_tcs_tax: quoteTdsRate,
       tds_mode: quoteTdsMode,
       tds_tax_rate: quoteTdsRate,
       tds_section: quoteTdsMode === 'transaction' ? quoteTdsConfig.section : '',
+      tcs_mode: (num($('#q-tcs-rate', form)?.value) || 0) > 0 ? 'transaction' : 'none',
+      tcs_rate: num($('#q-tcs-rate', form)?.value) || 0,
       adjustment: num($('#q-adj-val', form).value) || 0,
       adjustment_label: ($('#q-adj-label', form)?.value || 'Adjustment').trim(),
       signature_data: $('#q-signature-data', form)?.value || '',
@@ -16645,6 +16681,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="sales-orders" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${TdsEngine.renderModeSelect('so', soTdsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-so-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#2563eb;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 12px;border-radius:6px;">
@@ -17494,6 +17531,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="bills" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${TdsEngine.renderModeSelect('bill', billTdsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-bill-scan" style="background:none;border:none;color:#2563eb;font-weight:500;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -18251,6 +18289,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="purchase-orders" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${TdsEngine.renderModeSelect('po', poTdsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-po-scan" style="background:none;border:none;color:#2563eb;font-weight:500;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -19079,6 +19118,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
               <button type="button" class="btn btn-tax-pricing-info" data-doc-kind="invoices" style="height:34px;padding:0 14px;border-radius:20px;border:1px solid #bfdbfe;background:#eff6ff;color:#2563eb;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" title="Learn about Tax Exclusive, Tax Inclusive, B2B & B2C GST billing">
                 <i class="fa-solid fa-circle-info"></i> Guide
               </button>
+              ${TdsEngine.renderModeSelect('inv', invTdsMode)}
             </div>
             <div style="display:flex;align-items:center;gap:12px;">
               <button type="button" class="btn" id="btn-inv-scan" style="background:#f8fafc;border:1px solid #cbd5e1;color:#2563eb;font-weight:600;font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 12px;border-radius:6px;">

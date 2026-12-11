@@ -175,7 +175,8 @@ class TdsTransactionApiIntegrationTestCase(TestCase):
             name='Test TDS Customer', email='cust@test.test', state='Kerala', organization=self.org
         )
         self.vendor = Vendor.objects.create(
-            name='Test TDS Vendor', email='vend@test.test', state='Kerala', organization=self.org
+            name='Test TDS Vendor', email='vend@test.test', state='Kerala',
+            gstin='32BAAAA0000A1ZA', gst_treatment='business_regular', organization=self.org
         )
         self.item = Item.objects.create(
             name='Tech Consulting', selling_price=Decimal('5000.00'), purchase_price=Decimal('3000.00'),
