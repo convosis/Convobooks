@@ -820,7 +820,7 @@ document.addEventListener('click', async e => {
     const k = (togG && togG.dataset.toggleG) || (g && g.dataset.g);
     const navG = NAV.find(n => n[1] === k);
     const hasSub = Boolean(navG && navG[2] && navG[2].length > 0);
-    if (hasSub) {
+    if (hasSub && togG) {
       if (openG.includes(k)) {
         openG = [];
       } else {
