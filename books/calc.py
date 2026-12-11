@@ -24,7 +24,7 @@ def norm_state(s):
 def is_intra_state(place_of_supply, org_state):
     return bool(norm_state(place_of_supply)) and norm_state(place_of_supply) == norm_state(org_state)
 
-def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=Decimal('0.00'), tds_section='', tcs_rate=Decimal('0.00'), adjustment=Decimal('0.00'), tcs_mode=None, tcs_section=''):
+def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=Decimal('0.00'), tds_section='', tcs_rate=Decimal('0.00'), adjustment=Decimal('0.00'), tcs_mode=None, tcs_section='', gst_eligible=True):
     """lines: dicts with Decimal quantity, rate, discount_percent, gst_rate, and optional tax fields.
     Returns (lines_with_amounts, totals). Intra-state => CGST+SGST (half each); otherwise IGST.
     Zero-rated / exempt lines (gst_rate == 0) never receive tax.
@@ -70,7 +70,7 @@ def compute(lines, intra, is_tax_inclusive=False, tds_mode='none', tds_tax_rate=
             stored_discount_amount = ZERO
 
         discounted_gross = max(ZERO, gross - discount_amount)
-        gst_r = Decimal(str(ln.get('gst_rate') or 0))
+        gst_r = Decimal(str(ln.get('gst_rate') or 0)) if gst_eligible else ZERO
 
         if is_tax_inclusive and gst_r > 0:
             net_entered = q2(discounted_gross)

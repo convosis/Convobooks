@@ -1877,8 +1877,13 @@ class Branch(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
-        if self.gstin and not re.fullmatch(r'\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]', self.gstin.upper()):
-            raise ValidationError({'gstin': 'Enter a valid 15-character GSTIN.'})
+        if self.gstin:
+            from .services import map_gstin
+            try:
+                self.gstin = self.gstin.strip().upper()
+                map_gstin(self.gstin)
+            except Exception:
+                raise ValidationError({'gstin': 'Enter a GSTIN with a valid state code, PAN structure and check digit.'})
 
     def __str__(self):
         return self.name
@@ -2213,8 +2218,10 @@ class GSTRReturn(models.Model):
         return f'{self.return_type} ({self.tax_period}) - {self.status}'
 
 class GSTRegistration(models.Model):
-    REGULAR, ISD = 'regular', 'isd'
-    REGISTRATION_TYPES = [(REGULAR, 'Registered Business - Regular'), (ISD, 'Input Service Distributor (ISD)')]
+    REGULAR, COMPOSITION, ISD = 'regular', 'composition', 'isd'
+    REGISTRATION_TYPES = [(REGULAR, 'Registered Business - Regular'), (COMPOSITION, 'Registered Business - Composition'), (ISD, 'Input Service Distributor (ISD)')]
+    ACTIVE, SUSPENDED, CANCELLED, INACTIVE = 'active', 'suspended', 'cancelled', 'inactive'
+    STATUS_CHOICES = [(ACTIVE, 'Active'), (SUSPENDED, 'Suspended'), (CANCELLED, 'Cancelled'), (INACTIVE, 'Inactive')]
     MONTHLY, QUARTERLY = 'monthly', 'quarterly'
     REPORTING_PERIODS = [(MONTHLY, 'Monthly'), (QUARTERLY, 'Quarterly')]
 
@@ -2224,6 +2231,10 @@ class GSTRegistration(models.Model):
     )
     gstin = models.CharField(max_length=15)
     registration_type = models.CharField(max_length=20, choices=REGISTRATION_TYPES, default=REGULAR)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=ACTIVE)
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
+    verification_status = models.CharField(max_length=20, choices=[('unverified', 'Unverified'), ('verified', 'Verified'), ('invalid', 'Invalid')], default='unverified')
     legal_name = models.CharField(max_length=200, blank=True, default='')
     trade_name = models.CharField(max_length=200, blank=True, default='')
     registered_on = models.DateField(null=True, blank=True)
@@ -2266,6 +2277,8 @@ class GSTRegistration(models.Model):
             map_gstin(self.gstin)
         except Exception as exc:
             raise ValidationError({'gstin': 'Enter a GSTIN with a valid state code, PAN structure and check digit.'}) from exc
+        if self.effective_from and self.effective_to and self.effective_to < self.effective_from:
+            raise ValidationError({'effective_to': 'The end date cannot precede the start date.'})
         if self.business_location_id and self.business_location.organization_id != self.organization_id:
             raise ValidationError({'business_location': 'The location must belong to this organization.'})
         if self.customs_duty_account_id:

@@ -74,6 +74,7 @@ from .customer_import import (
     prepare_vendor_import_record,
 )
 from .calc import GST_SLABS, compute, is_intra_state, q2, tcs_section_is_applicable
+from .gst import party_input_tax_treatment, supplier_collection_eligibility
 from .cleaning import (
     EXPENSE_REFERENCE_RE,
     GSTIN_RE,
@@ -4950,6 +4951,21 @@ class DocResource(Resource):
 
     def write(self, obj, head, lines, user=None, user_org=None):
         user_org = user_org or (get_user_org(user) if user else getattr(obj, 'organization', None))
+        business_location = head.get('business_location')
+        if business_location is None and getattr(obj, 'business_location_id', None):
+            business_location = obj.business_location
+        if self.Line is BillLine:
+            gst_decision = party_input_tax_treatment(getattr(obj, self.party_attr, None))
+            gst_eligible = gst_decision['supplier_charges_gst']
+            gst_message = '' if gst_eligible else 'The vendor is not a regular GST-registered supplier; GST has been removed from this purchase.'
+        else:
+            gst_decision = supplier_collection_eligibility(
+                user_org, business_location, head.get('date') or getattr(obj, 'date', None),
+            )
+            gst_eligible = gst_decision['eligible']
+            gst_message = gst_decision.get('message', '')
+            if not gst_eligible:
+                raise ApiError(400, gst_message or 'This supplier is not eligible to collect GST.', {'gst': gst_message or 'GST collection is not permitted.'})
         org_state = user_org.state if user_org else (Organization.get().state if Organization.get() else '')
         intra = is_intra_state(head['place_of_supply'], org_state)
         is_tax_inclusive = (head.get('tax_pricing_type') or getattr(obj, 'tax_pricing_type', 'tax_exclusive')) == 'tax_inclusive'
@@ -4963,7 +4979,7 @@ class DocResource(Resource):
         comp, tot = compute(lines, intra, is_tax_inclusive=is_tax_inclusive,
                             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
                             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
-                            adjustment=adjustment)
+                            adjustment=adjustment, gst_eligible=gst_eligible)
         model_fields = {f.name for f in obj._meta.fields}
         for k, v in head.items():
             if k in model_fields:
@@ -10529,9 +10545,13 @@ class SalesOrderResource(Resource):
             account_types=('income',), allow_item_details=True,
         )
         intra = is_intra_state(so.place_of_supply, user_org.state if user_org else Organization.get().state)
+        gst_eligible = supplier_collection_eligibility(user_org, business_location, dt)['eligible']
+        if not gst_eligible:
+            raise ApiError(400, 'GST cannot be collected for this sales order because the applicable registration is not eligible.')
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(so.tax_pricing_type == 'tax_inclusive'),
-            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section
+            tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
+            gst_eligible=gst_eligible,
         )
         for k, v in tot.items():
             setattr(so, k, v)
@@ -10677,10 +10697,14 @@ class SalesOrderResource(Resource):
                 account_types=('income',), allow_item_details=True,
             )
             intra = is_intra_state(obj.place_of_supply, Organization.get().state)
+            gst_eligible = supplier_collection_eligibility(obj.organization, obj.business_location, obj.date)['eligible']
+            if not gst_eligible:
+                raise ApiError(400, 'GST cannot be collected for this sales order because the applicable registration is not eligible.')
             comp, tot = compute(
                 lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
                 tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
                 tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+                gst_eligible=gst_eligible,
             )
             for k, v in tot.items():
                 setattr(obj, k, v)
@@ -11312,10 +11336,12 @@ class PurchaseOrderResource(Resource):
             account_types=('expense', 'asset'), allow_item_details=True,
         )
         intra = is_intra_state(po.place_of_supply, Organization.get().state)
+        gst_eligible = party_input_tax_treatment(ven)['supplier_charges_gst']
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(po.tax_pricing_type == 'tax_inclusive'),
             tds_mode=tds_mode, tds_tax_rate=tds_tax_rate, tds_section=tds_section,
             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+            gst_eligible=gst_eligible,
             adjustment=Decimal(str(data.get('adjustment') or 0))
         )
         for k, v in tot.items():
@@ -11440,10 +11466,12 @@ class PurchaseOrderResource(Resource):
             account_types=('expense', 'asset'), allow_item_details=True,
         )
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
+        gst_eligible = party_input_tax_treatment(obj.vendor)['supplier_charges_gst']
         comp, tot = compute(
             lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
             tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,
             tcs_mode=tcs_mode, tcs_rate=tcs_rate, tcs_section=tcs_section,
+            gst_eligible=gst_eligible,
             adjustment=adjustment,
         )
         for k, v in tot.items():
@@ -24576,6 +24604,47 @@ def gstin_map_view(request, gstin):
     """Return locally encoded GSTIN components; this is not a portal status check."""
     return j(services.map_gstin(gstin))
 
+
+@api_view
+def gst_collection_eligibility_view(request):
+    """Return the backend-authoritative GST collection decision for a form."""
+    org = get_user_org(request.user, request) or Organization.get()
+    if not org:
+        raise ApiError(400, 'An organization must be selected.')
+    location_id = request.GET.get('business_location_id') or request.GET.get('branch_id')
+    location = None
+    if location_id:
+        if not str(location_id).isdigit():
+            raise ApiError(400, 'business_location_id must be numeric.')
+        location = Branch.objects.filter(pk=int(location_id), organization=org).first()
+        if not location:
+            raise ApiError(404, 'Business location not found.')
+    event_date = request.GET.get('date') or timezone.localdate().isoformat()
+    try:
+        event_date = datetime.date.fromisoformat(event_date)
+    except ValueError:
+        raise ApiError(400, 'date must use YYYY-MM-DD format.')
+    direction = str(request.GET.get('direction') or 'sale').strip().lower()
+    if direction == 'purchase':
+        vendor_id = request.GET.get('vendor_id')
+        vendor = Vendor.objects.filter(pk=int(vendor_id), organization=org).first() if vendor_id and str(vendor_id).isdigit() else None
+        decision = party_input_tax_treatment(vendor) if vendor else {
+            'supplier_charges_gst': False, 'gstin_valid': False,
+            'itc_eligible': False, 'reverse_charge_independent': True,
+        }
+    else:
+        decision = supplier_collection_eligibility(org, location, event_date)
+    registration = decision.get('registration')
+    return j({
+        'eligible': bool(decision.get('eligible', decision.get('supplier_charges_gst', False))),
+        'reason': decision.get('reason', 'supplier_treatment'),
+        'message': decision.get('message', ''),
+        'gstin_valid': bool(decision.get('gstin_valid')),
+        'verification_status': decision.get('verification_status', 'unverified'),
+        'itc_eligible': bool(decision.get('itc_eligible', False)),
+        'registration_type': getattr(registration, 'registration_type', ''),
+    })
+
 @api_view
 def parse_import_file_view(request):
     if request.method != 'POST':
@@ -27968,6 +28037,10 @@ def settings_taxes_view(request):
             'business_location_id': registration.business_location_id,
             'business_location': registration.business_location.name if registration.business_location_id else '',
             'registration_type': registration.registration_type,
+            'status': registration.status,
+            'effective_from': registration.effective_from.isoformat() if registration.effective_from else '',
+            'effective_to': registration.effective_to.isoformat() if registration.effective_to else '',
+            'verification_status': registration.verification_status,
             'legal_name': registration.legal_name,
             'trade_name': registration.trade_name,
             'registered_on': registration.registered_on.isoformat() if registration.registered_on else '',
@@ -28031,7 +28104,7 @@ def settings_taxes_view(request):
         original_location_id = registration.business_location_id
         original_gstin = registration.gstin
         editable_fields = {
-            'gstin', 'registration_type', 'legal_name', 'trade_name', 'registered_on',
+            'gstin', 'registration_type', 'status', 'effective_from', 'effective_to', 'legal_name', 'trade_name', 'registered_on',
             'reverse_charge_enabled', 'import_export_enabled', 'digital_services_enabled',
             'active', 'filing_enabled', 'portal_username', 'reporting_period',
             'filing_notes',
@@ -28059,6 +28132,13 @@ def settings_taxes_view(request):
                         value = datetime.date.fromisoformat(str(value))
                     except ValueError:
                         raise ApiError(400, 'registered_on must use YYYY-MM-DD format.')
+                if field in {'effective_from', 'effective_to'} and value:
+                    try:
+                        value = datetime.date.fromisoformat(str(value))
+                    except ValueError:
+                        raise ApiError(400, f'{field} must use YYYY-MM-DD format.')
+                if field == 'status' and value not in {'active', 'suspended', 'cancelled', 'inactive'}:
+                    raise ApiError(400, 'status must be active, suspended, cancelled, or inactive.')
                 setattr(registration, field, value)
 
         if 'business_location_id' in payload:

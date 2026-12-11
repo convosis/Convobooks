@@ -638,6 +638,49 @@ async function taxRateModal(onDone, onCancel) {
 }
 window.taxRateModal = taxRateModal;
 
+const GstCollectionEngine = {
+  decision: null,
+  request: null,
+  async load(direction = 'sale', vendorId = '') {
+    const key = `${direction}:${vendorId || ''}`;
+    if (this.request && this.key === key) return this.request;
+    this.key = key;
+    const params = new URLSearchParams({ direction });
+    if (vendorId) params.set('vendor_id', vendorId);
+    this.request = api(`gst/collection-eligibility/?${params}`).then(result => {
+      this.decision = result || { eligible: true };
+      return this.decision;
+    }).catch(() => {
+      // The backend remains authoritative. Keep draft preview usable if the
+      // advisory endpoint is temporarily unavailable; save is still enforced.
+      this.decision = { eligible: true, unavailable: true };
+      return this.decision;
+    });
+    return this.request;
+  },
+  rate(value) {
+    return this.decision && this.decision.eligible === false ? 0 : Number(value) || 0;
+  },
+  applyToForm(form) {
+    const blocked = this.decision && this.decision.eligible === false;
+    form.querySelectorAll('.l-gst, .dc-tax, #exp-gst-rate').forEach(select => {
+      select.disabled = !!blocked;
+      if (blocked) select.title = this.decision.message || 'GST collection is not permitted for this supplier.';
+    });
+    let message = form.querySelector('[data-gst-eligibility-message]');
+    if (blocked && !message) {
+      message = document.createElement('div');
+      message.dataset.gstEligibilityMessage = 'true';
+      message.style.cssText = 'margin:10px 0;padding:10px 12px;border:1px solid #fbbf24;border-radius:8px;background:#fffbeb;color:#92400e;font-size:12px;';
+      message.textContent = this.decision.message || 'GST selection is disabled because the supplier is not eligible to collect GST.';
+      form.querySelector('.tw, .lt, .doc-totals')?.before(message);
+    } else if (message) {
+      message.style.display = blocked ? '' : 'none';
+    }
+  }
+};
+window.GstCollectionEngine = GstCollectionEngine;
+
 const TdsEngine = {
   sections: null,
   configurationPromise: null,
@@ -5825,6 +5868,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
     onDone = targetEl;
     targetEl = null;
   }
+  await GstCollectionEngine.load(['bills', 'purchase-orders', 'vendor-credits'].includes(kind) ? 'purchase' : 'sale');
   if (kind === 'invoices') {
     return invoiceForm(id, targetEl, onDone, extraOpts);
   }
@@ -6067,7 +6111,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
         const rateVal = num($('.l-rate', tr).value) || 0;
         const discVal = num($('.l-disc', tr).value) || 0;
         const discType = $('.l-disc-type', tr)?.value || 'percent';
-        const gstVal = num($('.l-gst', tr).value) || 0;
+        const gstVal = GstCollectionEngine.rate($('.l-gst', tr).value);
 
         const gross = qtyVal * rateVal;
         let disc = 0;
@@ -6171,6 +6215,12 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
         }
       }
       if (e.target.name === pk) {
+        if (!inv) {
+          GstCollectionEngine.load('purchase', e.target.value).then(() => {
+            GstCollectionEngine.applyToForm(form);
+            calc();
+          });
+        }
         if (e.target.value === '__new_customer__' || e.target.value === '__new_vendor__') {
           handleQuickCreateSelect(e.target, newParty => {
             parties.push(newParty);
@@ -6212,6 +6262,8 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
       }
       calc();
     });
+
+    GstCollectionEngine.applyToForm(form);
 
     $('#btn-doc-party-lookup', form)?.addEventListener('click', () => {
       partyForm(inv ? 'customers' : 'vendors', null, newParty => {
@@ -13481,7 +13533,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     $$('.ln-rec', tbody).forEach(tr => {
       const q = num($('.l-qty', tr).value) || 0;
       const r = num($('.l-rate', tr).value) || 0;
-      const gst = num($('.l-gst', tr).value) || 0;
+      const gst = GstCollectionEngine.rate($('.l-gst', tr).value);
       const lineDiscVal = num($('.l-disc', tr)?.value) || 0;
       const lineDiscType = $('.l-disc-type', tr)?.value || 'percent';
 
@@ -13811,7 +13863,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
       const descVal = $('.l-desc', tr).value.trim();
       const qVal = num($('.l-qty', tr).value) || 1;
       const rVal = num($('.l-rate', tr).value) || 0;
-      const gVal = num($('.l-gst', tr).value) || 0;
+      const gVal = GstCollectionEngine.rate($('.l-gst', tr).value);
       const lineTdsConfig = TdsEngine.getLineTaxConfig(tr);
 
       const isTaxInclusive = ($('#rec-tax-pricing', form)?.value === 'tax_inclusive');
@@ -15766,7 +15818,7 @@ ${renderStockQuantityCell(l, items, whList)}
       const r = num($('.l-rate', tr).value) || 0;
       const discVal = num($('.l-disc', tr).value) || 0;
       const discType = $('.l-disc-type', tr).value || 'percent';
-      const gst = num($('.l-gst', tr).value) || 0;
+      const gst = GstCollectionEngine.rate($('.l-gst', tr).value);
 
       totalQty += q;
       const gross = q * r;
@@ -16160,7 +16212,7 @@ ${renderStockQuantityCell(l, items, whList)}
       const qVal = num($('.l-qty', tr).value) || 1;
       const rVal = num($('.l-rate', tr).value) || 0;
       const dVal = num($('.l-disc', tr).value) || 0;
-      const gVal = num($('.l-gst', tr).value) || 0;
+      const gVal = GstCollectionEngine.rate($('.l-gst', tr).value);
       const discType = $('.l-disc-type', tr).value || 'percent';
       const lineTdsConfig = TdsEngine.getLineTaxConfig(tr);
 
@@ -16763,7 +16815,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
       const r = num($('.l-rate', tr).value) || 0;
       const discVal = num($('.l-disc', tr).value) || 0;
       const discType = $('.l-disc-type', tr)?.value || 'percent';
-      const gst = num($('.l-gst', tr).value) || 0;
+      const gst = GstCollectionEngine.rate($('.l-gst', tr).value);
 
       totalQty += q;
       const gross = q * r;
@@ -17585,7 +17637,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
       const r = num($('.l-rate', tr).value) || 0;
       const discVal = num($('.l-disc', tr).value) || 0;
       const discType = $('.l-disc-type', tr)?.value || 'percent';
-      const gst = num($('.l-gst', tr).value) || 0;
+      const gst = GstCollectionEngine.rate($('.l-gst', tr).value);
 
       totalQty += q;
       const gross = q * r;
@@ -18304,7 +18356,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
       const r = num($('.l-rate', tr).value) || 0;
       const discVal = num($('.l-disc', tr).value) || 0;
       const discType = $('.l-disc-type', tr)?.value || 'percent';
-      const gst = num($('.l-gst', tr).value) || 0;
+      const gst = GstCollectionEngine.rate($('.l-gst', tr).value);
 
       totalQty += q;
       const gross = q * r;
@@ -19238,7 +19290,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
       const qty = num($('.l-qty', tr).value) || 0;
       const rate = num($('.l-rate', tr).value) || 0;
       const lineAmt = qty * rate;
-      const gstRate = num($('.l-gst', tr).value) || 0;
+      const gstRate = GstCollectionEngine.rate($('.l-gst', tr).value);
       const lineDiscVal = num($('.l-disc', tr)?.value) || 0;
       const lineDiscType = $('.l-disc-type', tr)?.value || 'percent';
 
