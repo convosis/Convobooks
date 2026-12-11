@@ -818,9 +818,22 @@ document.addEventListener('click', async e => {
   const g = t.closest('[data-g]');
   if (togG || g) {
     const k = (togG && togG.dataset.toggleG) || (g && g.dataset.g);
+    // Home is a destination as well as a disclosure. Clicking its module label
+    // always returns to Dashboard; only the chevron controls expansion.
+    if (k === 'home' && !togG) {
+      document.body.classList.remove('col');
+      const dest = DEFAULT_ROUTES.home || 'home/dashboard';
+      if (location.hash === '#/' + dest) {
+        openG = ['home'];
+        pref.set('open', openG);
+        drawNav(dest);
+      }
+      else location.hash = '#/' + dest;
+      return;
+    }
     const navG = NAV.find(n => n[1] === k);
     const hasSub = Boolean(navG && navG[2] && navG[2].length > 0);
-    if (hasSub && togG) {
+    if (hasSub) {
       if (openG.includes(k)) {
         openG = [];
       } else {
