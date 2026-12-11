@@ -993,6 +993,7 @@ class TestBankRuleValidation(BaseAccountingTestCase):
         services.apply_bank_rules_to_transaction(transaction)
         transaction.refresh_from_db()
         self.assertEqual(transaction.payee, 'North #49')
+        self.assertEqual(transaction.status, 'unreconciled')
 
     def test_rule_rejects_unsupported_match_fields_operators_and_control_characters(self):
         self.client.force_login(self.admin_user)
@@ -1226,7 +1227,8 @@ class TestAccountingAndBankingIntegrity(BaseAccountingTestCase):
             (Decimal('0.00'), Decimal('25.00')),
         ])
         self.bank_hdfc.refresh_from_db()
-        self.assertEqual(self.bank_hdfc.current_balance, Decimal('251175.00'))
+        # Imported statement lines do not post to the books-side bank balance.
+        self.assertEqual(self.bank_hdfc.current_balance, Decimal('250000.00'))
 
     def test_statement_import_preview_marks_invalid_mapped_amounts(self):
         self.client.force_login(self.admin_user)

@@ -7216,7 +7216,7 @@ def sync_live_bank_feed(bank_account_id, provider='setu_aa', user=None, org=None
     raise ApiError(501, 'No live provider adapter is configured. Statement import remains available.')
 
 def apply_bank_rules_to_transaction(txn):
-    """Evaluate active BankRules against an unreconciled transaction."""
+    """Apply rule suggestions without posting or completing a transaction."""
     txn_org = getattr(txn, 'organization', None) or (txn.bank_account.organization if getattr(txn, 'bank_account', None) else None)
     rules_qs = BankRule.objects.filter(active=True)
     if txn_org:
@@ -7238,7 +7238,7 @@ def apply_bank_rules_to_transaction(txn):
             matched = True
 
         if matched:
-            fields_to_update = ['status']
+            fields_to_update = []
             if rule.assign_account:
                 txn.category_account = rule.assign_account
                 fields_to_update.append('category_account')
@@ -7249,19 +7249,16 @@ def apply_bank_rules_to_transaction(txn):
                 txn.payee = rule.assign_payee
                 fields_to_update.append('payee')
 
-            if rule.auto_reconcile:
-                txn.status = 'reconciled'
-                txn.reconciled_at = timezone.now()
-                fields_to_update.append('reconciled_at')
-            else:
-                txn.status = 'categorized' if rule.assign_account else 'matched'
-
             if rule.assign_party_type and rule.assign_party_id:
                 txn.matched_entity_type = rule.assign_party_type
                 txn.matched_entity_id = rule.assign_party_id
                 fields_to_update.extend(['matched_entity_type', 'matched_entity_id'])
 
-            txn.save(update_fields=fields_to_update)
+            # A rule can prefill categorization/match hints, but only explicit
+            # categorization or matching actions may post accounting entries or
+            # change the processing state.
+            if fields_to_update:
+                txn.save(update_fields=fields_to_update)
             return rule
     return None
 
@@ -7912,7 +7909,9 @@ def get_bank_dashboard_summary(bank_account_id=None, org=None):
     uncategorized = all_txns.filter(status__in=['unmatched', 'unreconciled']).count()
     matched = all_txns.filter(status='matched').count()
     categorized = all_txns.filter(status='categorized').count()
-    manually_added = all_txns.filter(status='manually_added').count()
+    manually_added = all_txns.filter(
+        Q(source=BankTransaction.SOURCE_MANUAL) | Q(status='manually_added')
+    ).count()
     excluded = all_txns.filter(status='excluded').count()
     total = all_txns.count()
 
@@ -8023,10 +8022,18 @@ def record_bank_deposit(data, user=None):
         raise ApiError(400, 'Deposit amount must be greater than zero.')
 
     dt = data.get('date') or timezone.localdate()
+    check_transaction_lock(dt, org=acc.organization, module='banking')
     dep_type = data.get('deposit_type', 'cash_deposit')
     party_name = data.get('party_name', '')
     offset_acc_id = data.get('offset_account') or data.get('offset_account_id')
-    offset_acc = Account.objects.filter(pk=offset_acc_id).first() if offset_acc_id else None
+    if not offset_acc_id:
+        raise ApiError(400, 'Choose the offset ledger account before recording this deposit.')
+    offset_acc = Account.objects.filter(pk=offset_acc_id, organization=acc.organization).first()
+    if not offset_acc:
+        raise ApiError(400, 'Choose a valid offset ledger account in your organization.')
+    bank_gl = acc.gl_account or Account.objects.filter(organization=acc.organization, code='1010').first()
+    if not bank_gl:
+        raise ApiError(400, 'The bank account has no linked Chart of Accounts ledger.')
     ref = data.get('reference', '')
     desc = data.get('description', '')
     location = data.get('location', acc.branch_name or 'HO Kottayam')
@@ -8062,19 +8069,16 @@ def record_bank_deposit(data, user=None):
         deposit=amount,
         withdrawal=Decimal('0.00'),
         balance=acc.current_balance,
-        status='manually_added'
+        status='manually_added',
+        source=BankTransaction.SOURCE_MANUAL,
     )
 
-    if offset_acc:
-        bank_gl = acc.gl_account or Account.objects.filter(code='1010').first()
-        if bank_gl:
-            deposit_org = getattr(acc, 'organization', None) or Organization.objects.first()
-            post_journal_entry(
-                dt, 'deposit', f"DEP {dep_num}", f"Bank Deposit {dep_num} to {acc.name} ({desc})",
-                [(bank_gl, amount, Decimal('0.00'), f"Deposit to {acc.name}"),
-                 (offset_acc, Decimal('0.00'), amount, f"Deposit offset {party_name}")],
-                user, org=deposit_org
-            )
+    post_journal_entry(
+        dt, 'deposit', f"DEP {dep_num}", f"Bank Deposit {dep_num} to {acc.name} ({desc})",
+        [(bank_gl, amount, Decimal('0.00'), f"Deposit to {acc.name}"),
+         (offset_acc, Decimal('0.00'), amount, f"Deposit offset {party_name}")],
+        user, org=acc.organization
+    )
 
     log_audit(user, 'create', 'BankDeposit', deposit.pk, f"Recorded deposit {deposit.number} of ₹{deposit.amount} into {acc.name}")
     return {
@@ -8169,7 +8173,8 @@ def record_bank_transfer(data, user=None, org=None):
         withdrawal=amount,
         deposit=Decimal('0.00'),
         balance=from_acc.current_balance,
-        status='manually_added'
+        status='manually_added',
+        source=BankTransaction.SOURCE_MANUAL
     )
     BankTransaction.objects.create(
         organization=org,
@@ -8182,7 +8187,8 @@ def record_bank_transfer(data, user=None, org=None):
         withdrawal=Decimal('0.00'),
         deposit=amount,
         balance=to_acc.current_balance,
-        status='manually_added'
+        status='manually_added',
+        source=BankTransaction.SOURCE_MANUAL
     )
 
     from_gl = from_acc.gl_account or Account.objects.filter(code='1010', organization=org).first()
@@ -8331,11 +8337,11 @@ def unmatch_bank_transaction_action(txn_id, user=None):
 
 @transaction.atomic
 def quick_categorize_bank_transaction(txn_id, data, user=None):
-    txn = BankTransaction.objects.filter(pk=txn_id).first()
+    txn = BankTransaction.objects.select_for_update().filter(pk=txn_id).first()
     if not txn:
         raise ApiError(404, 'Transaction not found.')
-    if txn.status == 'reconciled':
-        raise ApiError(409, 'Reconciled transactions cannot be re-categorized.')
+    if txn.status in ('categorized', 'matched', 'reconciled', 'excluded'):
+        raise ApiError(409, 'Only uncategorized transactions can be categorized.')
     check_transaction_lock(txn.date, org=txn.organization, module='banking')
 
     ttype = data.get('transaction_type', 'Expense')

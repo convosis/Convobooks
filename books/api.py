@@ -10031,7 +10031,9 @@ class BankTransactionResource(Resource):
             c.err('business_location_id', 'Select an active business location in your organization.')
         elif business_location and not _user_can_access_business_location(user, business_location):
             c.err('business_location_id', 'You are not assigned to this business location.')
-        st = c.choice('status', ['unmatched', 'unreconciled', 'matched', 'categorized', 'manually_added'], default='unreconciled')
+        # Transactions created through this resource are entered by a user, not
+        # imported from a bank statement. Keep source distinct from workflow status.
+        st = 'manually_added'
         notes = c.text('notes', max_len=1000)
         c.done()
 
@@ -10046,7 +10048,7 @@ class BankTransactionResource(Resource):
             withdrawal=wd, deposit=dep, balance=new_balance,
             transaction_type=ttype, payee=payee, location=loc,
             business_location=business_location,
-            status=st, notes=notes
+            status=st, source=BankTransaction.SOURCE_MANUAL, notes=notes
         )
         services.log_audit(user, 'create', 'BankTransaction', txn.pk, f"Imported bank transaction {txn.description} ({txn.date})")
         return txn
@@ -10147,6 +10149,7 @@ class BankTransactionResource(Resource):
             'deposit': o.deposit,
             'balance': o.balance,
             'status': o.status,
+            'source': o.source,
             'is_cleared': o.is_cleared,
             'cleared_date': o.cleared_date,
             'category_account_id': o.category_account_id,
@@ -22072,7 +22075,8 @@ def banking_import_view(request):
                             deposit=dep,
                             withdrawal=wth,
                             balance=bal,
-                            status='unreconciled',
+                            status='unmatched',
+                            source=BankTransaction.SOURCE_STATEMENT,
                             transaction_hash=thash,
                             batch=batch
                         )
@@ -22083,8 +22087,6 @@ def banking_import_view(request):
                     duplicates += 1
                     continue
 
-            ba.current_balance = bal
-            ba.save(update_fields=['current_balance'])
             batch.imported_count = len(created)
             batch.duplicate_count = duplicates
             if original_content is not None:
@@ -22103,7 +22105,8 @@ def banking_import_view(request):
         'count': len(created),
         'imported': len(created),
         'duplicates_skipped': duplicates,
-        'current_balance': str(bal),
+        # Statement observations do not affect the book-side bank balance.
+        'current_balance': str(ba.current_balance),
         'message': f"Statement imported! {len(created)} transactions ingested, {duplicates} duplicate entries skipped."
     })
 

@@ -8123,9 +8123,12 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
     { id: 'bank-accounts', name: 'Bank Accounts', icon: 'fa-building-columns' },
     { id: 'bank-statements', name: 'Bank Statements', icon: 'fa-file-lines' },
     { id: 'all-transactions', name: 'All Transactions', icon: 'fa-list-check' },
+    { id: 'manually-added-transactions', name: 'Manually Added', icon: 'fa-pen-to-square' },
     { id: 'uncategorized-transactions', name: 'Uncategorized Feeds', icon: 'fa-wand-magic-sparkles', highlight: true },
     { id: 'matched-transactions', name: 'Matched Transactions', icon: 'fa-link' },
     { id: 'categorized-transactions', name: 'Categorized', icon: 'fa-tags' },
+    { id: 'reconciled-transactions', name: 'Reconciled', icon: 'fa-circle-check' },
+    { id: 'excluded-transactions', name: 'Excluded', icon: 'fa-eye-slash' },
     { id: 'unmatched-transactions', name: 'Unmatched', icon: 'fa-link-slash' },
     { id: 'bank-reconciliation', name: 'Bank Reconciliation', icon: 'fa-scale-balanced' },
     { id: 'transfers-between-accounts', name: 'Transfers', icon: 'fa-right-left' },
@@ -8184,8 +8187,11 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   if (root._bankingRenderGeneration !== renderGeneration) return;
 
   let uncategorizedFeeds = allTransactions.filter(t => t.status === 'unmatched' || t.status === 'unreconciled');
+  let manuallyAddedTransactions = allTransactions.filter(t => t.source === 'manual' || t.status === 'manually_added');
   let matchedTransactions = allTransactions.filter(t => t.status === 'matched');
   let categorizedTransactions = allTransactions.filter(t => t.status === 'categorized');
+  let reconciledTransactions = allTransactions.filter(t => t.status === 'reconciled');
+  let excludedTransactions = allTransactions.filter(t => t.status === 'excluded');
   let unmatchedTransactions = allTransactions.filter(t => t.status === 'unmatched');
 
   await Promise.all(uncategorizedFeeds.map(async feed => {
@@ -8245,6 +8251,7 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
             <i class="fa-solid ${m.icon}"></i>
             <span>${m.name}</span>
             ${m.id === 'uncategorized-transactions' ? `<span id="bnkUnrecPill" style="padding:1px 6px;border-radius:10px;font-size:10px;background:rgba(245,158,11,0.2);color:#d97706;font-weight:700;">${uncategorizedFeeds.length}</span>` : ''}
+            ${m.id === 'manually-added-transactions' ? `<span style="padding:1px 6px;border-radius:10px;font-size:10px;background:rgba(14,165,233,0.15);color:#0284c7;font-weight:700;">${manuallyAddedTransactions.length}</span>` : ''}
           </button>
         `).join('')}
       </nav>
@@ -8354,6 +8361,11 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
         </div>
       </div>
 
+      <div id="bnk-panel-manually-added-transactions" class="bnk-panel" style="display:${currentTab === 'manually-added-transactions' ? 'block' : 'none'};">
+        <div style="margin-bottom:16px;"><h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Manually Added Transactions</h2><div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Transactions entered directly in Banking; source remains Manual when matched or reconciled.</div></div>
+        <div class="glass-card" style="overflow-x:auto;"><table class="tbl" style="width:100%;margin:0;"><thead><tr><th>Date</th><th>Account</th><th>Description</th><th>Reference</th><th style="text-align:right;">Debit</th><th style="text-align:right;">Credit</th><th>Status</th></tr></thead><tbody id="bnkManualTxTbody"></tbody></table></div>
+      </div>
+
       <div id="bnk-panel-uncategorized-transactions" class="bnk-panel" style="display:${currentTab === 'uncategorized-transactions' ? 'block' : 'none'};">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
           <div>
@@ -8412,6 +8424,16 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
             <tbody id="bnkCategorizedTbody"></tbody>
           </table>
         </div>
+      </div>
+
+      <div id="bnk-panel-reconciled-transactions" class="bnk-panel" style="display:${currentTab === 'reconciled-transactions' ? 'block' : 'none'};">
+        <div style="margin-bottom:16px;"><h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Reconciled Transactions</h2><div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Transactions cleared against a validated bank statement.</div></div>
+        <div class="glass-card" style="overflow-x:auto;"><table class="tbl" style="width:100%;margin:0;"><thead><tr><th>Date</th><th>Source</th><th>Description</th><th>Reference</th><th style="text-align:right;">Amount</th><th>Reconciled At</th></tr></thead><tbody id="bnkReconciledTbody"></tbody></table></div>
+      </div>
+
+      <div id="bnk-panel-excluded-transactions" class="bnk-panel" style="display:${currentTab === 'excluded-transactions' ? 'block' : 'none'};">
+        <div style="margin-bottom:16px;"><h2 style="font-size:18px;font-weight:700;color:var(--tx);margin:0;">Excluded Transactions</h2><div style="font-size:12px;color:var(--tx-muted);margin-top:2px;">Statement lines intentionally excluded from categorization.</div></div>
+        <div class="glass-card" style="overflow-x:auto;"><table class="tbl" style="width:100%;margin:0;"><thead><tr><th>Date</th><th>Source</th><th>Description</th><th>Reference</th><th style="text-align:right;">Amount</th><th>Action</th></tr></thead><tbody id="bnkExcludedTbody"></tbody></table></div>
       </div>
 
       <div id="bnk-panel-unmatched-transactions" class="bnk-panel" style="display:${currentTab === 'unmatched-transactions' ? 'block' : 'none'};">
@@ -9060,6 +9082,23 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
         </tr>
       `;
     }).join('');
+  }
+
+  function renderManuallyAddedTransactions() {
+    const tbody = root.querySelector('#bnkManualTxTbody');
+    if (!tbody) return;
+    tbody.innerHTML = manuallyAddedTransactions.length ? manuallyAddedTransactions.map(t => `
+      <tr><td>${fmtBankDate(t.date)}</td><td>${esc(t.bank_account_name || 'Account')}</td><td>${esc(t.description || t.payee || 'Transaction')}</td><td>${esc(t.reference || '—')}</td><td style="text-align:right;">${Number(t.withdrawal || 0).toLocaleString('en-IN',{minimumFractionDigits:2})}</td><td style="text-align:right;">${Number(t.deposit || 0).toLocaleString('en-IN',{minimumFractionDigits:2})}</td><td><span class="banking-badge-pill">${esc(t.status || 'manually_added')}</span></td></tr>
+    `).join('') : '<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--tx-muted);">No manually added transactions.</td></tr>';
+  }
+
+  function renderStatusTable(selector, items, emptyText, canRestore) {
+    const tbody = root.querySelector(selector);
+    if (!tbody) return;
+    tbody.innerHTML = items.length ? items.map(t => {
+      const amount = Number(t.deposit || t.withdrawal || 0);
+      return `<tr><td>${fmtBankDate(t.date)}</td><td>${esc(t.source || 'unknown')}</td><td>${esc(t.description || t.payee || 'Transaction')}</td><td>${esc(t.reference || '—')}</td><td style="text-align:right;">₹${amount.toLocaleString('en-IN',{minimumFractionDigits:2})}</td><td>${canRestore ? `<button type="button" class="btn" data-act="exclude-feed" data-id="${t.id}" style="font-size:11px;padding:2px 8px;color:var(--accent);">Restore</button>` : esc(t.reconciled_at ? fmtBankDate(String(t.reconciled_at).slice(0,10)) : '—')}</td></tr>`;
+    }).join('') : `<tr><td colspan="6" style="text-align:center;padding:36px;color:var(--tx-muted);">${emptyText}</td></tr>`;
   }
 
   function renderMatchedTable() {
@@ -10409,6 +10448,9 @@ async function renderBankingModule(root, initialTabId = 'dashboard') {
   renderAccountsGrid();
   renderStatements();
   renderAllTransactions();
+  renderManuallyAddedTransactions();
+  renderStatusTable('#bnkReconciledTbody', reconciledTransactions, 'No reconciled transactions.', false);
+  renderStatusTable('#bnkExcludedTbody', excludedTransactions, 'No excluded transactions.', true);
   renderSplitMatchView();
   renderMatchedTable();
   renderCategorizedTable();
@@ -10446,6 +10488,9 @@ async function bankingMainPage(root, filterTab = 'all') {
     'uncategorized': 'uncategorized-transactions',
     'matched': 'matched-transactions',
     'categorized': 'categorized-transactions',
+    'manually_added': 'manually-added-transactions',
+    'reconciled': 'reconciled-transactions',
+    'excluded': 'excluded-transactions',
     'unmatched': 'unmatched-transactions'
   };
   return renderBankingModule(root, map[filterTab] || 'all-transactions');

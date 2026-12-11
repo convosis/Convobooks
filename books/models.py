@@ -1151,6 +1151,16 @@ class BankAccount(models.Model):
         return f'{self.name} ({self.bank_name})'
 
 class BankTransaction(models.Model):
+    SOURCE_UNKNOWN = 'unknown'
+    SOURCE_MANUAL = 'manual'
+    SOURCE_STATEMENT = 'statement'
+    SOURCE_FEED = 'bank_feed'
+    SOURCE_CHOICES = [
+        (SOURCE_UNKNOWN, 'Unknown / historical'),
+        (SOURCE_MANUAL, 'Manually Added'),
+        (SOURCE_STATEMENT, 'Bank Statement'),
+        (SOURCE_FEED, 'Bank Feed'),
+    ]
     organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE, related_name='bank_transactions')
     business_location = models.ForeignKey('Branch', null=True, blank=True, on_delete=models.PROTECT, related_name='bank_transactions')
     bank_account = models.ForeignKey(BankAccount, on_delete=models.CASCADE, related_name='transactions')
@@ -1164,6 +1174,7 @@ class BankTransaction(models.Model):
     deposit = models.DecimalField(default=Decimal('0.00'), **MONEY)     
     balance = models.DecimalField(default=Decimal('0.00'), **MONEY)
     status = models.CharField(max_length=30, default='unreconciled')   
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_UNKNOWN, db_index=True)
     category_account = models.ForeignKey(Account, null=True, blank=True, on_delete=models.SET_NULL, related_name='categorized_bank_txns')
     matched_entity_type = models.CharField(max_length=40, blank=True)   
     matched_entity_id = models.PositiveIntegerField(null=True, blank=True)

@@ -305,7 +305,12 @@ class TestUniversalImport(TestCase):
         data = res.json()
         self.assertEqual(data['count'], 2)
         ba.refresh_from_db()
-        self.assertEqual(ba.current_balance, Decimal('130000.00'))
+        # Statement imports are observations only and must not alter book balance.
+        self.assertEqual(ba.current_balance, Decimal('100000.00'))
+        imported = BankTransaction.objects.filter(bank_account=ba).order_by('date')
+        self.assertEqual(imported.count(), 2)
+        self.assertTrue(all(txn.status == 'unmatched' for txn in imported))
+        self.assertTrue(all(txn.source == BankTransaction.SOURCE_STATEMENT for txn in imported))
 
     def test_import_validation_error_reporting(self):
         records = [
