@@ -2578,7 +2578,7 @@ const LISTS = {
     },
     onAction: async (a, r) => {
       if (a === 'view') {
-        viewSalesOrderDetail(r.id);
+        docMasterDetail($('#pg'), 'sales-orders', r.id);
       } else if (a === 'edit') {
         salesOrderForm(r.id);
       } else if (a === 'sign') {

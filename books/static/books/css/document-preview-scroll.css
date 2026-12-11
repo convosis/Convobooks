@@ -1,13 +1,13 @@
 /* Keep split previews inside the application content area. The list and
    preview body own separate scroll positions; toolbars stay outside them. */
-main:has(#pg .document-split-view) {
+main:has(> #pg > .document-split-view) {
   height: 100vh;
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
 }
 
-#pg:has(.document-split-view) {
+#pg:has(> .document-split-view) {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
@@ -21,19 +21,10 @@ main:has(#pg .document-split-view) {
   overflow: hidden;
 }
 
-#pg:has(.document-split-view) > :first-child {
+#pg > .document-split-view {
   display: flex;
   flex: 1 1 0;
-  height: 100%;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-#pg:has(.document-split-view) > :first-child > .document-split-view {
-  display: flex;
-  flex: 1 1 0;
+  flex-direction: row;
   height: 100%;
   width: 100%;
   min-width: 0;
@@ -126,13 +117,13 @@ main:has(#pg .document-split-view) {
   scrollbar-gutter: stable;
 }
 
-#pg:has(.document-split-view) .document-split-view > .master-col {
+#pg > .document-split-view > .master-col {
   height: auto;
   min-height: 0;
   overflow: hidden;
 }
 
-#pg:has(.document-split-view) .document-split-view > .master-col > .master-list-scroll {
+#pg > .document-split-view > .master-col > .master-list-scroll {
   flex: 1 1 0;
   min-height: 0;
   overflow-x: hidden;
@@ -142,7 +133,7 @@ main:has(#pg .document-split-view) {
   scrollbar-gutter: stable;
 }
 
-#pg:has(.document-split-view) .document-split-view.has-selection > .detail-col {
+#pg > .document-split-view.has-selection > .detail-col {
   flex: 1 1 0;
   height: auto;
   min-width: 0;
@@ -150,14 +141,14 @@ main:has(#pg .document-split-view) {
   overflow: hidden;
 }
 
-#pg:has(.document-split-view) .document-split-view .doc-preview-toolbar {
+#pg > .document-split-view .doc-preview-toolbar {
   position: sticky;
   top: 0;
   z-index: 20;
   flex: 0 0 auto;
 }
 
-#pg:has(.document-split-view) .document-split-view .doc-canvas-scroll {
+#pg > .document-split-view .doc-canvas-scroll {
   flex: 1 1 0;
   width: 100%;
   min-width: 0;
@@ -170,12 +161,12 @@ main:has(#pg .document-split-view) {
 }
 
 @media (max-width: 900px) {
-  #pg:has(.document-split-view) .document-split-view {
+  #pg > .document-split-view {
     flex-direction: column;
   }
 
-  #pg:has(.document-split-view) .document-split-view > .master-col,
-  #pg:has(.document-split-view) .document-split-view.has-selection > .master-col {
+  #pg > .document-split-view > .master-col,
+  #pg > .document-split-view.has-selection > .master-col {
     display: flex;
     flex: 0 1 35%;
     width: 100%;
@@ -186,14 +177,14 @@ main:has(#pg .document-split-view) {
     border-bottom: 1px solid var(--bd-glass);
   }
 
-  #pg:has(.document-split-view) .document-split-view.has-selection > .detail-col {
+  #pg > .document-split-view.has-selection > .detail-col {
     display: flex;
     flex: 1 1 0;
     width: 100%;
     min-height: 0;
   }
 
-  #pg:has(.document-split-view) .document-split-view .doc-canvas-scroll {
+  #pg > .document-split-view .doc-canvas-scroll {
     overflow-x: auto;
   }
 
@@ -218,15 +209,15 @@ main:has(#pg .document-split-view) {
 /* Keep the original side-by-side document preview through desktop/tablet
    zoom widths. The compact stacked presentation is reserved for phones. */
 @media (min-width: 641px) and (max-width: 900px) {
-  #pg:has(.document-split-view) .document-split-view {
+  #pg > .document-split-view {
     flex-direction: row;
     height: 100%;
     min-height: 0;
     overflow: hidden;
   }
 
-  #pg:has(.document-split-view) .document-split-view > .master-col,
-  #pg:has(.document-split-view) .document-split-view.has-selection > .master-col {
+  #pg > .document-split-view > .master-col,
+  #pg > .document-split-view.has-selection > .master-col {
     display: flex;
     flex: 0 1 31%;
     width: auto;
@@ -238,7 +229,7 @@ main:has(#pg .document-split-view) {
     border-bottom: 0;
   }
 
-  #pg:has(.document-split-view) .document-split-view.has-selection > .detail-col {
+  #pg > .document-split-view.has-selection > .detail-col {
     display: flex;
     flex: 1 1 0;
     width: auto;
@@ -249,12 +240,11 @@ main:has(#pg .document-split-view) {
 }
 
 @media print {
-  main:has(#pg .document-split-view),
-  #pg:has(.document-split-view),
-  #pg:has(.document-split-view) > :first-child,
-  #pg:has(.document-split-view) .document-split-view,
-  #pg:has(.document-split-view) .document-split-view > .detail-col,
-  #pg:has(.document-split-view) .document-split-view .doc-canvas-scroll {
+  main:has(> #pg > .document-split-view),
+  #pg:has(> .document-split-view),
+  #pg > .document-split-view,
+  #pg > .document-split-view > .detail-col,
+  #pg > .document-split-view .doc-canvas-scroll {
     height: auto;
     min-height: 0;
     overflow: visible;
