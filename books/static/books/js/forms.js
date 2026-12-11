@@ -10970,6 +10970,7 @@ async function journalForm(id) {
     { account: '', debit: '', credit: '', description: '' },
     { account: '', debit: '', credit: '', description: '' }
   ];
+  let roundOff = rec ? r2(num(rec.round_off || 0)) : 0;
 
   function renderLines() {
     return lines.map((l, i) => `
@@ -11022,6 +11023,8 @@ async function journalForm(id) {
         <div style="display:flex;justify-content:flex-end;gap:24px;margin-top:14px;padding:10px 14px;background:var(--surface-glass-subtle);border-radius:8px;border:1px solid var(--bd);">
           <div>Total Debits: <b id="jrn-tot-deb">₹0.00</b></div>
           <div>Total Credits: <b id="jrn-tot-cred">₹0.00</b></div>
+          <label style="display:flex;align-items:center;gap:6px;">Round Off <input id="jrn-round-off" class="in r" type="number" step="0.01" value="${esc(roundOff.toFixed(2))}" style="width:90px;height:30px;text-align:right;" aria-label="Round Off"></label>
+          <div>Final Total: <b id="jrn-final-total">₹0.00</b></div>
           <div id="jrn-bal-status" style="font-weight:600;color:var(--dn);">Difference: ₹0.00</div>
         </div>
         <div class="fe" data-err="_" role="alert" style="margin-top:8px;"></div>
@@ -11042,9 +11045,11 @@ async function journalForm(id) {
     let totD = 0, totC = 0;
     $$('.line-deb', form).forEach(inp => totD += num(inp.value));
     $$('.line-cred', form).forEach(inp => totC += num(inp.value));
+    roundOff = r2(num($('#jrn-round-off', form)?.value || 0));
     $('#jrn-tot-deb', form).textContent = inr(totD);
     $('#jrn-tot-cred', form).textContent = inr(totC);
-    const diff = Math.abs(r2(totD - totC));
+    $('#jrn-final-total', form).textContent = inr(r2(totD + roundOff));
+    const diff = Math.abs(r2(totD - totC + roundOff));
     const st = $('#jrn-bal-status', form);
     if (diff === 0 && totD > 0) {
       st.innerHTML = `<span style="color:var(--ok);">Balanced ✓</span>`;
@@ -11153,6 +11158,7 @@ async function journalForm(id) {
         publish_reverse_on_date: publishReverseOnDate,
         reporting_method: reportingMethod,
         currency,
+        round_off: roundOff,
         branch_id: selectedBusinessLocationId(form, '#jrn-business-location'),
         lines: outLines
       };

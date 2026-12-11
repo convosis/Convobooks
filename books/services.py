@@ -4065,6 +4065,7 @@ def ensure_default_accounts(org=None):
         ('4000', 'Sales Revenue', 'income', 'operating_revenue', 'Revenue from sale of goods and items'),
         ('4100', 'Service & Consulting Revenue', 'income', 'operating_revenue', 'Revenue from billed client services'),
         ('4200', 'Discount Given', 'income', 'contra_revenue', 'Discounts and concessions granted to customers'),
+        ('4210', 'Round Off Gain / Loss', 'income', 'other_income', 'Small transaction-level rounding differences'),
         ('4900', 'Other Income', 'income', 'other_income', 'Interest, forex, or non-operating receipts'),
         ('5000', 'Cost of Goods Sold', 'expense', 'cogs', 'Direct cost of inventory sold'),
         ('5050', 'Bad Debts / Write-off Expense', 'expense', 'operating_expense', 'Uncollectible accounts and debt write-offs'),

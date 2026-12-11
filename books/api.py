@@ -8733,10 +8733,19 @@ class JournalResource(Resource):
     def row(self, o):
         items = list(o.items.select_related('account'))
         draft_lines = self._draft_lines(o) if not items else []
-        tot_d = sum((it.debit for it in items), Z) if items else sum(
+        round_off = q2(getattr(o, 'round_off', Z) or Z)
+        posted_round_off = next(
+            (it for it in items if it.description == 'Round Off' and (
+                (round_off > Z and q2(it.debit) == round_off) or
+                (round_off < Z and q2(it.credit) == abs(round_off))
+            )),
+            None,
+        )
+        transaction_items = [it for it in items if it is not posted_round_off]
+        tot_d = sum((it.debit for it in transaction_items), Z) if items else sum(
             (q2(line[1]) for line in draft_lines), Z
         )
-        tot_c = sum((it.credit for it in items), Z) if items else sum(
+        tot_c = sum((it.credit for it in transaction_items), Z) if items else sum(
             (q2(line[2]) for line in draft_lines), Z
         )
         return {
@@ -8748,6 +8757,9 @@ class JournalResource(Resource):
             'publish_reverse_on_date': getattr(o, 'publish_reverse_on_date', False),
             'reporting_method': getattr(o, 'reporting_method', 'accrual_cash'),
             'currency': getattr(o, 'currency', 'INR'),
+            'round_off': round_off,
+            'total_before_round_off': q2(tot_d),
+            'final_total': q2(tot_d + (getattr(o, 'round_off', Z) or Z)),
             'business_location_id': o.business_location_id,
             'business_location_name': o.business_location.name if o.business_location_id else '',
             'lines_count': len(items) if items else len(draft_lines)
@@ -8805,6 +8817,9 @@ class JournalResource(Resource):
         if reporting_method not in ('accrual_cash', 'accrual', 'cash'):
             raise ApiError(400, 'Choose a valid reporting method.')
         currency = str(data.get('currency') or 'INR').strip().upper()
+        round_off = c.number(
+            'round_off', lo=Decimal('-999999999999.99'), hi=Decimal('999999999999.99')
+        )
         business_location_id = c.integer('business_location_id', lo=1)
         c.done()
 
@@ -8820,6 +8835,8 @@ class JournalResource(Resource):
 
         items = []
         draft_lines = []
+        total_debit = Z
+        total_credit = Z
         for ln in lines_in:
             if not isinstance(ln, dict):
                 raise ApiError(400, 'Each journal line must be an object.')
@@ -8840,8 +8857,12 @@ class JournalResource(Resource):
                     continue
                 raise ApiError(400, 'Each non-zero line item must specify an account.')
             account = self._posting_account(acc_ref, user_org)
+            if round_off and account.code == '4210':
+                raise ApiError(400, 'Round Off is managed by the transaction-level Round Off field and must not be entered as a duplicate line.')
             if status == 'draft' or debit > 0 or credit > 0:
                 items.append((account, debit, credit, description))
+                total_debit += debit
+                total_credit += credit
                 draft_lines.append([
                     account.pk, str(debit), str(credit), description,
                     ln.get('contact_id'), str(ln.get('contact_name') or '')[:200],
@@ -8849,6 +8870,16 @@ class JournalResource(Resource):
                 ])
         if status != 'draft' and len(items) < 2:
             raise ApiError(400, 'A journal entry must contain at least two non-zero line items.')
+        if status != 'draft':
+            if q2(total_debit - total_credit) != q2(-round_off):
+                raise ApiError(400, 'Round Off must equal the exact transaction-level difference between total debits and credits.')
+            if round_off:
+                services.ensure_default_accounts(org=user_org)
+                round_off_account = self._posting_account('4210', user_org)
+                items.append(
+                    (round_off_account, round_off, Z, 'Round Off') if round_off > Z
+                    else (round_off_account, Z, abs(round_off), 'Round Off')
+                )
 
         business_location = BusinessLocation.objects.filter(
             pk=business_location_id, organization=user_org, active=True
@@ -8870,6 +8901,7 @@ class JournalResource(Resource):
                 reverse_journal_date=reverse_date,
                 reporting_method=reporting_method,
                 currency=currency,
+                round_off=round_off,
                 publish_reverse_on_date=publish_reverse_on_date,
                 draft_data={'lines': draft_lines},
                 created_by=user,
@@ -8881,8 +8913,9 @@ class JournalResource(Resource):
                 jrn.reverse_journal_date = reverse_date
                 jrn.reporting_method = reporting_method
                 jrn.currency = currency
+                jrn.round_off = round_off
                 jrn.publish_reverse_on_date = publish_reverse_on_date
-                jrn.save(update_fields=['status', 'reverse_journal_date', 'publish_reverse_on_date', 'reporting_method', 'currency'])
+                jrn.save(update_fields=['status', 'reverse_journal_date', 'publish_reverse_on_date', 'reporting_method', 'currency', 'round_off'])
                 for journal_item, ln in zip(jrn.items.all(), lines_in):
                     journal_item.contact_id = ln.get('contact_id')
                     journal_item.contact_name = str(ln.get('contact_name') or '')[:200]
@@ -8928,6 +8961,10 @@ class JournalResource(Resource):
             obj.reporting_method = reporting_method
         if 'currency' in data:
             obj.currency = str(data.get('currency') or 'INR').strip().upper()
+        if 'round_off' in data:
+            obj.round_off = c.number(
+                'round_off', lo=Decimal('-999999999999.99'), hi=Decimal('999999999999.99')
+            )
         if 'business_location_id' in data:
             business_location_id = c.integer('business_location_id', lo=1)
             business_location = BusinessLocation.objects.filter(
@@ -8967,6 +9004,8 @@ class JournalResource(Resource):
                 if not acc_ref:
                     raise ApiError(400, 'Each non-zero line item must specify an account.')
                 acc = self._posting_account(acc_ref, obj.organization)
+                if getattr(obj, 'round_off', Z) and acc.code == '4210':
+                    raise ApiError(400, 'Round Off is managed by the transaction-level Round Off field and must not be entered as a duplicate line.')
                 clean_items.append((
                     acc,
                     d_val,
@@ -9012,6 +9051,7 @@ class JournalResource(Resource):
             publish_items = []
             total_debit = Z
             total_credit = Z
+            round_off = q2(getattr(obj, 'round_off', Z) or Z)
             for draft_line in draft_lines:
                 if not isinstance(draft_line, list) or len(draft_line) < 4:
                     raise ApiError(400, 'A draft journal line is invalid.')
@@ -9031,6 +9071,8 @@ class JournalResource(Resource):
                 if deb == 0 and cred == 0:
                     continue
                 account = self._posting_account(draft_line[0], obj.organization)
+                if round_off and account.code == '4210':
+                    raise ApiError(400, 'Round Off is managed by the transaction-level Round Off field and must not be entered as a duplicate line.')
                 description = str(draft_line[3] or '')[:255]
                 contact_id = draft_line[4] if len(draft_line) > 4 else None
                 contact_name = draft_line[5] if len(draft_line) > 5 else ''
@@ -9048,8 +9090,15 @@ class JournalResource(Resource):
                 total_credit += cred
             if len(publish_items) < 2:
                 raise ApiError(400, 'A journal must contain at least two non-zero line items.')
-            if total_debit != total_credit:
-                raise ApiError(400, 'The journal must be balanced before publishing.')
+            if q2(total_debit - total_credit) != q2(-round_off):
+                raise ApiError(400, 'Round Off must equal the exact transaction-level difference between total debits and credits.')
+            if round_off:
+                services.ensure_default_accounts(org=obj.organization)
+                round_off_account = self._posting_account('4210', obj.organization)
+                publish_items.append(
+                    (round_off_account, round_off, Z, 'Round Off', None, '', '') if round_off > Z
+                    else (round_off_account, Z, abs(round_off), 'Round Off', None, '', '')
+                )
             obj.items.all().delete()
             for account, debit, credit, description, contact_id, contact_name, contact_currency in publish_items:
                 JournalItem.objects.create(
@@ -9064,7 +9113,7 @@ class JournalResource(Resource):
                 )
             obj.status = 'published'
             obj.draft_data = {}
-            obj.save(update_fields=['status', 'draft_data'])
+            obj.save(update_fields=['status', 'draft_data', 'round_off'])
             services.log_audit(request.user, 'publish', 'Journal', obj.pk, f"Published draft journal {obj.number}",
                                org=obj.organization, module='accounting', submodule='manual_journals')
             return j(self.detail(obj))

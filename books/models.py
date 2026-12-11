@@ -919,6 +919,7 @@ class Journal(models.Model):
     publish_reverse_on_date = models.BooleanField(default=False)
     reporting_method = models.CharField(max_length=30, default='accrual_cash')
     currency = models.CharField(max_length=10, blank=True, default='INR')
+    round_off = models.DecimalField(default=Decimal('0.00'), **MONEY)
     reversed_from = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='reversals')
     draft_data = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
