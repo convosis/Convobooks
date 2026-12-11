@@ -3258,6 +3258,13 @@ def set_expected_payment_date(inv, dt, user=None):
 @transaction.atomic
 def create_credit_note_from_invoice(inv, amount=None, reason='Sales Return', user=None):
     org = getattr(inv, 'organization', None) or (get_user_org(user) if user else Organization.get())
+    existing_draft = CreditNote.objects.filter(
+        organization=org, invoice=inv, status='draft'
+    ).order_by('-id').first()
+    if existing_draft:
+        return existing_draft
+    if inv.status == 'void':
+        raise ApiError(400, f'Invoice {inv.number} is void and cannot be converted to a Credit Note.')
     today = timezone.localdate()
     cn_num = next_document_number(
         'CN', org=org, date=today,
@@ -3285,27 +3292,63 @@ def create_credit_note_from_invoice(inv, amount=None, reason='Sales Return', use
         due_date=today,
         place_of_supply=inv.place_of_supply,
         reason=reason or f'Credit note for {inv.number}',
-        subtotal=subtot,
+        customer_type=inv.customer_type,
+        tax_pricing_type=inv.tax_pricing_type,
+        order_number=inv.order_number,
+        salesperson=inv.salesperson,
+        project_name=inv.project_name,
+        subject=inv.subject,
+        notes=f'Credit against invoice {inv.number}: {inv.notes}'.strip(': '),
+        terms=inv.terms,
+        accounts_receivable=inv.accounts_receivable,
+        custom_fields_data=inv.custom_fields_data or {},
+        billing_address_data=inv.billing_address_data or {},
+        shipping_address_data=inv.shipping_address_data or {},
         adjustment=inv.adjustment if not amount else Decimal('0.00'),
         cgst=inv.cgst if not amount else Decimal('0.00'),
         sgst=inv.sgst if not amount else Decimal('0.00'),
         igst=inv.igst if not amount else Decimal('0.00'),
+        tds_mode=inv.tds_mode if not amount else 'none',
+        tds_tax_rate=inv.tds_tax_rate if not amount else Decimal('0.00'),
+        tds_amount=inv.tds_amount if not amount else Decimal('0.00'),
+        tds_section=inv.tds_section if not amount else '',
+        tds_taxable_base=inv.tds_taxable_base if not amount else Decimal('0.00'),
+        tcs_mode=inv.tcs_mode if not amount else 'none',
+        tcs_rate=inv.tcs_rate if not amount else Decimal('0.00'),
+        tcs_amount=inv.tcs_amount if not amount else Decimal('0.00'),
+        tcs_section=inv.tcs_section if not amount else '',
+        tcs_taxable_base=inv.tcs_taxable_base if not amount else Decimal('0.00'),
+        gross_total=inv.gross_total if not amount else tot,
+        net_settlement=inv.net_settlement if not amount else tot,
+        subtotal=inv.subtotal if not amount else subtot,
         total=tot,
         status='draft',
-        notes=f'Credit against invoice {inv.number}'
     )
     for ln in inv.lines.all():
         CreditNoteLine.objects.create(
             credit_note=cn,
             item=ln.item,
+            warehouse=getattr(ln, 'warehouse', None),
+            warehouse_code=getattr(ln, 'warehouse_code', '') or '',
             description=ln.description,
             hsn_sac=ln.hsn_sac,
             quantity=ln.quantity,
             rate=ln.rate,
             discount_percent=getattr(ln, 'discount_percent', Decimal('0.00')),
+            discount_amount=getattr(ln, 'discount_amount', Decimal('0.00')),
             gst_rate=getattr(ln, 'gst_rate', Decimal('0.00')),
             taxable=getattr(ln, 'taxable', ln.line_total),
             tax_amount=getattr(ln, 'tax_amount', Decimal('0.00')),
+            tds_applicable=getattr(ln, 'tds_applicable', False),
+            tds_section=getattr(ln, 'tds_section', ''),
+            tds_rate=getattr(ln, 'tds_rate', Decimal('0.00')),
+            tds_amount=getattr(ln, 'tds_amount', Decimal('0.00')),
+            tds_taxable_base=getattr(ln, 'tds_taxable_base', Decimal('0.00')),
+            tcs_applicable=getattr(ln, 'tcs_applicable', False),
+            tcs_section=getattr(ln, 'tcs_section', ''),
+            tcs_rate=getattr(ln, 'tcs_rate', Decimal('0.00')),
+            tcs_amount=getattr(ln, 'tcs_amount', Decimal('0.00')),
+            tcs_taxable_base=getattr(ln, 'tcs_taxable_base', Decimal('0.00')),
             line_total=getattr(ln, 'line_total', ln.rate * ln.quantity)
         )
     log_audit(user, 'create_credit_note', 'Invoice', inv.pk,

@@ -6690,7 +6690,8 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
         try { await api(`${kind}/${saved.id}/${inv ? 'send' : 'approve'}/`, { method: 'POST', body: {} }); toast(`${saved.number} ${inv ? 'sent' : 'approved'}`); }
         catch (e) { toast(`${saved.number} saved as draft, but could not be ${inv ? 'sent' : 'approved'}: ${e.message}`, 'err'); }
       } else toast(`${saved.number} ${id ? 'updated' : 'saved'}`);
-      refresh();
+      if (onDone) onDone(saved);
+      else refresh();
     },
   });
 }

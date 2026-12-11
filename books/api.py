@@ -12776,6 +12776,34 @@ class CreditNoteResource(Resource):
         remaining = max(Decimal('0.00'), o.total - applied_sum - refunded_sum)
         return applied_sum, refunded_sum, remaining
 
+    def _validate_invoice_quantities(self, obj, candidate_lines):
+        if not obj.invoice_id:
+            return
+        source = {}
+        for line in obj.invoice.lines.all():
+            key = (line.item_id, line.description if line.item_id is None else '')
+            source[key] = source.get(key, Z) + line.quantity
+        credited = {}
+        existing_lines = CreditNoteLine.objects.filter(
+            credit_note__invoice=obj.invoice,
+            credit_note__organization=obj.organization,
+        ).exclude(credit_note=obj).exclude(credit_note__status__in=('draft', 'void'))
+        for line in existing_lines:
+            key = (line.item_id, line.description if line.item_id is None else '')
+            credited[key] = credited.get(key, Z) + line.quantity
+        requested = {}
+        for line in candidate_lines:
+            key = (line.get('item').pk if line.get('item') else None, line.get('description', '') if not line.get('item') else '')
+            requested[key] = requested.get(key, Z) + line.get('quantity', Z)
+        for key, quantity in requested.items():
+            available = source.get(key, Z) - credited.get(key, Z)
+            if quantity > available:
+                raise ApiError(
+                    400,
+                    f'Credit quantity for {key[1] or "the selected item"} exceeds the remaining invoice quantity ({available}).',
+                    {'lines': 'Credit quantity exceeds the remaining quantity available on the source invoice.'},
+                )
+
     def row(self, o):
         applied_sum, refunded_sum, remaining = self._credit_balances(o)
         return {
@@ -12801,6 +12829,16 @@ class CreditNoteResource(Resource):
             'gross_total': getattr(o, 'gross_total', o.total),
             'net_settlement': getattr(o, 'net_settlement', o.total),
             'adjustment': getattr(o, 'adjustment', Z) or Z,
+            'order_number': o.order_number,
+            'salesperson': o.salesperson,
+            'project_name': o.project_name,
+            'subject': o.subject,
+            'notes': o.notes,
+            'terms': o.terms,
+            'accounts_receivable': getattr(o, 'accounts_receivable', 'Accounts Receivable'),
+            'custom_fields_data': getattr(o, 'custom_fields_data', {}) or {},
+            'billing_address_data': getattr(o, 'billing_address_data', {}) or {},
+            'shipping_address_data': getattr(o, 'shipping_address_data', {}) or {},
             'invoice_id': o.invoice_id, 'invoice_number': o.invoice.number if o.invoice else '',
             'total': o.total, 'balance': remaining, 'applied_amount': applied_sum, 'refunded_amount': refunded_sum,
             'reason': o.reason, 'status': o.status,
@@ -12827,7 +12865,8 @@ class CreditNoteResource(Resource):
         }
         lines = list(o.lines.all())
         r['lines'] = [
-            {'id': l.pk, 'item': l.item_id, 'description': l.description, 'hsn_sac': l.hsn_sac,
+            {'id': l.pk, 'item': l.item_id, 'warehouse_id': getattr(l, 'warehouse_id', None),
+             'warehouse_code': getattr(l, 'warehouse_code', '') or '', 'description': l.description, 'hsn_sac': l.hsn_sac,
              'quantity': l.quantity, 'rate': l.rate, 'discount_percent': l.discount_percent,
              'discount_amount': l.discount_amount,
              'discount_type': getattr(l, 'discount_type', 'amount' if (l.discount_amount and l.discount_amount > 0) else 'percentage'),
@@ -13039,6 +13078,7 @@ class CreditNoteResource(Resource):
         c.done()
         adjustment = Decimal(str(data.get('adjustment', obj.adjustment) or 0))
         lines = parse_lines(data.get('lines', []), tax_event_date=dt)
+        self._validate_invoice_quantities(obj, lines)
         intra = is_intra_state(obj.place_of_supply, Organization.get().state)
         comp, tot = compute(lines, intra, is_tax_inclusive=(obj.tax_pricing_type == 'tax_inclusive'),
                             tds_mode=obj.tds_mode, tds_tax_rate=obj.tds_tax_rate, tds_section=obj.tds_section,

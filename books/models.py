@@ -1448,6 +1448,10 @@ class CreditNote(Document):
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='credit_notes')
     invoice = models.ForeignKey(Invoice, null=True, blank=True, on_delete=models.SET_NULL, related_name='credit_notes')
     reason = models.CharField(max_length=150, blank=True)
+    accounts_receivable = models.CharField(max_length=120, default='Accounts Receivable', blank=True)
+    custom_fields_data = models.JSONField(default=dict, blank=True)
+    billing_address_data = models.JSONField(default=dict, blank=True)
+    shipping_address_data = models.JSONField(default=dict, blank=True)
 
 class CreditNoteLine(Line):
     credit_note = models.ForeignKey(CreditNote, on_delete=models.CASCADE, related_name='lines')

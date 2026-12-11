@@ -3439,6 +3439,49 @@ function renderDocSheet(d, kind, customOpts = {}) {
   `;
 }
 
+let creditNoteConversionInFlight = false;
+
+async function openConvertedCreditNoteEditor(creditNoteId) {
+  const creditNotesHash = '#/sales/credit-notes';
+  const openEditor = () => {
+    docForm('credit-notes', creditNoteId, null, saved => {
+      if (!saved) return;
+      setTimeout(() => {
+        if (location.hash !== creditNotesHash) location.hash = creditNotesHash;
+        refresh();
+        setTimeout(() => openDocumentPreview('credit-notes', saved.id), 100);
+      }, 0);
+    });
+  };
+  if (location.hash !== creditNotesHash) {
+    location.hash = creditNotesHash;
+    setTimeout(openEditor, 180);
+  } else {
+    if (window.PAGE && window.PAGE.reload) window.PAGE.reload();
+    setTimeout(openEditor, 80);
+  }
+}
+
+async function convertInvoiceToCreditNote(invoice, closeCurrent) {
+  if (creditNoteConversionInFlight) return;
+  if (!(await confirmBox({
+    title: `Create Credit Note from ${invoice.number}?`,
+    message: `A draft Credit Note will be created for ${invoice.party || ''} with this invoice's details. You can edit it before saving.`,
+    okText: 'Create Credit Note'
+  }))) return;
+  creditNoteConversionInFlight = true;
+  try {
+    const cn = await api(`invoices/${invoice.id}/create-credit-note/`, { method: 'POST', body: {} });
+    if (closeCurrent) closeCurrent();
+    toast(`Credit Note ${cn.number} is ready to edit.`, 'ok');
+    await openConvertedCreditNoteEditor(cn.credit_note_id || cn.id);
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    creditNoteConversionInFlight = false;
+  }
+}
+
 async function openDocumentPreview(kind, id) {
   const titles = {
     'credit-notes': 'Credit Note',
@@ -5389,17 +5432,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
         });
       }
       if (act === 'create-credit-note') {
-        if (!(await confirmBox({
-          title: `Create Credit Note from ${d.number}?`,
-          message: `A new Credit Note will be created for customer ${d.party || ''} pre-filled with this invoice's items and total.`,
-          okText: 'Create Credit Note'
-        }))) return;
-        try {
-          const cn = await api(`invoices/${d.id}/create-credit-note/`, { method: 'POST', body: {} });
-          toast(`Credit Note ${cn.number} created successfully!`, 'ok');
-          location.hash = '#/sales/credit-notes';
-        } catch (err) { toast(err.message, 'err'); }
-        return;
+        return convertInvoiceToCreditNote(d);
       }
       if (act === 'create-debit-note') {
         if (!(await confirmBox({
@@ -5859,16 +5892,7 @@ async function docDetail(kind, id) {
         });
       }
       if (act === 'create-credit-note') {
-        if (!(await confirmBox({
-          title: `Create Credit Note from ${d.number}?`,
-          message: `A new Credit Note will be created for customer ${d.party || ''} pre-filled with this invoice's items and total.`,
-          okText: 'Create Credit Note'
-        }))) return;
-        const cn = await api(`invoices/${d.id}/create-credit-note/`, { method: 'POST', body: {} });
-        toast(`Credit Note ${cn.number} created!`, 'ok');
-        m.close();
-        location.hash = '#/sales/credit-notes';
-        return;
+        return convertInvoiceToCreditNote(d, () => m.close());
       }
       if (act === 'create-debit-note') {
         if (!(await confirmBox({
