@@ -115,6 +115,7 @@ from .models import (
     GSTComplianceProviderConfiguration, GSTAggregateTurnoverHistory,
     gstin_check_digit_is_valid,
 )
+from .validators import validate_hsn_sac
 from .services import bill_qs, invoice_qs, next_number, paid_expr, retainer_qs
 from .direct_tax_registry import ensure_pending_rule_set, serialize_rule_set, serialize_rule
 from .job_queue import enqueue_job
@@ -2395,13 +2396,8 @@ class ItemResource(Resource):
         if rec['item_type'] == 'goods':
             rec['track_inventory'] = True
 
-        if rec.get('hsn_sac'):
-            raw_hsn = re.sub(r'[^0-9]', '', str(rec['hsn_sac']))
-            if len(raw_hsn) == 4:
-                raw_hsn += '00'
-            elif len(raw_hsn) == 8:
-                raw_hsn = raw_hsn[:6]
-            rec['hsn_sac'] = raw_hsn
+        # Never normalize tariff codes: doing so can silently change their
+        # classification or destroy meaningful leading zeroes.
 
         rec.setdefault('selling_price', Decimal('0.00'))
         rec.setdefault('purchase_price', Decimal('0.00'))
@@ -2533,7 +2529,7 @@ class ItemResource(Resource):
             'sku': c.text('sku', False, 60, upper=True, pattern=re.compile(r'^[A-Za-z0-9_\-\.\/]*$'), pattern_msg='SKU can only contain letters, numbers, hyphens, slashes, and dots.'),
             'item_type': c.choice('item_type', ['goods', 'service'], 'goods'),
             'category': c.text('category', max_len=100, pattern=re.compile(r"^[a-zA-Z0-9\s\.\,\'\-\ &\/\(\)]*$"), pattern_msg='Category can only contain letters, numbers, spaces, and standard separators (&, -, /).'),
-            'hsn_sac': c.text('hsn_sac', max_len=6),
+            'hsn_sac': c.text('hsn_sac', max_len=1000),
             'unit': c.text('unit', max_len=20, default='nos') or 'nos',
             'description': c.text('description', max_len=2000),
             'selling_price': c.number('selling_price', required=True, lo=Decimal('0'), hi=Decimal('999999999')),
@@ -2602,11 +2598,10 @@ class ItemResource(Resource):
         if category_record:
             out['category'] = category_record.name
 
-        if out['hsn_sac']:
-            hsn = out['hsn_sac'].strip()
-            if not hsn.isdigit() or len(hsn) != 6:
-                c.err('hsn_sac', 'HSN/SAC code must be a 6-digit numeric code.')
-            out['hsn_sac'] = hsn
+        try:
+            validate_hsn_sac(out['hsn_sac'], item_type=out['item_type'])
+        except ValidationError as exc:
+            c.err('hsn_sac', '; '.join(exc.messages))
 
         if out['gst_rate'] < Decimal('0') or out['gst_rate'] > Decimal('100'):
             c.err('gst_rate', 'GST rate must be between 0% and 100%.')
@@ -3506,7 +3501,11 @@ def parse_lines(
         desc = c.text('description', max_len=500) or (item.name if item else '')
         if not desc:
             c.err('description', 'Description is required.')
-        hsn = c.text('hsn_sac', max_len=10) or (item.hsn_sac if item else '')
+        hsn = c.text('hsn_sac', max_len=1000) or (item.hsn_sac if item else '')
+        try:
+            validate_hsn_sac(hsn, item_type=item.item_type if item else None)
+        except ValidationError as exc:
+            c.err('hsn_sac', '; '.join(exc.messages))
         if not allow_item_details and (
             r.get('account_id') or r.get('account') or r.get('reporting_tags')
         ):
@@ -4477,7 +4476,7 @@ class DocResource(Resource):
         return {
             'item': it.pk if it else None,
             'description': str(desc)[:500],
-            'hsn_sac': str(hsn)[:10],
+            'hsn_sac': str(hsn),
             'quantity': qty,
             'rate': rate,
             'discount_percent': disc,
@@ -10450,7 +10449,7 @@ class SalesOrderResource(Resource):
         return {
             'item': it.pk if it else None,
             'description': str(desc)[:500],
-            'hsn_sac': str(hsn)[:10],
+            'hsn_sac': str(hsn),
             'quantity': qty,
             'rate': rate,
             'discount_percent': disc,
@@ -11374,7 +11373,7 @@ class PurchaseOrderResource(Resource):
         return {
             'item': it.pk if it else None,
             'description': str(desc)[:500],
-            'hsn_sac': str(hsn)[:10],
+            'hsn_sac': str(hsn),
             'quantity': qty,
             'rate': rate,
             'discount_percent': disc,
@@ -12102,7 +12101,11 @@ class ExpenseResource(Resource):
             'destination_of_supply', max_len=80,
             default=(getattr(user_org, 'state', '') or ''),
         )
-        hsn_sac = c.text('hsn_sac', max_len=20, default=getattr(current, 'hsn_sac', ''))
+        hsn_sac = c.text('hsn_sac', max_len=1000, default=getattr(current, 'hsn_sac', ''))
+        try:
+            validate_hsn_sac(hsn_sac, item_type='service' if expense_type == 'services' else None)
+        except ValidationError as exc:
+            c.err('hsn_sac', '; '.join(exc.messages))
         reporting_tags = c.text('reporting_tags', max_len=255, default=getattr(current, 'reporting_tags', ''))
         custom_fields = data.get(
             'custom_fields_data',
@@ -12295,8 +12298,15 @@ class ExpenseResource(Resource):
                     'total': str(line_total),
                     'tax_name': tax_name,
                     'gst_rate': str(rate),
-                    'hsn_sac': str(line.get('hsn_sac') or hsn_sac)[:20],
+                    'hsn_sac': str(line.get('hsn_sac') or hsn_sac),
                 })
+                try:
+                    validate_hsn_sac(
+                        output_lines[-1]['hsn_sac'],
+                        item_type='service' if expense_type == 'services' else None,
+                    )
+                except ValidationError as exc:
+                    c.err('hsn_sac', f'Expense line {index + 1}: ' + '; '.join(exc.messages))
             tax_total = q2(tax_total)
             input_total = q2(input_total)
             base_total = q2(base_total)
@@ -12946,7 +12956,7 @@ class CreditNoteResource(Resource):
         return {
             'item': it.pk if it else None,
             'description': str(desc)[:500],
-            'hsn_sac': str(hsn)[:10],
+            'hsn_sac': str(hsn),
             'quantity': qty,
             'rate': rate,
             'discount_percent': disc,
@@ -13608,7 +13618,7 @@ class VendorCreditResource(Resource):
         return {
             'item': it.pk if it else None,
             'description': str(desc)[:500],
-            'hsn_sac': str(hsn)[:10],
+            'hsn_sac': str(hsn),
             'quantity': qty,
             'rate': rate,
             'discount_percent': disc,
@@ -14566,7 +14576,7 @@ class DeliveryChallanResource(Resource):
         return {
             'item': it.pk if it else None,
             'description': str(desc)[:500],
-            'hsn_sac': str(hsn)[:10],
+            'hsn_sac': str(hsn),
             'quantity': qty,
             'rate': rate if rate is not None else (it.selling_price if it else Decimal('0.00')),
             'gst_rate': gst_rate if gst_rate is not None else (it.gst_rate if it else Decimal('0.00')),
@@ -14725,7 +14735,11 @@ class DeliveryChallanResource(Resource):
             if 'gst_rate' not in raw and 'tax_rate' in raw:
                 gst_rate = c.number('tax_rate', lo=Decimal('0'), hi=Decimal('100'))
             description = c.text('description', max_len=500) or (item.name if item else '')
-            hsn = c.text('hsn_sac', max_len=10) or (item.hsn_sac if item else '')
+            hsn = c.text('hsn_sac', max_len=1000) or (item.hsn_sac if item else '')
+            try:
+                validate_hsn_sac(hsn, item_type=item.item_type if item else None)
+            except ValidationError as exc:
+                c.err('hsn_sac', '; '.join(exc.messages))
             warehouse_id = c.integer('warehouse_id', lo=1) or c.integer('warehouse', lo=1)
             warehouse = None
             if warehouse_id:

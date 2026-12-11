@@ -1457,6 +1457,31 @@ function formModal({ title, body, submit = 'Save', actions, wide = true, onSubmi
     footer: acts.map(a => `<button type="submit" form="${id}" name="action" value="${a.value}" class="btn ${a.primary ? 'p' : ''}">${esc(a.label)}</button>`).join('') + `<button type="button" class="btn" data-close>Cancel</button>`,
   });
   const form = $('#' + id, m.el);
+  // Reject invalid transaction HSN input before it can be silently clipped by
+  // maxlength; the API remains authoritative. Description search in the item
+  // master picker is intentionally left unrestricted.
+  form.addEventListener('beforeinput', event => {
+    const input = event.target.closest && event.target.closest('.l-hsn');
+    if (!input || !event.data || event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward') return;
+    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const end = input.selectionEnd == null ? start : input.selectionEnd;
+    const next = input.value.slice(0, start) + event.data + input.value.slice(end);
+    if (!/^\d{0,8}$/.test(next)) {
+      event.preventDefault();
+      toast('HSN code must contain a maximum of 8 digits.', 'err');
+    }
+  });
+  form.addEventListener('paste', event => {
+    const input = event.target.closest && event.target.closest('.l-hsn');
+    if (!input) return;
+    const pasted = (event.clipboardData || window.clipboardData).getData('text');
+    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const end = input.selectionEnd == null ? start : input.selectionEnd;
+    if (!/^\d*$/.test(pasted) || (input.value.slice(0, start) + pasted + input.value.slice(end)).length > 8) {
+      event.preventDefault();
+      toast('HSN code must contain a maximum of 8 digits.', 'err');
+    }
+  });
   let dirty = false;
   form.addEventListener('input', () => { dirty = true; });
   form.addEventListener('change', () => { dirty = true; });
@@ -4351,11 +4376,11 @@ async function itemForm(id, onDone, onCancel) {
         <label for="item_hsn" class="zb-form-label">HSN / SAC Code <span class="zb-info-tip" title="6-digit GST classification code"><i class="fa-solid fa-circle-info" aria-hidden="true"></i></span></label>
         <div class="zb-form-ctrl">
           <div class="hsn-search-wrap" id="hsnSearchWrap" style="position:relative;max-width:320px;">
-            <input class="in" type="text" id="item_hsn" name="hsn_sac" autocomplete="off" value="${esc(r.hsn_sac || '')}" placeholder="6-digit HSN/SAC code (e.g. 847130)" maxlength="6">
+            <input class="in" type="text" id="item_hsn" name="hsn_sac" autocomplete="off" value="${esc(r.hsn_sac || '')}" placeholder="4, 6 or 8-digit HSN / 6-digit SAC" aria-describedby="item_hsn_help">
             <svg class="hsn-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" style="position:absolute;right:10px;top:10px;pointer-events:none;color:var(--tx-muted);"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
             <div class="pop" id="hsn_dropdown_menu" role="listbox" style="display:none;position:absolute;top:calc(100% + 4px);left:0;right:0;max-height:160px;overflow-y:auto;z-index:100;background:var(--surface-glass-solid, #ffffff);border:1px solid var(--bd, #cbd5e1);border-radius:8px;box-shadow:0 10px 25px rgba(0,0,0,0.15);padding:4px;"></div>
           </div>
-          <div class="hp" style="font-size:11px;color:var(--tx-muted);margin-top:2px;">Standard 6-digit numeric HSN (goods) or SAC (services) code</div>
+          <div class="hp" id="item_hsn_help" style="font-size:11px;color:var(--tx-muted);margin-top:2px;">Goods: 4, 6 or 8 digits. Services: 6-digit SAC. Search by description or code.</div>
           <div class="er" data-err="hsn_sac" role="alert"></div>
         </div>
       </div>
@@ -4862,6 +4887,25 @@ async function itemForm(id, onDone, onCancel) {
       const hsnWrap = $('#hsnSearchWrap', form);
 
       if (hsnInput && hsnMenu) {
+        hsnInput.addEventListener('beforeinput', event => {
+          if (!event.data || !/^\d*$/.test(hsnInput.value)) return; // Keep description search unrestricted.
+          const start = hsnInput.selectionStart == null ? hsnInput.value.length : hsnInput.selectionStart;
+          const end = hsnInput.selectionEnd == null ? start : hsnInput.selectionEnd;
+          if (!/^\d{0,8}$/.test(hsnInput.value.slice(0, start) + event.data + hsnInput.value.slice(end))) {
+            event.preventDefault();
+            toast('HSN code must contain a maximum of 8 digits.', 'err');
+          }
+        });
+        hsnInput.addEventListener('paste', event => {
+          const pasted = (event.clipboardData || window.clipboardData).getData('text');
+          if (!/^[\d.+-]+$/.test(pasted)) return; // Descriptive catalog searches remain unrestricted.
+          const start = hsnInput.selectionStart == null ? hsnInput.value.length : hsnInput.selectionStart;
+          const end = hsnInput.selectionEnd == null ? start : hsnInput.selectionEnd;
+          if ((hsnInput.value.slice(0, start) + pasted + hsnInput.value.slice(end)).length > 8) {
+            event.preventDefault();
+            toast('HSN code must contain a maximum of 8 digits.', 'err');
+          }
+        });
         const renderHsnMenu = (query = '') => {
           const q = (query || '').trim().toLowerCase();
           const filtered = q
@@ -5984,7 +6028,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
   const r = rec || { date: APP.today, lines: [{}], place_of_supply: '', notes: defaultDocNotes, terms: APP.org.terms_default || 'Due on Receipt', order_number: '' };
   if (!r.lines || !r.lines.length) r.lines = [{}];
   const byId = Object.fromEntries(items.map(i => [String(i.id), i]));
-  const row = l => `<tr class="ln"><td><select class="in l-item" aria-label="Item">${opts(itemOpts, l.item)}</select><input class="in l-desc" aria-label="Description" placeholder="Description" maxlength="500" value="${esc(l.description || '')}"></td><td><input class="in l-hsn" aria-label="HSN/SAC" maxlength="10" value="${esc(l.hsn_sac || '')}"></td><td><input class="in l-qty" type="number" step="0.001" min="0" aria-label="Quantity" value="${esc(l.quantity || 1)}"></td><td><input class="in l-rate" type="number" step="0.01" min="0" aria-label="Rate" value="${esc(l.rate == null ? '' : l.rate)}"></td>${renderDiscountCell(l)}<td><select class="in l-gst" aria-label="GST rate">${opts(GST_SLABS.map(x => [x, x + '%']), l.gst_rate != null ? num(l.gst_rate) : 18)}</select></td>${TdsEngine.renderLineCell(l, docTdsMode)}
+  const row = l => `<tr class="ln"><td><select class="in l-item" aria-label="Item">${opts(itemOpts, l.item)}</select><input class="in l-desc" aria-label="Description" placeholder="Description" maxlength="500" value="${esc(l.description || '')}"></td><td><input class="in l-hsn" type="text" inputmode="numeric" aria-label="HSN/SAC" maxlength="8" value="${esc(l.hsn_sac || '')}"></td><td><input class="in l-qty" type="number" step="0.001" min="0" aria-label="Quantity" value="${esc(l.quantity || 1)}"></td><td><input class="in l-rate" type="number" step="0.01" min="0" aria-label="Rate" value="${esc(l.rate == null ? '' : l.rate)}"></td>${renderDiscountCell(l)}<td><select class="in l-gst" aria-label="GST rate">${opts(GST_SLABS.map(x => [x, x + '%']), l.gst_rate != null ? num(l.gst_rate) : 18)}</select></td>${TdsEngine.renderLineCell(l, docTdsMode)}
       <td class="r l-amt">—</td><td><button type="button" class="btn ic" data-rm aria-label="Remove line">×</button></td></tr>`;
   const docTdsMode = r ? (r.tds_mode || 'none') : 'none';
   const docTdsRate = r ? num(r.tds_tax_rate || 0) : 0;

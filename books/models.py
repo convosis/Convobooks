@@ -7,6 +7,7 @@ from django.db import models, transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
 from .gstin import validate_gstin_checksum
+from .validators import validate_hsn_sac
 
 MONEY = {'max_digits': 14, 'decimal_places': 2}
 QTY = {'max_digits': 14, 'decimal_places': 3}
@@ -222,6 +223,13 @@ class Party(models.Model):
     def current_stock(self):
         return self.stock
 
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        try:
+            validate_hsn_sac(self.hsn_sac, item_type=self.item_type)
+        except ValidationError as exc:
+            raise ValidationError({'hsn_sac': exc.messages}) from exc
+
     class Meta:
         abstract = True
         ordering = ['name']
@@ -287,7 +295,7 @@ class Item(models.Model):
         on_delete=models.PROTECT,
         related_name='items',
     )
-    hsn_sac = models.CharField(max_length=10, blank=True)
+    hsn_sac = models.CharField(max_length=8, blank=True, validators=[validate_hsn_sac])
     unit = models.CharField(max_length=20, default='nos')
     description = models.TextField(blank=True)
     selling_price = models.DecimalField(default=Decimal('0.00'), **MONEY)
@@ -578,7 +586,7 @@ class Line(models.Model):
     warehouse = models.ForeignKey('Warehouse', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     warehouse_code = models.CharField(max_length=30, blank=True, default='')
     description = models.CharField(max_length=500)
-    hsn_sac = models.CharField(max_length=10, blank=True)
+    hsn_sac = models.CharField(max_length=8, blank=True, validators=[validate_hsn_sac])
     quantity = models.DecimalField(**QTY)
     rate = models.DecimalField(**MONEY)
     discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
@@ -598,6 +606,16 @@ class Line(models.Model):
     tcs_taxable_base = models.DecimalField(default=Decimal('0.00'), **MONEY)
     line_total = models.DecimalField(**MONEY)
     position = models.PositiveSmallIntegerField(default=0)
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        try:
+            validate_hsn_sac(
+                self.hsn_sac,
+                item_type=self.item.item_type if self.item_id and self.item else None,
+            )
+        except ValidationError as exc:
+            raise ValidationError({'hsn_sac': exc.messages}) from exc
 
     class Meta:
         abstract = True
@@ -1444,7 +1462,7 @@ class DeliveryChallanLine(models.Model):
     warehouse = models.ForeignKey('Warehouse', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     warehouse_code = models.CharField(max_length=30, blank=True, default='')
     description = models.CharField(max_length=500)
-    hsn_sac = models.CharField(max_length=10, blank=True)
+    hsn_sac = models.CharField(max_length=8, blank=True, validators=[validate_hsn_sac])
     quantity = models.DecimalField(**QTY)
     rate = models.DecimalField(default=Decimal('0.00'), **MONEY)
     discount_type = models.CharField(max_length=12, default='percentage', choices=[('percentage', 'Percentage'), ('amount', 'Amount')])
@@ -1457,6 +1475,16 @@ class DeliveryChallanLine(models.Model):
     delivered_quantity = models.DecimalField(default=Decimal('0.000'), **QTY)
     returned_quantity = models.DecimalField(default=Decimal('0.000'), **QTY)
     position = models.PositiveSmallIntegerField(default=0)
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        try:
+            validate_hsn_sac(
+                self.hsn_sac,
+                item_type=self.item.item_type if self.item_id and self.item else None,
+            )
+        except ValidationError as exc:
+            raise ValidationError({'hsn_sac': exc.messages}) from exc
 
 class CreditNote(Document):
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='credit_notes')
@@ -1511,7 +1539,7 @@ class Expense(models.Model):
     source_of_supply = models.CharField(max_length=80, blank=True, default='')
     destination_of_supply = models.CharField(max_length=80, blank=True, default='')
     expense_type = models.CharField(max_length=12, blank=True, default='services')
-    hsn_sac = models.CharField(max_length=20, blank=True, default='')
+    hsn_sac = models.CharField(max_length=8, blank=True, default='', validators=[validate_hsn_sac])
     expense_mode = models.CharField(max_length=12, blank=True, default='single')
     line_items_data = models.JSONField(default=list, blank=True)
     custom_fields_data = models.JSONField(default=dict, blank=True)
@@ -1533,6 +1561,16 @@ class Expense(models.Model):
     billable_to_customer = models.BooleanField(default=False)
     invoice = models.ForeignKey(Invoice, null=True, blank=True, on_delete=models.PROTECT, related_name='project_expenses')
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        try:
+            validate_hsn_sac(
+                self.hsn_sac,
+                item_type='service' if self.expense_type == 'services' else None,
+            )
+        except ValidationError as exc:
+            raise ValidationError({'hsn_sac': exc.messages}) from exc
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
 
     class Meta:

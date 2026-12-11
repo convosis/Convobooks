@@ -3125,29 +3125,31 @@ class TestInventoryAndWarehouses(BaseAccountingTestCase):
         self.assertTrue(item.sku.startswith('SKU-') or '/ITEM/' in item.sku)
 
     def test_item_hsn_sac_validation(self):
-        """HSN/SAC must be exactly 6 digits."""
+        """Goods accept tariff lengths; SACs are six digits and values are not coerced."""
+        for code in ('1234', '001234', '00001234'):
+            res = self.client.post('/api/items/', data=json.dumps({
+                'name': f'Valid HSN {code}', 'hsn_sac': code, 'selling_price': 100.00,
+            }), content_type='application/json')
+            self.assertEqual(res.status_code, 201, res.content)
+            self.assertEqual(Item.objects.get(pk=res.json()['id']).hsn_sac, code)
+
+        for code in ('123456789', 'ABCDEF', '12AB34', '-1234', '12.34', '0000'):
+            res = self.client.post('/api/items/', data=json.dumps({
+                'name': f'Invalid HSN {code}', 'hsn_sac': code, 'selling_price': 100.00,
+            }), content_type='application/json')
+            self.assertEqual(res.status_code, 400, (code, res.content))
+            self.assertIn('hsn_sac', res.json().get('errors', {}))
 
         res = self.client.post('/api/items/', data=json.dumps({
-            'name': 'Invalid HSN Item',
-            'hsn_sac': '1234',
-            'selling_price': 100.00
+            'name': 'Valid SAC Item', 'item_type': 'service', 'hsn_sac': '998314',
+            'selling_price': 100.00,
+        }), content_type='application/json')
+        self.assertEqual(res.status_code, 201, res.content)
+        res = self.client.post('/api/items/', data=json.dumps({
+            'name': 'Invalid SAC Item', 'item_type': 'service', 'hsn_sac': '9983',
+            'selling_price': 100.00,
         }), content_type='application/json')
         self.assertEqual(res.status_code, 400)
-        self.assertIn('6-digit', res.json().get('errors', {}).get('hsn_sac', ''))
-
-        res = self.client.post('/api/items/', data=json.dumps({
-            'name': 'Non-numeric HSN Item',
-            'hsn_sac': 'ABCDEF',
-            'selling_price': 100.00
-        }), content_type='application/json')
-        self.assertEqual(res.status_code, 400)
-
-        res = self.client.post('/api/items/', data=json.dumps({
-            'name': 'Valid HSN Item',
-            'hsn_sac': '847130',
-            'selling_price': 100.00
-        }), content_type='application/json')
-        self.assertEqual(res.status_code, 201)
 
     def test_sub_warehouse_creation_and_shared_database(self):
         """Warehouse can have sub-warehouses and shared database architecture."""

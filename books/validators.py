@@ -3,6 +3,33 @@ from django.core.exceptions import ValidationError
 from django.utils.translation import gettext as _
 
 
+HSN_SAC_MAX_LENGTH = 8
+HSN_SAC_ERROR = 'HSN code must contain a maximum of 8 digits.'
+
+
+def validate_hsn_sac(value, *, item_type=None, allow_blank=True):
+    """Validate GST tariff codes without coercing or losing leading zeroes.
+
+    Goods HSNs may be 4, 6, or 8 digits; service SACs are six digits.
+    Blank is left optional because applicability depends on the transaction
+    and the supplier's statutory turnover/reporting obligations.
+    """
+    value = '' if value is None else str(value)
+    if not value:
+        if allow_blank:
+            return
+        raise ValidationError('HSN/SAC code is required.', code='required')
+    if not value.isascii() or not value.isdigit():
+        raise ValidationError('HSN/SAC code must contain numeric digits only.', code='invalid')
+    if set(value) == {'0'}:
+        raise ValidationError('HSN/SAC code cannot consist entirely of zeros.', code='invalid')
+    if item_type == 'service':
+        if len(value) != 6:
+            raise ValidationError('SAC code must contain exactly 6 digits.', code='invalid_length')
+    elif len(value) not in (4, 6, 8):
+        raise ValidationError(HSN_SAC_ERROR, code='invalid_length')
+
+
 class StrongPasswordValidator:
     """
     Validate that the password meets the enterprise security policy:

@@ -369,7 +369,7 @@ function compositeRenderFormLegacy(root, id, item, catalog, manufacturers, brand
             ${compositeFormInput('Unit', 'unit', item.unit || 'pcs', 'text', 'required maxlength="20"')}
             ${compositeFormInput('Unit Group', 'unit_group', item.unit_group)}
             ${compositeFormInput('Category', 'category', item.category)}
-            ${compositeFormInput('HSN Code', 'hsn_sac', item.hsn_sac, 'text', 'maxlength="10"')}
+            ${compositeFormInput('HSN Code', 'hsn_sac', item.hsn_sac, 'text', 'inputmode="numeric" maxlength="8"')}
             <label class="composite-field"><span>Tax Preference</span><select class="in" name="tax_preference">${[['taxable','Taxable'],['non_taxable','Non-Taxable'],['out_of_scope','Out of Scope'],['non_gst_supply','Non-GST Supply']].map(([value,label]) => `<option value="${value}" ${item.tax_preference === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
             <label class="composite-field"><span>Intra-state GST</span><select class="in" name="gst_rate">${[0,5,12,18,28,40].map(value => `<option value="${value}" ${compositeNumber(item.gst_rate) === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label>
             <label class="composite-field"><span>Inter-state GST</span><select class="in" name="inter_state_gst_rate">${[0,5,12,18,28,40].map(value => `<option value="${value}" ${compositeNumber(item.inter_state_gst_rate ?? item.gst_rate) === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label>
@@ -442,6 +442,27 @@ function compositeRenderFormLegacy(root, id, item, catalog, manufacturers, brand
       @media(max-width:700px) { .composite-fields { grid-template-columns:1fr; }.composite-section { padding:12px; }.composite-form-actions { position:sticky;bottom:0;padding:10px;background:var(--surface-glass-solid); } }
     </style>`;
   const form = root.querySelector('#composite-form');
+  form?.addEventListener('paste', event => {
+    const input = event.target.closest('[name="hsn_sac"]');
+    if (!input) return;
+    const pasted = (event.clipboardData || window.clipboardData).getData('text');
+    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const end = input.selectionEnd == null ? start : input.selectionEnd;
+    if (!/^\d+$/.test(pasted) || (input.value.slice(0, start) + pasted + input.value.slice(end)).length > 8) {
+      event.preventDefault();
+      window.toast?.('HSN code must contain a maximum of 8 digits.', 'err');
+    }
+  });
+  form?.addEventListener('beforeinput', event => {
+    const input = event.target.closest('[name="hsn_sac"]');
+    if (!input || !event.data) return;
+    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const end = input.selectionEnd == null ? start : input.selectionEnd;
+    if (!/^\d{0,8}$/.test(input.value.slice(0, start) + event.data + input.value.slice(end))) {
+      event.preventDefault();
+      window.toast?.('HSN code must contain a maximum of 8 digits.', 'err');
+    }
+  });
   const componentRows = rows.map(row => ({ item_id: row.item_id, quantity: row.quantity }));
   const tableBody = root.querySelector('#component-rows');
   form.addEventListener('input', () => { form.dataset.dirty = 'true'; });
@@ -587,7 +608,7 @@ function compositeRenderForm(root, id, item, catalog, manufacturers, brands, war
             ${formRow('SKU', 'sku', item.sku, 'text', 'maxlength="60"')}
             <div class="composite-form-row"><label for="ci-unit">Unit*</label><div class="composite-unit-group"><span>Unit</span><input class="in" id="ci-unit" name="unit" value="${esc(item.unit || 'nos')}" maxlength="20" required><input class="in" name="unit_group" aria-label="Unit group" value="${esc(item.unit_group || '')}" placeholder="Unit group"></div></div>
             <div class="composite-form-row"><span></span><label class="composite-check"><input name="returnable" type="checkbox" ${item.returnable !== false ? 'checked' : ''}> Returnable Item</label></div>
-            ${formRow('HSN Code', 'hsn_sac', item.hsn_sac, 'text', 'maxlength="10"')}
+            ${formRow('HSN Code', 'hsn_sac', item.hsn_sac, 'text', 'inputmode="numeric" maxlength="8"')}
             <div class="composite-form-row"><label for="ci-tax-preference">Tax Preference*</label><select class="in" id="ci-tax-preference" name="tax_preference">${[['taxable','Taxable'],['non_taxable','Non-Taxable'],['out_of_scope','Out of Scope'],['non_gst_supply','Non-GST Supply']].map(([value,label]) => `<option value="${value}" ${taxPreference === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
             <div class="composite-form-row"><label>Item Image</label><div class="composite-image-picker">${imagePreview}<input class="in" id="ci-image-file" type="file" accept="image/*" aria-label="Choose item image"><input type="hidden" name="image_data" value="${esc(imageData)}"></div></div>
           </section>
@@ -732,6 +753,27 @@ function compositeRenderForm(root, id, item, catalog, manufacturers, brands, war
 
   const form = root.querySelector('#composite-form');
   const tableBody = root.querySelector('#component-rows');
+  form.addEventListener('paste', event => {
+    const input = event.target.closest('[name="hsn_sac"]');
+    if (!input) return;
+    const pasted = (event.clipboardData || window.clipboardData).getData('text');
+    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const end = input.selectionEnd == null ? start : input.selectionEnd;
+    if (!/^\d+$/.test(pasted) || (input.value.slice(0, start) + pasted + input.value.slice(end)).length > 8) {
+      event.preventDefault();
+      window.toast?.('HSN code must contain a maximum of 8 digits.', 'err');
+    }
+  });
+  form.addEventListener('beforeinput', event => {
+    const input = event.target.closest('[name="hsn_sac"]');
+    if (!input || !event.data) return;
+    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const end = input.selectionEnd == null ? start : input.selectionEnd;
+    if (!/^\d{0,8}$/.test(input.value.slice(0, start) + event.data + input.value.slice(end))) {
+      event.preventDefault();
+      window.toast?.('HSN code must contain a maximum of 8 digits.', 'err');
+    }
+  });
   form.addEventListener('input', () => { form.dataset.dirty = 'true'; });
   form.addEventListener('change', () => { form.dataset.dirty = 'true'; });
   function drawComponents() {
