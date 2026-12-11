@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CONVOSIS Books</title>
+<link rel="icon" type="image/png" sizes="32x32" href="img/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="img/favicon-16x16.png">
+<link rel="icon" type="image/png" href="img/favicon.png">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<script>try{var a=JSON.parse(localStorage.getItem('convosis_appearance_v1')||'null');var m=(a&&a.mode)||'light';if(m==='auto')m=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',m)}catch(e){}</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/books/vendor/fontawesome/css/all.min.css?v=6.4.0">
+<link rel="stylesheet" href="css/glass.css?v=2.2.14">
+<link rel="stylesheet" href="css/app.css?v=2.4.29">
+</head>
+<body>
+
+<div id="wallpaper" class="wallpaper" aria-hidden="true"><div class="wp-image"></div><div class="wp-image"></div><div class="wp-dim"></div></div>
+
+<header id="top">
+  <button class="ib" id="burger" type="button" aria-label="Toggle navigation" title="Toggle Sidebar">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+
+  <a class="logo" href="#/home/dashboard">
+    <img src="img/convosis-logo.png" alt="Convosis">
+    <span class="app">Books</span>
+  </a>
+
+  <div id="gs">
+    <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+    <input id="q" type="search" placeholder="Search customers, vendors, invoices, bills, items…" aria-label="Global search" autocomplete="off">
+    <div class="pop" id="qr" role="listbox"></div>
+  </div>
+
+  <div class="sp"></div>
+
+  <button class="org" id="orgbtn" type="button" title="Organization Profile &amp; Settings" aria-label="Organization Profile &amp; Settings">
+    <span id="orgname">Convosis Technologies</span>
+    <small id="orgfy"></small>
+  </button>
+
+  <button class="theme-toggle-btn" id="themeToggleBtn" type="button" onclick="ThemeEngine.toggleMode()" title="Toggle Dark / Light Theme" aria-label="Toggle Dark / Light Theme">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+    <span>Dark Mode</span>
+  </button>
+
+  <div class="rel">
+    <button class="ib" id="notifBtn" type="button" aria-label="Notifications" title="Live Alerts &amp; Notifications">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+      <span class="notification-dot" id="notifDot"></span>
+    </button>
+    <div class="pop right notif-pop" id="notifPop">
+      <div class="notif-header">
+        <div class="notif-title-wrap">
+          <b class="notif-title">Live Notifications</b>
+          <span class="pastel-chip chip-rose" id="notifCountChip">0</span>
+        </div>
+        <button class="btn" id="markAllReadBtn" type="button">Mark All Read</button>
+      </div>
+      <div id="notifListContainer">
+        <div class="spin">Checking notifications…</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="rel">
+    <button class="plus" id="qc" type="button" aria-label="Quick create" aria-haspopup="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+      <span>Create</span>
+    </button>
+    <div class="pop right" id="qcm"></div>
+  </div>
+
+  <div class="rel user-menu-wrap" id="userMenuWrapper">
+    <button class="av" id="um" type="button" aria-label="User menu" aria-haspopup="true">A</button>
+    <div class="pop right user-dropdown" id="umm" role="menu">
+      <div class="user-card-header" id="userCardHeader">
+        <button type="button" id="btnCloseUserCard" aria-label="Close" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+        <div class="user-card-profile">
+          <div class="user-card-avatar-wrap">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="#ffffff"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+          </div>
+          <div class="user-card-meta">
+            <div id="userCardName">admin</div>
+            <div id="userCardEmail">admin@convosis.com</div>
+          </div>
+        </div>
+        <div class="user-card-ids">
+          <div class="user-card-id-row">
+            <span class="user-card-id-lbl">User ID:</span>
+            <span id="userCardUserId" class="user-card-id-val">-</span>
+          </div>
+          <div class="user-card-id-row">
+            <span class="user-card-id-lbl">Organization ID:</span>
+            <span id="userCardOrgId" class="user-card-id-val">-</span>
+          </div>
+        </div>
+      </div>
+      <div class="who" id="who"></div>
+      <div class="umm-divider"></div>
+      <button class="mi" id="btnChangeContactNav" type="button" onclick="closePops(); openChangeContactModal();">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+        <span>Change Email / Mobile</span>
+      </button>
+      <button class="mi" data-a="org" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M3 7v14M21 7v14M6 11h4M6 15h4M14 11h4M14 15h4M9 21v-4h6v4M7 3h10l2 4H5l2-4z"/></svg>
+        <span>Organization Settings</span>
+      </button>
+      <button class="mi" onclick="location.hash='#/settings/subscription-billing'" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
+        <span>Subscription &amp; Billing</span>
+      </button>
+      <button class="mi" onclick="location.hash='#/accountant/tenant-admin'" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+        <span>SaaS Tenant Administration</span>
+      </button>
+      <button class="mi" onclick="location.hash='#/developer/platform'" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span>API Developer Platform</span>
+      </button>
+      <button class="mi" onclick="location.hash='#/accountant/security-compliance'" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>Security &amp; Compliance</span>
+      </button>
+      <button class="mi" id="btnSuperAdminNav" onclick="location.hash='#/platform/super-admin'" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="3"/></svg>
+        <span>Super Admin Platform</span>
+      </button>
+      <button class="mi" onclick="ThemeEngine.openDrawer()" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Appearance &amp; Glass</span>
+      </button>
+      <div class="umm-divider"></div>
+      <button class="mi umm-logout" data-a="logout" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        <span>Sign Out</span>
+      </button>
+    </div>
+  </div>
+
+  <button class="ib settings-top-btn" id="btnTopSettings" type="button" aria-label="Settings" title="Settings" onclick="location.hash='#/settings/dashboard'">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"></circle>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+    </svg>
+  </button>
+</header>
+
+<nav id="side" aria-label="Main navigation"></nav>
+
+<main><div class="pg" id="pg"></div></main>
+
+<div id="modal-root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="js/theme.js?v=2.2.3"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="js/core.js?v=2.2.8"></script>
+<script src="js/forms.js?v=2.3.45"></script>
+<script src="js/dashboard.js?v=2.2.9"></script>
+<script src="js/pages.js?v=2.4.50"></script>
+<script src="js/settings.js?v=2.4.9"></script>
+<script src="js/pdfTemplates.js?v=1.1.7"></script>
+<script src="js/app.js?v=2.3.15"></script>
+<script src="js/chatbot.js?v=2.2.3"></script>
+</body>
+</html>

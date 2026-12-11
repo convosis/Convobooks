@@ -1,0 +1,47 @@
+version: 0.2
+
+env:
+  shell: bash
+
+phases:
+  pre_build:
+    commands:
+      - |
+        set -Eeuo pipefail
+        SOURCE_VERSION="${CODEBUILD_RESOLVED_SOURCE_VERSION:-}"
+        if [[ ! "$SOURCE_VERSION" =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+          echo "ERROR: CODEBUILD_RESOLVED_SOURCE_VERSION must be a full 40- or 64-character hexadecimal commit ID." >&2
+          exit 2
+        fi
+        IMAGE_TAG="$SOURCE_VERSION"
+        REPOSITORY_URI="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$IMAGE_REPO_NAME"
+        ECS_IMAGE_URI="$REPOSITORY_URI:$IMAGE_TAG"
+        export IMAGE_TAG REPOSITORY_URI ECS_IMAGE_URI
+      - echo Logging in to Amazon ECR...
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+
+  build:
+    commands:
+      - set -Eeuo pipefail
+      - echo Building the Docker image...
+      - docker build -t "$ECS_IMAGE_URI" .
+
+  post_build:
+    commands:
+      - set -Eeuo pipefail
+      - echo Pushing the Docker image...
+      - docker push "$ECS_IMAGE_URI"
+      - |
+        ECS_IMAGE_DIGEST_URI="$(docker image inspect --format='{{index .RepoDigests 0}}' "$ECS_IMAGE_URI")"
+        if [[ ! "$ECS_IMAGE_DIGEST_URI" =~ @sha256:[[:xdigit:]]{64}$ ]]; then
+          echo "ERROR: Docker did not report a pushed SHA-256 image digest." >&2
+          exit 2
+        fi
+        printf '[{"name":"web","imageUri":"%s"}]' "$ECS_IMAGE_DIGEST_URI" > imagedefinitions.json
+        printf '[{"name":"worker","imageUri":"%s"}]' "$ECS_IMAGE_DIGEST_URI" > imagedefinitions-worker.json
+        cat imagedefinitions.json imagedefinitions-worker.json
+
+artifacts:
+  files:
+    - imagedefinitions.json
+    - imagedefinitions-worker.json

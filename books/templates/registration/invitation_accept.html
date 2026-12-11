@@ -1,0 +1,50 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accept invitation | CONVOSIS Books</title>
+  <link rel="stylesheet" href="{% static 'books/css/glass.css' %}?v=2.2.0">
+  <link rel="stylesheet" href="{% static 'books/css/app.css' %}?v=2.2.0">
+  <style>
+    body { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+    .invitation-card { width: min(100%, 480px); padding: 28px; }
+    .invitation-card h1 { margin: 0 0 8px; }
+    .invitation-card p { color: var(--tx-muted, #64748b); }
+    .invitation-card .form-group { margin: 16px 0; }
+    .invitation-card .form-control { width: 100%; }
+    .invitation-error { color: #991b1b; padding: 12px; border-radius: 8px; background: #fef2f2; }
+  </style>
+</head>
+<body>
+  <main class="modal-box invitation-card">
+    <h1>Accept your invitation</h1>
+    {% if invitation %}
+      <p>You have been invited to join <strong>{{ invitation.organization.name }}</strong> as
+        <strong>{{ invitation.role_name }}</strong>.</p>
+    {% endif %}
+    {% if error %}<p class="invitation-error" role="alert">{{ error }}</p>{% endif %}
+    {% if can_accept %}
+      <form method="post">
+        {% csrf_token %}
+        {% if existing_account %}
+          <p>You are signed in with the invited account. Accepting will add this organization to your account.</p>
+          <button class="btn-primary" type="submit">Accept invitation</button>
+        {% else %}
+          <p>Create a password to finish setting up your account.</p>
+          <div class="form-group">
+            <label for="password">Password</label>
+            <input class="form-control" id="password" name="password" type="password" autocomplete="new-password" required>
+          </div>
+          <div class="form-group">
+            <label for="confirm_password">Confirm password</label>
+            <input class="form-control" id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+          </div>
+          <button class="btn-primary" type="submit">Create account and accept</button>
+        {% endif %}
+      </form>
+    {% endif %}
+  </main>
+</body>
+</html>

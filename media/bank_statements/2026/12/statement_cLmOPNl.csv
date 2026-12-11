@@ -1,0 +1,3 @@
+Txn Date,Particulars,UTR No,DR,CR
+2026-01-15,Customer payment,UTR-ONE,0.00,1200.00
+2026-01-16,Bank fee,FEE-ONE,25.00,0.00

@@ -1,0 +1,1244 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in / Sign up | CONVOSIS Books</title>
+<link rel="icon" type="image/png" sizes="32x32" href="{% static 'books/img/favicon-32x32.png' %}">
+<link rel="icon" type="image/png" sizes="16x16" href="{% static 'books/img/favicon-16x16.png' %}">
+<link rel="icon" type="image/png" href="{% static 'books/img/favicon.png' %}">
+<link rel="apple-touch-icon" href="{% static 'books/img/apple-touch-icon.png' %}">
+<script>try{var a=JSON.parse(localStorage.getItem('convosis_appearance_v1')||'null');var m=(a&&a.mode)||'light';if(m==='auto')m=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',m)}catch(e){}</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{% static 'books/css/glass.css' %}?v=2.2.0">
+<link rel="stylesheet" href="{% static 'books/css/app.css' %}?v=2.2.0">
+<style>
+.login-tab-switcher {
+  display: flex;
+  background: var(--surface-glass, rgba(0, 0, 0, 0.05));
+  border: 1px solid var(--bd-glass, rgba(255, 255, 255, 0.15));
+  border-radius: 12px;
+  padding: 4px;
+  gap: 4px;
+  margin-bottom: 22px;
+}
+.login-tab-btn {
+  flex: 1;
+  padding: 8px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--tx-muted, #64748b);
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.login-tab-btn.active {
+  background: var(--surface-glass-solid, #ffffff);
+  color: var(--tx, #0f172a);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+[data-theme="dark"] .login-tab-btn.active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.login-prefill-btn {
+  background: var(--surface-glass, rgba(0, 0, 0, 0.04));
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.12));
+  color: var(--accent, #2563eb);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+.login-prefill-btn:hover {
+  background: var(--accent, #2563eb);
+  color: #ffffff;
+  border-color: var(--accent, #2563eb);
+}
+.prefill-flash {
+  animation: fieldFlash 0.6s ease;
+}
+@keyframes fieldFlash {
+  0% { background-color: rgba(37, 99, 235, 0.25); }
+  100% { background-color: transparent; }
+}
+
+/* OTP Verification & Auth Styles */
+.otp-inputs-row {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin: 18px 0;
+}
+.otp-box {
+  width: 44px;
+  height: 52px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  border-radius: 10px;
+  border: 1.5px solid var(--bd, #cbd5e1);
+  background: var(--surface-glass-solid, #ffffff);
+  color: var(--tx, #0f172a);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  box-sizing: border-box;
+}
+.otp-box:focus {
+  border-color: var(--accent, #2563eb);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
+  transform: translateY(-1px);
+}
+[data-theme="dark"] .otp-box {
+  background: rgba(30, 41, 59, 0.7);
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+}
+.otp-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--tx-muted, #64748b);
+  margin-bottom: 20px;
+}
+.otp-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--accent, #2563eb);
+}
+.otp-resend-btn {
+  background: none;
+  border: none;
+  color: var(--accent, #2563eb);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  transition: opacity 0.2s;
+}
+.otp-resend-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  color: var(--tx-muted, #64748b);
+}
+.otp-badge-notice {
+  background: var(--surface-glass, rgba(37, 99, 235, 0.08));
+  border: 1px solid var(--bd-glass, rgba(37, 99, 235, 0.2));
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: var(--tx, #0f172a);
+  margin-bottom: 16px;
+  line-height: 1.5;
+  text-align: center;
+}
+.otp-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tx-muted, #64748b);
+  text-decoration: none;
+  cursor: pointer;
+  margin-top: 14px;
+  background: none;
+  border: none;
+  padding: 4px 8px;
+  transition: color 0.15s;
+}
+.otp-back-link:hover {
+  color: var(--accent, #2563eb);
+}
+.auth-msg-banner {
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  margin-bottom: 14px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+.auth-msg-banner.error {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+.auth-msg-banner.success {
+  background: #f0fdf4;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+}
+.pwd-rule-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tx-muted, #64748b);
+  transition: color 0.15s ease;
+}
+.pwd-rule-item.valid {
+  color: #16a34a !important;
+  font-weight: 600;
+}
+.pwd-rule-item.valid .pwd-rule-icon {
+  color: #16a34a;
+  font-weight: 700;
+}
+[data-theme="dark"] .pwd-rule-item.valid {
+  color: #4ade80 !important;
+}
+[data-theme="dark"] .pwd-rule-item.valid .pwd-rule-icon {
+  color: #4ade80;
+}
+</style>
+</head>
+<body class="login">
+
+<div id="wallpaper" class="wallpaper" aria-hidden="true"><div class="wp-image"></div><div class="wp-image"></div><div class="wp-dim"></div></div>
+
+<div class="login-top-actions">
+  <button class="theme-toggle-btn" id="themeToggleBtn" type="button" onclick="ThemeEngine.toggleMode()" title="Toggle Dark / Light Theme" aria-label="Toggle Dark / Light Theme">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+    <span>Theme</span>
+  </button>
+  <button class="icon-btn" type="button" title="Appearance &amp; Wallpaper" aria-label="Appearance &amp; Wallpaper" onclick="ThemeEngine.toggleDrawer()">
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="1.2"/><circle cx="17.5" cy="10.5" r="1.2"/><circle cx="8.5" cy="7.5" r="1.2"/><circle cx="6.5" cy="12.5" r="1.2"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4z"/></svg>
+  </button>
+</div>
+
+<div class="lcard">
+  <div class="login-brand-header">
+    <img src="{% static 'books/img/convosis-logo.png' %}" alt="Convosis" class="llogo">
+    <span class="app">Books</span>
+  </div>
+
+  <div class="login-tab-switcher" role="tablist">
+    <button type="button" class="login-tab-btn {% if tab != 'signup' %}active{% endif %}" id="tabBtnSignIn" role="tab" aria-selected="{% if tab != 'signup' %}true{% else %}false{% endif %}">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+      Sign In
+    </button>
+    <button type="button" class="login-tab-btn {% if tab == 'signup' %}active{% endif %}" id="tabBtnSignUp" role="tab" aria-selected="{% if tab == 'signup' %}true{% else %}false{% endif %}">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
+      Sign Up
+    </button>
+  </div>
+
+  <!-- SIGN IN PANE -->
+  <div id="paneSignIn" style="{% if tab == 'signup' %}display:none;{% else %}display:block;{% endif %}">
+    <div class="login-pane-header">
+      <h1 class="login-pane-title">Sign in to Workspace</h1>
+    </div>
+
+    {% if signin_error %}
+    <div class="lerr" role="alert">
+      <strong>Authentication failed:</strong> {{ signin_error }}
+    </div>
+    {% elif form.errors %}
+    <div class="lerr" role="alert">
+      <strong>Authentication failed:</strong> Incorrect username or password.
+    </div>
+    {% endif %}
+
+    <form method="post" action="{% url 'login' %}" id="formSignIn" novalidate>{% csrf_token %}
+      <input type="hidden" name="action" value="signin">
+      <input type="hidden" name="next" value="{{ next|default:'/' }}">
+
+      <div class="login-field-group">
+        <label for="id_username" class="login-label">Username</label>
+        <input class="login-input in" type="text" name="username" id="id_username" value="{% if request.COOKIES.convosis_last_user %}{{ request.COOKIES.convosis_last_user }}{% endif %}" placeholder="Enter username…" autocomplete="username" required>
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_password" class="login-label">Password</label>
+        <div class="login-password-wrapper">
+          <input class="login-input in" type="password" name="password" id="id_password" value="" placeholder="••••••••" autocomplete="current-password" required>
+          <button type="button" id="togglePasswordBtn" title="Show or hide password" aria-label="Toggle password visibility" class="login-password-toggle">
+            <svg id="eyeIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8s11 8 11 8s-4 8-11 8s-11-8-11-8"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;margin:-6px 0 16px;">
+        <button type="button" id="btnForgotPwdTrigger" style="background:none;border:none;padding:0;color:var(--accent,#2563eb);font-size:12.5px;font-weight:600;cursor:pointer;">Forgot Password?</button>
+      </div>
+
+      <button class="btn p login-btn-submit" id="submitLoginBtn" type="submit">
+        Sign in to Workspace
+      </button>
+    </form>
+  </div>
+
+  <!-- SIGN UP PANE -->
+  <div id="paneSignUp" style="{% if tab == 'signup' %}display:block;{% else %}display:none;{% endif %}">
+    <div class="login-pane-header">
+      <h1 class="login-pane-title">Create Your Account</h1>
+    </div>
+
+    {% if signup_error %}
+    <div class="lerr" role="alert">
+      <strong>Registration notice:</strong> {{ signup_error }}
+    </div>
+    {% endif %}
+    <div id="signupAlertBanner" class="auth-msg-banner error" style="display:none;" role="alert"></div>
+
+    <form method="post" action="{% url 'signup' %}" id="formSignUp" novalidate>{% csrf_token %}
+      <input type="hidden" name="action" value="signup">
+      <input type="hidden" name="next" value="{{ next|default:'/' }}">
+
+      <div class="login-field-group">
+        <label for="id_signup_name" class="login-label">Full Name</label>
+        <input class="login-input in" type="text" name="signup_name" id="id_signup_name" placeholder="e.g. John Doe" value="{{ signup_name|default:'' }}" autocomplete="name">
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_signup_org" class="login-label">Organization / Business Name</label>
+        <input class="login-input in" type="text" name="signup_org" id="id_signup_org" placeholder="e.g. Acme Global Corp" value="{{ signup_org|default:'' }}" autocomplete="organization">
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_signup_username" class="login-label">Choose Username<span class="rq">*</span></label>
+        <input class="login-input in" type="text" name="signup_username" id="id_signup_username" placeholder="Enter username…" required pattern="[A-Za-z0-9_]+" title="Username can contain only letters, numbers and underscores." value="{{ signup_username|default:'' }}" autocomplete="username">
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_signup_email" class="login-label">Work Email<span class="rq">*</span></label>
+        <input class="login-input in" type="email" name="signup_email" id="id_signup_email" placeholder="name@company.com" required value="{{ signup_email|default:'' }}" autocomplete="email">
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_signup_mobile" class="login-label">Mobile Number<span class="rq">*</span></label>
+        <input class="login-input in" type="tel" name="signup_mobile" id="id_signup_mobile" placeholder="e.g. +91 98765 43210" required value="{{ signup_mobile|default:'' }}" autocomplete="tel">
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_signup_password" class="login-label">Password<span class="rq">*</span></label>
+        <div class="login-password-wrapper">
+          <input class="login-input in" type="password" name="signup_password" id="id_signup_password" placeholder="e.g. Surya@123 (min 8 chars)" required autocomplete="new-password">
+          <button type="button" id="toggleSignupPasswordBtn" title="Show or hide password" aria-label="Toggle password visibility" class="login-password-toggle">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8s11 8 11 8s-4 8-11 8s-11-8-11-8"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+        <div class="pwd-strength-container" id="signupPwdStrength" style="display:none;margin-top:6px;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:11.5px;color:var(--tx-muted,#64748b);">
+            <span>Strength: <strong id="signupPwdStrengthLabel" style="font-weight:600;">Weak</strong></span>
+            <span id="signupPwdStrengthScore">0/5</span>
+          </div>
+          <div style="height:4px;background:var(--bd,#e2e8f0);border-radius:2px;overflow:hidden;margin-bottom:8px;">
+            <div id="signupPwdStrengthBar" style="height:100%;width:0%;background:#ef4444;transition:all 0.25s ease;"></div>
+          </div>
+          <div class="pwd-rules-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;font-size:11.5px;color:var(--tx-muted,#64748b);">
+            <div id="rule_signup_len" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> 8+ characters
+            </div>
+            <div id="rule_signup_case" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> Upper &amp; lowercase
+            </div>
+            <div id="rule_signup_num" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> At least 1 number
+            </div>
+            <div id="rule_signup_spec" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> Special char (@#$%)
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_signup_confirm_password" class="login-label">Confirm Password<span class="rq">*</span></label>
+        <div class="login-password-wrapper">
+          <input class="login-input in" type="password" name="signup_confirm_password" id="id_signup_confirm_password" placeholder="Re-enter password" required autocomplete="new-password">
+          <button type="button" id="toggleSignupConfirmPasswordBtn" title="Show or hide password" aria-label="Toggle password visibility" class="login-password-toggle">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8s11 8 11 8s-4 8-11 8s-11-8-11-8"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+        <div id="signupMatchNotice" style="display:none;font-size:11.5px;margin-top:4px;font-weight:500;"></div>
+      </div>
+
+      <button class="btn p login-btn-submit" id="submitSignupBtn" type="submit">
+        Create Account &amp; Verify Email
+      </button>
+    </form>
+  </div>
+
+  <!-- OTP VERIFICATION PANE -->
+  <div id="paneOtp" style="display:none;">
+    <div class="login-pane-header">
+      <h1 class="login-pane-title" id="otpPaneTitle">Verify Your Code</h1>
+    </div>
+
+    <div class="otp-badge-notice" id="otpTargetNotice">
+      We sent a 6-digit verification code to <strong id="otpMaskedTarget">your email</strong>.
+    </div>
+
+    <div id="otpAlertBanner" class="auth-msg-banner error" style="display:none;" role="alert"></div>
+    <div id="otpSuccessBanner" class="auth-msg-banner success" style="display:none;" role="status"></div>
+
+    <div class="otp-inputs-row" id="otpInputsRow">
+      <input type="text" class="otp-box in" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="0" autocomplete="one-time-code" aria-label="Digit 1">
+      <input type="text" class="otp-box in" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="1" aria-label="Digit 2">
+      <input type="text" class="otp-box in" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="2" aria-label="Digit 3">
+      <input type="text" class="otp-box in" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="3" aria-label="Digit 4">
+      <input type="text" class="otp-box in" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="4" aria-label="Digit 5">
+      <input type="text" class="otp-box in" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="5" aria-label="Digit 6">
+    </div>
+
+    <div class="otp-meta-row">
+      <span class="otp-timer" id="otpExpiryTimer">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        <span id="otpExpiryText">Expires in 05:00</span>
+      </span>
+      <button type="button" class="otp-resend-btn" id="btnResendOtp" disabled>
+        Resend code in <span id="resendCountdown">60</span>s
+      </button>
+    </div>
+
+    <button class="btn p login-btn-submit" id="btnVerifyOtp" type="button">
+      Verify &amp; Continue
+    </button>
+
+    <div style="text-align:center;">
+      <button type="button" class="otp-back-link" id="btnBackFromOtp">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+        <span>Back to sign in</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- FORGOT PASSWORD PANE -->
+  <div id="paneForgotPassword" style="display:none;">
+    <div class="login-pane-header">
+      <h1 class="login-pane-title">Reset Password</h1>
+    </div>
+
+    <p style="font-size:13px;color:var(--tx-muted,#64748b);margin:0 0 16px;line-height:1.5;">
+      Enter your registered email address and we'll send you a 6-digit verification code to reset your password.
+    </p>
+
+    <div id="forgotAlertBanner" class="auth-msg-banner error" style="display:none;" role="alert"></div>
+
+    <form id="formForgotPassword" novalidate>
+      <div class="login-field-group">
+        <label for="id_forgot_email" class="login-label">Registered Work Email</label>
+        <input class="login-input in" type="email" id="id_forgot_email" placeholder="name@company.com" autocomplete="email" required>
+      </div>
+
+      <button class="btn p login-btn-submit" id="submitForgotBtn" type="submit">
+        Send Verification Code
+      </button>
+
+      <div style="text-align:center;">
+        <button type="button" class="otp-back-link" id="btnBackFromForgot">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          <span>Back to Sign In</span>
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <!-- RESET PASSWORD PANE -->
+  <div id="paneResetPassword" style="display:none;">
+    <div class="login-pane-header">
+      <h1 class="login-pane-title">Create New Password</h1>
+    </div>
+
+    <p style="font-size:13px;color:var(--tx-muted,#64748b);margin:0 0 16px;line-height:1.5;">
+      Choose a secure new password for your account (minimum 8 characters with upper, lower, number, and special character).
+    </p>
+
+    <div id="resetAlertBanner" class="auth-msg-banner error" style="display:none;" role="alert"></div>
+
+    <form id="formResetPassword" novalidate>
+      <div class="login-field-group">
+        <label for="id_reset_new_password" class="login-label">New Password<span class="rq">*</span></label>
+        <div class="login-password-wrapper">
+          <input class="login-input in" type="password" id="id_reset_new_password" placeholder="e.g. Surya@123 (min 8 chars)" autocomplete="new-password" required>
+          <button type="button" id="toggleResetNewPasswordBtn" title="Show or hide password" aria-label="Toggle password visibility" class="login-password-toggle">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8s11 8 11 8s-4 8-11 8s-11-8-11-8"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+        <div class="pwd-strength-container" id="resetPwdStrength" style="display:none;margin-top:6px;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:11.5px;color:var(--tx-muted,#64748b);">
+            <span>Strength: <strong id="resetPwdStrengthLabel" style="font-weight:600;">Weak</strong></span>
+            <span id="resetPwdStrengthScore">0/5</span>
+          </div>
+          <div style="height:4px;background:var(--bd,#e2e8f0);border-radius:2px;overflow:hidden;margin-bottom:8px;">
+            <div id="resetPwdStrengthBar" style="height:100%;width:0%;background:#ef4444;transition:all 0.25s ease;"></div>
+          </div>
+          <div class="pwd-rules-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;font-size:11.5px;color:var(--tx-muted,#64748b);">
+            <div id="rule_reset_len" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> 8+ characters
+            </div>
+            <div id="rule_reset_case" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> Upper &amp; lowercase
+            </div>
+            <div id="rule_reset_num" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> At least 1 number
+            </div>
+            <div id="rule_reset_spec" class="pwd-rule-item">
+              <span class="pwd-rule-icon">○</span> Special char (@#$%)
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="login-field-group">
+        <label for="id_reset_confirm_password" class="login-label">Confirm New Password<span class="rq">*</span></label>
+        <div class="login-password-wrapper">
+          <input class="login-input in" type="password" id="id_reset_confirm_password" placeholder="Re-enter password" autocomplete="new-password" required>
+          <button type="button" id="toggleResetConfirmPasswordBtn" title="Show or hide password" aria-label="Toggle password visibility" class="login-password-toggle">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8s11 8 11 8s-4 8-11 8s-11-8-11-8"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+        <div id="resetMatchNotice" style="display:none;font-size:11.5px;margin-top:4px;font-weight:500;"></div>
+      </div>
+
+      <button class="btn p login-btn-submit" id="submitResetBtn" type="submit">
+        Update Password &amp; Sign In
+      </button>
+
+      <div style="text-align:center;">
+        <button type="button" class="otp-back-link" id="btnBackFromReset">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          <span>Cancel &amp; return to Sign In</span>
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script src="{% static 'books/js/theme.js' %}"></script>
+<script>
+(function() {
+  const tabSwitcher = document.querySelector('.login-tab-switcher');
+  const tabSignIn = document.getElementById('tabBtnSignIn');
+  const tabSignUp = document.getElementById('tabBtnSignUp');
+  const paneSignIn = document.getElementById('paneSignIn');
+  const paneSignUp = document.getElementById('paneSignUp');
+  const paneOtp = document.getElementById('paneOtp');
+  const paneForgot = document.getElementById('paneForgotPassword');
+  const paneReset = document.getElementById('paneResetPassword');
+
+  // OTP State tracking
+  const otpState = {
+    purpose: 'signup',
+    targetType: 'email',
+    targetValue: '',
+    maskedTarget: '',
+    token: ''
+  };
+
+  let resendInterval = null;
+  let expiryInterval = null;
+
+  function switchPane(target) {
+    // Hide all panes
+    [paneSignIn, paneSignUp, paneOtp, paneForgot, paneReset].forEach(p => {
+      if (p) p.style.display = 'none';
+    });
+
+    if (target === 'signin' || target === 'signup') {
+      if (tabSwitcher) tabSwitcher.style.display = 'flex';
+      if (target === 'signup') {
+        tabSignUp.classList.add('active');
+        tabSignUp.setAttribute('aria-selected', 'true');
+        tabSignIn.classList.remove('active');
+        tabSignIn.setAttribute('aria-selected', 'false');
+        paneSignUp.style.display = 'block';
+        const first = document.getElementById('id_signup_name');
+        if (first) first.focus();
+      } else {
+        tabSignIn.classList.add('active');
+        tabSignIn.setAttribute('aria-selected', 'true');
+        tabSignUp.classList.remove('active');
+        tabSignUp.setAttribute('aria-selected', 'false');
+        paneSignIn.style.display = 'block';
+        const first = document.getElementById('id_username');
+        if (first) first.focus();
+      }
+    } else {
+      // Secondary auth panes: hide the main tabs
+      if (tabSwitcher) tabSwitcher.style.display = 'none';
+      if (target === 'otp') {
+        paneOtp.style.display = 'block';
+        clearOtpBoxes();
+        focusFirstOtpBox();
+      } else if (target === 'forgot') {
+        paneForgot.style.display = 'block';
+        const em = document.getElementById('id_forgot_email');
+        if (em) em.focus();
+      } else if (target === 'reset') {
+        paneReset.style.display = 'block';
+        const pwd = document.getElementById('id_reset_new_password');
+        if (pwd) pwd.focus();
+      }
+    }
+  }
+
+  if (tabSignIn && tabSignUp) {
+    tabSignIn.addEventListener('click', () => switchPane('signin'));
+    tabSignUp.addEventListener('click', () => switchPane('signup'));
+  }
+
+  // Back buttons
+  const btnBackOtp = document.getElementById('btnBackFromOtp');
+  if (btnBackOtp) btnBackOtp.addEventListener('click', () => switchPane(otpState.purpose === 'signup' ? 'signup' : 'signin'));
+  const btnBackForgot = document.getElementById('btnBackFromForgot');
+  if (btnBackForgot) btnBackForgot.addEventListener('click', () => switchPane('signin'));
+  const btnBackReset = document.getElementById('btnBackFromReset');
+  if (btnBackReset) btnBackReset.addEventListener('click', () => switchPane('signin'));
+
+  // Trigger Forgot Password from Sign In
+  const btnForgotTrigger = document.getElementById('btnForgotPwdTrigger');
+  if (btnForgotTrigger) {
+    btnForgotTrigger.addEventListener('click', () => switchPane('forgot'));
+  }
+
+  // Password evaluation & strength indicator logic
+  function evaluatePassword(pwd) {
+    if (!pwd) return { hasLen: false, hasCase: false, hasNum: false, hasSpec: false, score: 0, isValid: false };
+    const hasLen = pwd.length >= 8;
+    const hasUpper = /[A-Z]/.test(pwd);
+    const hasLower = /[a-z]/.test(pwd);
+    const hasCase = hasUpper && hasLower;
+    const hasNum = /[0-9]/.test(pwd);
+    const hasSpec = /[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?~`]/.test(pwd);
+
+    let score = 0;
+    if (pwd.length >= 8) score++;
+    if (pwd.length >= 12) score++;
+    if (hasCase) score++;
+    if (hasNum) score++;
+    if (hasSpec) score++;
+
+    // Strict requirements: min 8 chars, >=1 upper, >=1 lower, >=1 number, >=1 special char
+    const isValid = hasLen && hasUpper && hasLower && hasNum && hasSpec;
+
+    return {
+      hasLen,
+      hasCase,
+      hasNum,
+      hasSpec,
+      score,
+      isValid
+    };
+  }
+
+  function updateStrengthUI(prefix, pwd) {
+    const container = document.getElementById(prefix + 'PwdStrength');
+    if (!container) return;
+    if (!pwd) {
+      container.style.display = 'none';
+      return;
+    }
+    container.style.display = 'block';
+    const res = evaluatePassword(pwd);
+
+    const bar = document.getElementById(prefix + 'PwdStrengthBar');
+    const label = document.getElementById(prefix + 'PwdStrengthLabel');
+    const scoreText = document.getElementById(prefix + 'PwdStrengthScore');
+
+    function setRule(ruleId, valid) {
+      const el = document.getElementById(ruleId);
+      if (!el) return;
+      if (valid) {
+        el.classList.add('valid');
+        const icon = el.querySelector('.pwd-rule-icon');
+        if (icon) icon.textContent = '✓';
+      } else {
+        el.classList.remove('valid');
+        const icon = el.querySelector('.pwd-rule-icon');
+        if (icon) icon.textContent = '○';
+      }
+    }
+
+    setRule('rule_' + prefix + '_len', res.hasLen);
+    setRule('rule_' + prefix + '_case', res.hasCase);
+    setRule('rule_' + prefix + '_num', res.hasNum);
+    setRule('rule_' + prefix + '_spec', res.hasSpec);
+
+    let percent = 0;
+    let color = '#ef4444';
+    let labelStr = 'Weak';
+
+    if (res.score <= 1) {
+      percent = 20; color = '#ef4444'; labelStr = 'Weak';
+    } else if (res.score === 2) {
+      percent = 40; color = '#f97316'; labelStr = 'Fair';
+    } else if (res.score === 3) {
+      percent = 60; color = '#eab308'; labelStr = 'Moderate';
+    } else if (res.score === 4) {
+      percent = 80; color = '#3b82f6'; labelStr = 'Good';
+    } else {
+      percent = 100; color = '#10b981'; labelStr = 'Strong';
+    }
+
+    if (bar) {
+      bar.style.width = percent + '%';
+      bar.style.backgroundColor = color;
+    }
+    if (label) {
+      label.textContent = labelStr;
+      label.style.color = color;
+    }
+    if (scoreText) {
+      scoreText.textContent = res.score + '/5';
+    }
+  }
+
+  function checkPasswordMatch(pwdId, confId, noticeId) {
+    const pwdEl = document.getElementById(pwdId);
+    const confEl = document.getElementById(confId);
+    const noticeEl = document.getElementById(noticeId);
+    if (!pwdEl || !confEl || !noticeEl) return;
+
+    const p = pwdEl.value;
+    const c = confEl.value;
+
+    if (!c) {
+      noticeEl.style.display = 'none';
+      return;
+    }
+    noticeEl.style.display = 'block';
+    if (p === c) {
+      noticeEl.style.color = '#16a34a';
+      noticeEl.textContent = '✓ Passwords match';
+    } else {
+      noticeEl.style.color = '#dc2626';
+      noticeEl.textContent = '✗ Passwords do not match';
+    }
+  }
+
+  // Password visibility toggles
+  function wirePasswordToggle(toggleBtnId, inputId) {
+    const btn = document.getElementById(toggleBtnId);
+    const inp = document.getElementById(inputId);
+    if (!btn || !inp) return;
+    btn.addEventListener('click', e => {
+      e.preventDefault();
+      const isPass = inp.type === 'password';
+      inp.type = isPass ? 'text' : 'password';
+      btn.innerHTML = isPass
+        ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>'
+        : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8s11 8 11 8s-4 8-11 8s-11-8-11-8"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+    });
+  }
+
+  wirePasswordToggle('togglePasswordBtn', 'id_password');
+  wirePasswordToggle('toggleSignupPasswordBtn', 'id_signup_password');
+  wirePasswordToggle('toggleSignupConfirmPasswordBtn', 'id_signup_confirm_password');
+  wirePasswordToggle('toggleResetNewPasswordBtn', 'id_reset_new_password');
+  wirePasswordToggle('toggleResetConfirmPasswordBtn', 'id_reset_confirm_password');
+
+  // Input listeners for real-time validation
+  const signupPwdInp = document.getElementById('id_signup_password');
+  const signupConfInp = document.getElementById('id_signup_confirm_password');
+  if (signupPwdInp) {
+    signupPwdInp.addEventListener('input', () => {
+      updateStrengthUI('signup', signupPwdInp.value);
+      checkPasswordMatch('id_signup_password', 'id_signup_confirm_password', 'signupMatchNotice');
+    });
+  }
+  if (signupConfInp) {
+    signupConfInp.addEventListener('input', () => {
+      checkPasswordMatch('id_signup_password', 'id_signup_confirm_password', 'signupMatchNotice');
+    });
+  }
+
+  const resetPwdInp = document.getElementById('id_reset_new_password');
+  const resetConfInp = document.getElementById('id_reset_confirm_password');
+  if (resetPwdInp) {
+    resetPwdInp.addEventListener('input', () => {
+      updateStrengthUI('reset', resetPwdInp.value);
+      checkPasswordMatch('id_reset_new_password', 'id_reset_confirm_password', 'resetMatchNotice');
+    });
+  }
+  if (resetConfInp) {
+    resetConfInp.addEventListener('input', () => {
+      checkPasswordMatch('id_reset_new_password', 'id_reset_confirm_password', 'resetMatchNotice');
+    });
+  }
+
+  // --- OTP 6-DIGIT INPUT CONTROLLER ---
+  const otpBoxes = Array.from(document.querySelectorAll('.otp-box'));
+  const otpAlertBanner = document.getElementById('otpAlertBanner');
+  const otpSuccessBanner = document.getElementById('otpSuccessBanner');
+  const btnVerifyOtp = document.getElementById('btnVerifyOtp');
+  const btnResendOtp = document.getElementById('btnResendOtp');
+  const resendCountdown = document.getElementById('resendCountdown');
+  const otpExpiryText = document.getElementById('otpExpiryText');
+
+  function clearOtpBoxes() {
+    otpBoxes.forEach(b => { b.value = ''; });
+    hideOtpBanners();
+  }
+
+  function focusFirstOtpBox() {
+    if (otpBoxes[0]) setTimeout(() => otpBoxes[0].focus(), 50);
+  }
+
+  function getOtpValue() {
+    return otpBoxes.map(b => b.value.trim()).join('');
+  }
+
+  function showOtpAlert(msg) {
+    if (otpAlertBanner) {
+      otpAlertBanner.textContent = msg;
+      otpAlertBanner.style.display = 'block';
+    }
+    if (otpSuccessBanner) otpSuccessBanner.style.display = 'none';
+  }
+
+  function showOtpSuccess(msg) {
+    if (otpSuccessBanner) {
+      otpSuccessBanner.textContent = msg;
+      otpSuccessBanner.style.display = 'block';
+    }
+    if (otpAlertBanner) otpAlertBanner.style.display = 'none';
+  }
+
+  function hideOtpBanners() {
+    if (otpAlertBanner) otpAlertBanner.style.display = 'none';
+    if (otpSuccessBanner) otpSuccessBanner.style.display = 'none';
+  }
+
+  otpBoxes.forEach((box, idx) => {
+    box.addEventListener('input', (e) => {
+      hideOtpBanners();
+      const val = box.value.replace(/\D/g, '');
+      box.value = val ? val[val.length - 1] : '';
+      if (box.value && idx < otpBoxes.length - 1) {
+        otpBoxes[idx + 1].focus();
+        otpBoxes[idx + 1].select();
+      }
+    });
+
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace') {
+        if (!box.value && idx > 0) {
+          e.preventDefault();
+          otpBoxes[idx - 1].focus();
+          otpBoxes[idx - 1].value = '';
+        }
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        e.preventDefault();
+        otpBoxes[idx - 1].focus();
+      } else if (e.key === 'ArrowRight' && idx < otpBoxes.length - 1) {
+        e.preventDefault();
+        otpBoxes[idx + 1].focus();
+      }
+    });
+
+    box.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const pasted = (e.clipboardData || window.clipboardData).getData('text');
+      const digits = pasted.replace(/\D/g, '').slice(0, 6);
+      if (digits) {
+        for (let i = 0; i < otpBoxes.length; i++) {
+          otpBoxes[i].value = digits[i] || '';
+        }
+        const nextIdx = Math.min(digits.length, otpBoxes.length - 1);
+        otpBoxes[nextIdx].focus();
+      }
+    });
+  });
+
+  // Countdown Timers
+  function startResendCountdown(seconds = 60) {
+    clearInterval(resendInterval);
+    let remaining = seconds;
+    btnResendOtp.disabled = true;
+    resendCountdown.textContent = remaining;
+    btnResendOtp.innerHTML = 'Resend code in <span id="resendCountdown">' + remaining + '</span>s';
+
+    resendInterval = setInterval(() => {
+      remaining -= 1;
+      const el = document.getElementById('resendCountdown');
+      if (el) el.textContent = remaining;
+      if (remaining <= 0) {
+        clearInterval(resendInterval);
+        btnResendOtp.disabled = false;
+        btnResendOtp.textContent = 'Resend code';
+      }
+    }, 1000);
+  }
+
+  function startExpiryCountdown(seconds = 300) {
+    clearInterval(expiryInterval);
+    let remaining = seconds;
+    function format(s) {
+      const m = Math.floor(s / 60);
+      const sec = s % 60;
+      return (m < 10 ? '0' : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+    }
+    otpExpiryText.textContent = 'Expires in ' + format(remaining);
+
+    expiryInterval = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(expiryInterval);
+        otpExpiryText.textContent = 'Code expired';
+        showOtpAlert('The verification code has expired. Please request a new code.');
+      } else {
+        otpExpiryText.textContent = 'Expires in ' + format(remaining);
+      }
+    }, 1000);
+  }
+
+  function getCsrfToken() {
+    const el = document.querySelector('input[name="csrfmiddlewaretoken"]');
+    if (el) return el.value;
+    const cookie = document.cookie.split('; ').find(row => row.startsWith('csrftoken='));
+    return cookie ? cookie.split('=')[1] : '';
+  }
+
+  // --- FORGOT PASSWORD SUBMISSION ---
+  const formForgot = document.getElementById('formForgotPassword');
+  const forgotAlertBanner = document.getElementById('forgotAlertBanner');
+  const submitForgotBtn = document.getElementById('submitForgotBtn');
+
+  if (formForgot) {
+    formForgot.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('id_forgot_email').value.trim();
+      if (!email || !email.includes('@')) {
+        forgotAlertBanner.textContent = 'Please enter a valid registered work email.';
+        forgotAlertBanner.style.display = 'block';
+        return;
+      }
+      forgotAlertBanner.style.display = 'none';
+      submitForgotBtn.disabled = true;
+      submitForgotBtn.textContent = 'Sending code…';
+
+      try {
+        const resp = await fetch('/api/auth/forgot-password/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+          body: JSON.stringify({ email })
+        });
+        const data = await resp.json();
+        if (resp.ok && data.status === 'ok') {
+          otpState.purpose = 'forgot_password';
+          otpState.targetType = 'email';
+          otpState.targetValue = email;
+          otpState.maskedTarget = data.masked_target || email;
+
+          document.getElementById('otpPaneTitle').textContent = 'Verify Password Reset';
+          document.getElementById('otpMaskedTarget').textContent = otpState.maskedTarget;
+
+          switchPane('otp');
+          startResendCountdown(data.cooldown_seconds || 60);
+          startExpiryCountdown(300);
+        } else {
+          forgotAlertBanner.textContent = data.message || data.error || 'Unable to send reset code.';
+          forgotAlertBanner.style.display = 'block';
+        }
+      } catch (err) {
+        forgotAlertBanner.textContent = 'Network error while contacting authentication service.';
+        forgotAlertBanner.style.display = 'block';
+      } finally {
+        submitForgotBtn.disabled = false;
+        submitForgotBtn.textContent = 'Send Verification Code';
+      }
+    });
+  }
+
+  // --- SIGNUP SUBMISSION WITH EMAIL OTP ---
+  const formSignUp = document.getElementById('formSignUp');
+  const submitSignupBtn = document.getElementById('submitSignupBtn');
+  const signupAlertBanner = document.getElementById('signupAlertBanner');
+
+  if (formSignUp) {
+    formSignUp.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (signupAlertBanner) signupAlertBanner.style.display = 'none';
+
+      const email = document.getElementById('id_signup_email').value.trim();
+      const username = document.getElementById('id_signup_username').value.trim();
+      const mobile = document.getElementById('id_signup_mobile').value.trim();
+      const pass = document.getElementById('id_signup_password').value;
+      const conf = document.getElementById('id_signup_confirm_password').value;
+      const name = document.getElementById('id_signup_name').value.trim();
+      const org = document.getElementById('id_signup_org').value.trim();
+
+      if (!/^[A-Za-z0-9_]+$/.test(username)) {
+        signupAlertBanner.textContent = 'Username can contain only letters, numbers and underscores.';
+        signupAlertBanner.style.display = 'block';
+        return;
+      }
+      if (!mobile) {
+        signupAlertBanner.textContent = 'Mobile Number is required.';
+        signupAlertBanner.style.display = 'block';
+        return;
+      }
+      if (!/^\+?[0-9][0-9 ()-]{6,24}[0-9]$/.test(mobile)) {
+        signupAlertBanner.textContent = 'Please enter a valid mobile number.';
+        signupAlertBanner.style.display = 'block';
+        return;
+      }
+      if (!email || !username || !pass) {
+        if (signupAlertBanner) {
+          signupAlertBanner.textContent = 'Please fill in all required fields.';
+          signupAlertBanner.style.display = 'block';
+        }
+        return;
+      }
+
+      const evalRes = evaluatePassword(pass);
+      if (!evalRes.isValid) {
+        if (signupAlertBanner) {
+          signupAlertBanner.textContent = 'Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character (e.g. Surya@123).';
+          signupAlertBanner.style.display = 'block';
+        }
+        return;
+      }
+
+      if (pass !== conf) {
+        if (signupAlertBanner) {
+          signupAlertBanner.textContent = 'Passwords do not match.';
+          signupAlertBanner.style.display = 'block';
+        }
+        return;
+      }
+
+      submitSignupBtn.disabled = true;
+      submitSignupBtn.textContent = 'Creating account…';
+
+      try {
+        const resp = await fetch('/api/auth/register-with-otp/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+          body: JSON.stringify({
+            username, email, mobile, password: pass, confirm_password: conf,
+            name, org_name: org
+          })
+        });
+        const data = await resp.json();
+        if (resp.ok && data.status === 'ok') {
+          otpState.purpose = 'signup';
+          otpState.targetType = 'email';
+          otpState.targetValue = email;
+          otpState.maskedTarget = data.masked_target || email;
+
+          document.getElementById('otpPaneTitle').textContent = 'Verify Your Email';
+          document.getElementById('otpMaskedTarget').textContent = otpState.maskedTarget;
+
+          switchPane('otp');
+          startResendCountdown(data.cooldown_seconds || 60);
+          startExpiryCountdown(data.expires_in_seconds || 300);
+        } else {
+          if (signupAlertBanner) {
+            signupAlertBanner.textContent = data.message || data.error || 'Registration failed.';
+            signupAlertBanner.style.display = 'block';
+          }
+        }
+      } catch (err) {
+        if (signupAlertBanner) {
+          signupAlertBanner.textContent = 'Network or server communication error. Please try again.';
+          signupAlertBanner.style.display = 'block';
+        }
+      } finally {
+        submitSignupBtn.disabled = false;
+        submitSignupBtn.textContent = 'Create Account & Verify Email';
+      }
+    });
+  }
+
+  // --- RESEND OTP BUTTON ---
+  if (btnResendOtp) {
+    btnResendOtp.addEventListener('click', async () => {
+      btnResendOtp.disabled = true;
+      try {
+        const resp = await fetch('/api/auth/otp/resend/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+          body: JSON.stringify({
+            target_type: otpState.targetType,
+            target_value: otpState.targetValue,
+            purpose: otpState.purpose
+          })
+        });
+        const data = await resp.json();
+        if (resp.ok && data.status === 'ok') {
+          showOtpSuccess('A new verification code has been dispatched.');
+          startResendCountdown(data.cooldown_seconds || 60);
+          startExpiryCountdown(300);
+          clearOtpBoxes();
+          focusFirstOtpBox();
+        } else {
+          showOtpAlert(data.message || data.error || 'Failed to resend code.');
+          btnResendOtp.disabled = false;
+        }
+      } catch (err) {
+        showOtpAlert('Network error while requesting verification code.');
+        btnResendOtp.disabled = false;
+      }
+    });
+  }
+
+  // --- VERIFY OTP BUTTON ---
+  if (btnVerifyOtp) {
+    btnVerifyOtp.addEventListener('click', async () => {
+      const code = getOtpValue();
+      if (code.length !== 6) {
+        showOtpAlert('Please enter the complete 6-digit verification code.');
+        return;
+      }
+      hideOtpBanners();
+      btnVerifyOtp.disabled = true;
+      btnVerifyOtp.textContent = 'Verifying…';
+
+      try {
+        const resp = await fetch('/api/auth/otp/verify/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+          body: JSON.stringify({
+            target_value: otpState.targetValue,
+            purpose: otpState.purpose,
+            otp: code
+          })
+        });
+        const data = await resp.json();
+        if (resp.ok && data.status === 'ok') {
+          if (otpState.purpose === 'signup') {
+            showOtpSuccess('Account verified and activated successfully! Redirecting…');
+            setTimeout(() => {
+              location.href = data.redirect || '/';
+            }, 1000);
+          } else if (otpState.purpose === 'forgot_password') {
+            otpState.token = data.reset_token || data.token;
+            switchPane('reset');
+          }
+        } else {
+          showOtpAlert(data.message || data.error || 'Invalid verification code.');
+        }
+      } catch (err) {
+        showOtpAlert('Failed to communicate with authentication server.');
+      } finally {
+        btnVerifyOtp.disabled = false;
+        btnVerifyOtp.textContent = 'Verify & Continue';
+      }
+    });
+  }
+
+  // --- RESET PASSWORD SUBMISSION ---
+  const formReset = document.getElementById('formResetPassword');
+  const resetAlertBanner = document.getElementById('resetAlertBanner');
+  const submitResetBtn = document.getElementById('submitResetBtn');
+
+  if (formReset) {
+    formReset.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const newPwd = document.getElementById('id_reset_new_password').value;
+      const confPwd = document.getElementById('id_reset_confirm_password').value;
+
+      if (!newPwd) {
+        resetAlertBanner.textContent = 'New password is required.';
+        resetAlertBanner.style.display = 'block';
+        return;
+      }
+      const evalReset = evaluatePassword(newPwd);
+      if (!evalReset.isValid) {
+        resetAlertBanner.textContent = 'Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character (e.g. Surya@123).';
+        resetAlertBanner.style.display = 'block';
+        return;
+      }
+      if (newPwd !== confPwd) {
+        resetAlertBanner.textContent = 'Passwords do not match.';
+        resetAlertBanner.style.display = 'block';
+        return;
+      }
+
+      resetAlertBanner.style.display = 'none';
+      submitResetBtn.disabled = true;
+      submitResetBtn.textContent = 'Updating password…';
+
+      try {
+        const resp = await fetch('/api/auth/reset-password/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+          body: JSON.stringify({
+            email: otpState.targetValue,
+            reset_token: otpState.token,
+            new_password: newPwd,
+            confirm_password: confPwd
+          })
+        });
+        const data = await resp.json();
+        if (resp.ok && data.status === 'ok') {
+          alert('Password reset successful! Please sign in with your new password.');
+          switchPane('signin');
+        } else {
+          resetAlertBanner.textContent = data.message || data.error || 'Failed to reset password.';
+          resetAlertBanner.style.display = 'block';
+        }
+      } catch (err) {
+        resetAlertBanner.textContent = 'Network error while attempting password reset.';
+        resetAlertBanner.style.display = 'block';
+      } finally {
+        submitResetBtn.disabled = false;
+        submitResetBtn.textContent = 'Update Password & Sign In';
+      }
+    });
+  }
+
+  // Remember Last User
+  const STORAGE_KEY_USER = 'convosis_last_login_username';
+  const userInput = document.getElementById('id_username');
+  if (userInput && !userInput.value) {
+    try {
+      const u = localStorage.getItem(STORAGE_KEY_USER);
+      if (u) userInput.value = u;
+    } catch(e) {}
+  }
+  const formSignIn = document.getElementById('formSignIn');
+  if (formSignIn) {
+    formSignIn.addEventListener('submit', () => {
+      if (userInput && userInput.value.trim()) {
+        try { localStorage.setItem(STORAGE_KEY_USER, userInput.value.trim()); } catch(e){}
+        document.cookie = 'convosis_last_user=' + encodeURIComponent(userInput.value.trim()) + '; path=/; max-age=2592000; SameSite=Lax';
+      }
+      const btn = document.getElementById('submitLoginBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="login-spinner"></span> Signing in to Workspace…';
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>
