@@ -4875,6 +4875,8 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
     }
     if (splitView) splitView.classList.add('has-selection');
     const d = curDoc;
+    const documentStatus = String(d.raw_status || d.status || '').toLowerCase();
+    const salesOrderCanConvert = ['confirmed', 'open', 'partially_invoiced'].includes(documentStatus);
     const posted = isRetainer ? (d.raw_status === 'sent' || d.raw_status === 'partial') : (d.raw_status === (inv ? 'sent' : 'open') || d.raw_status === 'partial');
     const attCount = (d.attachments ? d.attachments.length : (d.attachment_count || 0));
 
@@ -5123,7 +5125,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
             <button class="btn p" type="button" data-act="convert-inv" style="border-radius:6px;font-weight:600;padding:6px 14px;font-size:12px;cursor:pointer;">To Invoice</button>
           </div>
         </div>
-      ` : (isSO && d.status !== 'closed' && d.status !== 'void') ? `
+      ` : (isSO && salesOrderCanConvert) ? `
         <div class="whats-next-banner" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px 18px;margin:16px 24px 8px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#166534;">
             <span style="font-size:16px;">📦</span>

@@ -215,6 +215,39 @@ main:has(#pg .document-split-view) {
   }
 }
 
+/* Keep the original side-by-side document preview through desktop/tablet
+   zoom widths. The compact stacked presentation is reserved for phones. */
+@media (min-width: 641px) and (max-width: 900px) {
+  #pg:has(.document-split-view) .document-split-view {
+    flex-direction: row;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  #pg:has(.document-split-view) .document-split-view > .master-col,
+  #pg:has(.document-split-view) .document-split-view.has-selection > .master-col {
+    display: flex;
+    flex: 0 1 31%;
+    width: auto;
+    min-width: 280px;
+    max-width: 420px;
+    height: 100%;
+    min-height: 0;
+    border-right: 1px solid var(--bd-glass);
+    border-bottom: 0;
+  }
+
+  #pg:has(.document-split-view) .document-split-view.has-selection > .detail-col {
+    display: flex;
+    flex: 1 1 0;
+    width: auto;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+}
+
 @media print {
   main:has(#pg .document-split-view),
   #pg:has(.document-split-view),

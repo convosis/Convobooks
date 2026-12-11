@@ -39,3 +39,17 @@ test('mobile stacking retains both panes and printing is not clipped by screen s
   assert.match(frontendCss, /@media \(max-width:\s*900px\)[\s\S]*?\.document-split-view\.has-selection > \.master-col\s*\{[^}]*display:\s*flex/s);
   assert.match(frontendCss, /@media print[\s\S]*?overflow:\s*visible/s);
 });
+
+test('desktop and zoomed desktop widths retain horizontal document previews', () => {
+  assert.match(frontendCss, /@media \(min-width:\s*641px\) and \(max-width:\s*900px\)[\s\S]*?\.document-split-view\s*\{[^}]*flex-direction:\s*row/s);
+  assert.match(frontendCss, /@media \(min-width:\s*641px\) and \(max-width:\s*900px\)[\s\S]*?\.document-split-view\.has-selection > \.detail-col\s*\{[^}]*display:\s*flex/s);
+});
+
+test('Sales Order whats-next content is restricted to convertible statuses', async () => {
+  const pages = await readFile(new URL('../js/pages.js', import.meta.url), 'utf8');
+  const staticPages = await readFile(new URL('../../books/static/books/js/pages.js', import.meta.url), 'utf8');
+  for (const source of [pages, staticPages]) {
+    assert.match(source, /salesOrderCanConvert = \['confirmed', 'open', 'partially_invoiced'\]/);
+    assert.match(source, /isSO && salesOrderCanConvert/);
+  }
+});
