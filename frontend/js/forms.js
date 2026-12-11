@@ -740,18 +740,12 @@ const TdsEngine = {
     return `
       <div class="tds-controls-wrap" style="margin-bottom:14px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--bd-glass);border-radius:8px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <span style="font-size:12.5px;font-weight:600;color:var(--tx);">TDS Option</span>
-          <div style="display:flex;align-items:center;gap:12px;font-size:12px;">
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="none" ${mode === 'none' ? 'checked' : ''}> None
-            </label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="transaction" ${mode === 'transaction' ? 'checked' : ''}> Transaction-Level
-            </label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="line" ${mode === 'line' ? 'checked' : ''}> Line-Level
-            </label>
-          </div>
+          <label style="font-size:12.5px;font-weight:600;color:var(--tx);" for="${pfx}-tds-mode">TDS</label>
+          <select class="in ${pfx}-tds-mode" id="${pfx}-tds-mode" name="${pfx}_tds_mode" style="width:160px;font-size:12px;padding:4px 8px;">
+            <option value="none" ${mode === 'none' ? 'selected' : ''}>None</option>
+            <option value="transaction" ${mode === 'transaction' ? 'selected' : ''}>Transaction Level</option>
+            <option value="line" ${mode === 'line' ? 'selected' : ''}>Line Item Level</option>
+          </select>
         </div>
         <div class="${pfx}-tds-txn-box" style="display:${mode === 'transaction' ? 'flex' : 'none'};align-items:center;justify-content:space-between;padding-top:8px;border-top:1px dashed var(--bd-glass);">
           <select class="in ${pfx}-tds-rate-select" name="tds_tax_rate" style="width:230px;font-size:12px;padding:4px 8px;">
@@ -789,7 +783,7 @@ const TdsEngine = {
   },
 
   bindControls(form, pfx, tableEl, onRecalc) {
-    const getMode = () => form.querySelector(`input[name="${pfx}_tds_mode"]:checked`)?.value || 'none';
+    const getMode = () => form.querySelector(`select[name="${pfx}_tds_mode"]`)?.value || 'none';
     const syncControls = () => {
       const lineMode = getMode() === 'line';
       const txnBox = form.querySelector(`.${pfx}-tds-txn-box`);
@@ -808,12 +802,17 @@ const TdsEngine = {
         if (!lineMode) tableEl.querySelectorAll('.l-tds-amt').forEach(amt => { amt.style.display = 'none'; });
       }
     };
-    form.querySelectorAll(`input[name="${pfx}_tds_mode"]`).forEach(radio => {
-      radio.addEventListener('change', () => {
+    const modeSelect = form.querySelector(`select[name="${pfx}_tds_mode"]`);
+    if (modeSelect) modeSelect.addEventListener('change', () => {
         syncControls();
+        if (getMode() === 'none') {
+          const txnRate = form.querySelector(`.${pfx}-tds-rate-select`);
+          if (txnRate) txnRate.value = '0';
+          form.querySelectorAll('.l-tds-applicable').forEach(input => { input.checked = false; });
+          form.querySelectorAll('.l-tds').forEach(select => { select.value = '0'; });
+        }
         if (typeof onRecalc === 'function') onRecalc();
       });
-    });
 
     const txnSelect = form.querySelector(`.${pfx}-tds-rate-select`);
     if (txnSelect) {
@@ -5936,6 +5935,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
   const docTdsMode = r ? (r.tds_mode || 'none') : 'none';
   const docTdsRate = r ? num(r.tds_tax_rate || 0) : 0;
   const docTdsSection = r ? (r.tds_section || '') : '';
+  const docTcsRate = r ? num(r.tcs_rate || 0) : 0;
   const partyId = r.party_id || r.customer_id || r.vendor_id || r.customer || r.vendor || '';
   const due0 = r.due_date || r.delivery_date || '';
   const pendingFiles = [];
@@ -6048,6 +6048,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
             <div data-t-row="sgst"><span>SGST</span><b data-t="sgst">₹0.00</b></div>
             <div data-t-row="igst"><span>IGST</span><b data-t="igst">₹0.00</b></div>
             ${TdsEngine.renderTotalsSection('doc', docTdsMode, docTdsRate, docTdsSection)}
+            <div class="doc-tcs-summary" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><span style="font-size:12.5px;font-weight:600;color:var(--tx);">TCS</span><div style="display:flex;align-items:center;gap:10px;"><select class="in doc-tcs-rate-select" name="tcs_rate" style="width:180px;font-size:12px;padding:4px 8px;"><option value="0" ${docTcsRate === 0 ? 'selected' : ''}>None</option><option value="0.075" ${docTcsRate === 0.075 ? 'selected' : ''}>TCS [0.075%]</option><option value="0.1" ${docTcsRate === 0.1 ? 'selected' : ''}>TCS [0.1%]</option><option value="1" ${docTcsRate === 1 ? 'selected' : ''}>TCS [1%]</option><option value="2" ${docTcsRate === 2 ? 'selected' : ''}>TCS [2%]</option><option value="5" ${docTcsRate === 5 ? 'selected' : ''}>TCS [5%]</option></select><span class="doc-tcs-amt" style="font-weight:700;min-width:70px;text-align:right;">0.00</span></div></div>
             <div class="gt"><span>Total</span><b data-t="total">₹0.00</b></div>
           </div>
 
@@ -6101,7 +6102,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
     const calc = () => {
       const intra = norm(form.elements.place_of_supply.value) === norm(APP.org.state);
       const isTaxInclusive = ($('#doc-tax-pricing', form)?.value === 'tax_inclusive');
-      const tdsMode = form.querySelector('input[name="doc_tds_mode"]:checked')?.value || 'none';
+      const tdsMode = form.querySelector('select[name="doc_tds_mode"]')?.value || 'none';
       const t = { sub: 0, cgst: 0, sgst: 0, igst: 0 };
       let totalLineTds = 0;
       let eligibleTdsBase = 0;
@@ -6174,7 +6175,11 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
         if (txnAmtEl) txnAmtEl.textContent = `- ${inr(finalTdsDeduction).replace('₹', '').trim()}`;
       }
 
-      const totalGrand = Math.max(0, Math.round((t.sub + t.cgst + t.sgst + t.igst - finalTdsDeduction) * 100) / 100);
+      const tcsRate = num(form.querySelector('.doc-tcs-rate-select')?.value) || 0;
+      const tcsAmount = Math.round((eligibleTdsBase * (tcsRate / 100)) * 100) / 100;
+      const tcsAmtEl = form.querySelector('.doc-tcs-amt');
+      if (tcsAmtEl) tcsAmtEl.textContent = inr(tcsAmount);
+      const totalGrand = Math.max(0, Math.round((t.sub + t.cgst + t.sgst + t.igst + tcsAmount - finalTdsDeduction) * 100) / 100);
 
       $$('[data-t]', form).forEach(el => {
         const k = el.dataset.t;
@@ -6386,11 +6391,13 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
         d.tax_pricing_type = (form.elements.tax_pricing_type ? form.elements.tax_pricing_type.value : 'tax_exclusive') || 'tax_exclusive';
         d.customer_type = (form.elements.customer_type ? form.elements.customer_type.value : (inv ? 'b2b' : 'registered')) || (inv ? 'b2b' : 'registered');
         d.is_tax_inclusive = (d.tax_pricing_type === 'tax_inclusive');
-        const docMode = form.querySelector('input[name="doc_tds_mode"]:checked')?.value || 'none';
+        const docMode = form.querySelector('select[name="doc_tds_mode"]')?.value || 'none';
         const txnTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.doc-tds-rate-select'));
         d.tds_mode = docMode;
         d.tds_tax_rate = (docMode === 'transaction') ? txnTdsConfig.rate : 0;
         d.tds_section = (docMode === 'transaction') ? txnTdsConfig.section : '';
+        d.tcs_mode = (num(form.querySelector('.doc-tcs-rate-select')?.value) || 0) > 0 ? 'transaction' : 'none';
+        d.tcs_rate = num(form.querySelector('.doc-tcs-rate-select')?.value) || 0;
         d.lines = $$('tr.ln', form).map(tr => {
           const discVal = num($('.l-disc', tr).value) || 0;
           const discType = $('.l-disc-type', tr)?.value || 'percent';
@@ -6477,6 +6484,7 @@ async function docForm(kind, id, targetEl, onDone, extraOpts = {}) {
     });
 
     TdsEngine.bindControls(form, 'doc', tb.closest('table'), calc);
+    form.querySelector('.doc-tcs-rate-select')?.addEventListener('change', calc);
     if (!due0) setDue();
     calc();
     return;
@@ -13369,7 +13377,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
               </div>
               <div style="display:flex;align-items:center;gap:10px;">
                 <select class="in" id="rec-tcs-tax" name="tcs_tax" style="width:130px;font-size:12.5px;border-radius:6px;">
-                  <option value="0">Select a Tax</option>
+                  <option value="0">None</option>
                   <option value="0.075" ${rTcs === 0.075 ? 'selected' : ''}>TCS [0.075%]</option>
                   <option value="0.1" ${rTcs === 0.1 ? 'selected' : ''}>TCS [0.1%]</option>
                   <option value="1" ${rTcs === 1 ? 'selected' : ''}>TCS [1%]</option>
@@ -13534,7 +13542,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     let totalRowDiscount = 0;
     let totalLineTds = 0;
     let eligibleTdsBase = 0;
-    const tdsMode = form.querySelector('input[name="rec_tds_mode"]:checked')?.value || 'none';
+    const tdsMode = form.querySelector('select[name="rec_tds_mode"]')?.value || 'none';
     const discPct = num($('#rec-discount-pct', form)?.value) || 0;
 
     $$('.ln-rec', tbody).forEach(tr => {
@@ -13929,7 +13937,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
     }
 
     const totals = calcRecTotals();
-    const tdsMode = form.querySelector('input[name="rec_tds_mode"]:checked')?.value || 'none';
+    const tdsMode = form.querySelector('select[name="rec_tds_mode"]')?.value || 'none';
     const txnTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.rec-tds-rate-select'));
 
     const payload = {
@@ -15532,7 +15540,7 @@ ${renderStockQuantityCell(l, items, whList)}
               </div>
               <div style="display:flex;align-items:center;gap:10px;">
                 <select class="in" id="q-tds-tax" name="tds_tcs_tax" style="width:150px;">
-                  <option value="0">Select a Tax</option>
+                  <option value="0">None</option>
                   <option value="1" ${qTdsTax === 1 ? 'selected' : ''}>1%</option>
                   <option value="2" ${qTdsTax === 2 ? 'selected' : ''}>2%</option>
                   <option value="5" ${qTdsTax === 5 ? 'selected' : ''}>5%</option>
@@ -15817,7 +15825,7 @@ ${renderStockQuantityCell(l, items, whList)}
     let totalLineTds = 0;
     let eligibleTdsBase = 0;
     const taxType = form.querySelector('input[name="tax_type"]:checked')?.value || 'tds';
-    const tdsMode = form.querySelector('input[name="q_tds_mode"]:checked')?.value || 'none';
+    const tdsMode = form.querySelector('select[name="q_tds_mode"]')?.value || 'none';
     const tdsTable = tbody.closest('table');
 
     $$('.ln-quote', tbody).forEach(tr => {
@@ -15896,7 +15904,8 @@ ${renderStockQuantityCell(l, items, whList)}
       });
       if (!lineMode) tdsTable.querySelectorAll('.l-tds-amt').forEach(amount => { amount.style.display = 'none'; });
     }
-    form.querySelectorAll('input[name="q_tds_mode"]').forEach(radio => { radio.disabled = taxType !== 'tds'; });
+    const qTdsMode = form.querySelector('select[name="q_tds_mode"]');
+    if (qTdsMode) qTdsMode.disabled = taxType !== 'tds';
     const legacyTaxRow = $('#q-legacy-tax-row', form);
     if (legacyTaxRow) legacyTaxRow.style.display = taxType === 'tcs' ? 'flex' : 'none';
     const lineTdsTotal = form.querySelector('.q-tds-line-amt');
@@ -16264,7 +16273,7 @@ ${renderStockQuantityCell(l, items, whList)}
     const totals = calcQuote();
     const custObj = parties.find(p => String(p.id) === String(custId));
     const taxType = form.querySelector('input[name="tax_type"]:checked')?.value || 'tds';
-    const selectedTdsMode = form.querySelector('input[name="q_tds_mode"]:checked')?.value || 'none';
+    const selectedTdsMode = form.querySelector('select[name="q_tds_mode"]')?.value || 'none';
     const quoteTdsMode = taxType === 'tds' ? selectedTdsMode : 'none';
     const quoteTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.q-tds-rate-select'));
     const quoteTdsRate = quoteTdsMode === 'transaction' ? quoteTdsConfig.rate : 0;
@@ -16815,7 +16824,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
     let totalQty = 0;
     let totalLineTds = 0;
     let eligibleTdsBase = 0;
-    const tdsMode = form.querySelector('input[name="so_tds_mode"]:checked')?.value || 'none';
+    const tdsMode = form.querySelector('select[name="so_tds_mode"]')?.value || 'none';
 
     $$('.ln-so', tbody).forEach(tr => {
       const q = num($('.l-qty', tr).value) || 0;
@@ -17131,7 +17140,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
       return;
     }
 
-    const soTdsModeValue = form.querySelector('input[name="so_tds_mode"]:checked')?.value || 'none';
+    const soTdsModeValue = form.querySelector('select[name="so_tds_mode"]')?.value || 'none';
     const soTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.so-tds-rate-select'));
     const payload = {
       ...soAddrMgr.getAddressPayload(),
@@ -17637,7 +17646,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
     let totalQty = 0;
     let totalLineTds = 0;
     let eligibleTdsBase = 0;
-    const tdsMode = form.querySelector('input[name="bill_tds_mode"]:checked')?.value || 'none';
+    const tdsMode = form.querySelector('select[name="bill_tds_mode"]')?.value || 'none';
 
     $$('.ln-bill', tbody).forEach(tr => {
       const q = num($('.l-qty', tr).value) || 0;
@@ -17921,7 +17930,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
       return;
     }
 
-    const billTdsModeValue = form.querySelector('input[name="bill_tds_mode"]:checked')?.value || 'none';
+    const billTdsModeValue = form.querySelector('select[name="bill_tds_mode"]')?.value || 'none';
     const billTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.bill-tds-rate-select'));
     const payload = {
       ...billAddrMgr.getAddressPayload(),
@@ -18356,7 +18365,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
     let totalQty = 0;
     let totalLineTds = 0;
     let eligibleTdsBase = 0;
-    const tdsMode = form.querySelector('input[name="po_tds_mode"]:checked')?.value || 'none';
+    const tdsMode = form.querySelector('select[name="po_tds_mode"]')?.value || 'none';
 
     $$('.ln-po', tbody).forEach(tr => {
       const q = num($('.l-qty', tr).value) || 0;
@@ -18667,7 +18676,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
       return;
     }
 
-    const poTdsModeValue = form.querySelector('input[name="po_tds_mode"]:checked')?.value || 'none';
+    const poTdsModeValue = form.querySelector('select[name="po_tds_mode"]')?.value || 'none';
     const poTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.po-tds-rate-select'));
     const payload = {
       ...poAddrMgr.getAddressPayload(),
@@ -19331,7 +19340,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
       totalLineTax += lineTax;
       const lineTdsConfig = TdsEngine.getLineTaxConfig(tr);
       if (lineTdsConfig.applicable) eligibleTdsBase += lineTaxable;
-      const lineTds = form.querySelector('input[name="inv_tds_mode"]:checked')?.value === 'line' &&
+      const lineTds = form.querySelector('select[name="inv_tds_mode"]')?.value === 'line' &&
         lineTdsConfig.applicable && lineTdsConfig.rate > 0
         ? r2(lineTaxable * lineTdsConfig.rate / 100)
         : 0;
@@ -19345,7 +19354,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
       $('.l-amt', tr).textContent = lineTot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     });
 
-    const tdsMode = form.querySelector('input[name="inv_tds_mode"]:checked')?.value || 'none';
+    const tdsMode = form.querySelector('select[name="inv_tds_mode"]')?.value || 'none';
     let finalTdsDeduction = 0;
     if (tdsMode === 'line') {
       finalTdsDeduction = totalLineTds;
@@ -19687,7 +19696,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
     }
 
     const totals = calcInvoice();
-    const invTdsModeValue = form.querySelector('input[name="inv_tds_mode"]:checked')?.value || 'none';
+    const invTdsModeValue = form.querySelector('select[name="inv_tds_mode"]')?.value || 'none';
     const invTdsConfig = TdsEngine.getSelectedTax(form.querySelector('.inv-tds-rate-select'));
 
     const payload = {
