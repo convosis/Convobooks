@@ -100,7 +100,7 @@ const ROUTES = {
   }),
   'sales/delivery-challans': r => listPage(r, LISTS['delivery-challans']),
   'sales/delivery-challans/new': () => challanModal(),
-  'sales/payments-received': r => paymentsReceivedPage(r),
+  'sales/payments-received': r => listPage(r, LISTS['payments-received']),
   'sales/payments-received/new': () => paymentForm('payments-received'),
   'sales/credit-notes': r => listPage(r, LISTS['credit-notes']),
   'sales/credit-notes/new': () => docForm('credit-notes'),
@@ -520,7 +520,8 @@ function route(restoreTop) {
         fn = r => docMasterDetail(r, sm, subAction);
       } else if (m === 'sales' && sm === 'payments-received') {
         if (subAction === 'new') fn = () => paymentForm('payments-received');
-        else fn = r => paymentsReceivedPage(r, subAction);
+        else if (/^\d+$/.test(subAction)) fn = () => paymentDetail('payments-received', subAction);
+        else fn = r => listPage(r, LISTS['payments-received']);
       } else if (m === 'purchases' && sm === 'expenses') {
         if (subAction === 'receipts') fn = r => expenseReceiptsInbox(r);
         else if (subAction.startsWith('edit/')) fn = () => expenseForm(subAction.split('edit/')[1]);

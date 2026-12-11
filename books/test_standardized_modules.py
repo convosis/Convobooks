@@ -47,6 +47,24 @@ class DeliveryChallanLayoutRegressionTests(SimpleTestCase):
         self.assertIn('max-width:1240px;width:100%;box-sizing:border-box;margin:0 auto;', challan_form)
 
 
+class SalesPurchaseRouteRegressionTests(SimpleTestCase):
+    def setUp(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent
+        self.app_js = (root / 'static' / 'books' / 'js' / 'app.js').read_text(encoding='utf-8')
+        self.forms_js = (root / 'static' / 'books' / 'js' / 'forms.js').read_text(encoding='utf-8')
+
+    def test_payments_received_route_uses_registered_list_renderer(self):
+        self.assertNotIn('paymentsReceivedPage', self.app_js)
+        self.assertIn("'sales/payments-received': r => listPage(r, LISTS['payments-received'])", self.app_js)
+        self.assertIn("else if (/^\\d+$/.test(subAction)) fn = () => paymentDetail('payments-received', subAction);", self.app_js)
+
+    def test_tds_loader_uses_authenticated_settings_endpoint_and_can_retry(self):
+        self.assertIn("api('settings/taxes/')", self.forms_js)
+        self.assertIn('this.configurationPromise = null;', self.forms_js)
+        self.assertIn('TDS configuration could not be loaded:', self.forms_js)
+
+
 class StandardizedModulesTestCase(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='std_user', email='std_user@example.com', password='password123')
