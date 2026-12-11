@@ -32,7 +32,7 @@ class ItemTableDiscountTestCase(TestCase):
             customer_type='business', organization=self.org, state='Kerala'
         )
         self.vendor = Vendor.objects.create(
-            name='Test Vendor', gstin='32BBBBB0000B1Z6', organization=self.org, state='Kerala'
+            name='Test Vendor', gstin='32BBBBB0000B1Z2', organization=self.org, state='Kerala'
         )
         self.item1 = Item.objects.create(
             name='Laptop', sku='SKU-LAPTOP-01', selling_price=Decimal('50000.00'), purchase_price=Decimal('40000.00'),
@@ -118,6 +118,7 @@ class ItemTableDiscountTestCase(TestCase):
         )
         self.assertEqual(invoice_response.status_code, 200, invoice_response.content)
         converted_invoice = Invoice.objects.get(pk=invoice_response.json()['invoice_id'])
+        self.assertEqual(converted_invoice.lines.get(row_type='item').account, income_account)
         self.assertEqual(converted_invoice.lines.get(row_type='item').reporting_tags, {
             'Location': location.pk, 'Project': project.pk
         })

@@ -11051,6 +11051,9 @@ class SalesOrderResource(Resource):
             )
             raw_lines = [{
                 'item': entry['line'].item,
+                'row_type': entry['line'].row_type,
+                'account': entry['line'].account,
+                'reporting_tags': entry['line'].reporting_tags,
                 'description': entry['line'].description,
                 'hsn_sac': entry['line'].hsn_sac,
                 'warehouse': entry['line'].warehouse,
