@@ -4226,6 +4226,47 @@ def post_journal_entry(date, entry_type, reference, notes, items, user=None, org
                     return existing_jrn
             raise
 
+
+@transaction.atomic
+def post_reversal_journal(original, *, date=None, entry_type='reversal', reference='', notes='', user=None):
+    """Create one linked, idempotent reversal for a posted journal.
+
+    The original journal and its lines are never deleted or mutated. A
+    repeated request returns the existing reversal and repairs the link if a
+    prior attempt committed the voucher before the relationship was saved.
+    """
+    original = Journal.objects.select_for_update().prefetch_related('items__account').get(
+        pk=original.pk,
+    )
+    if original.status != 'published':
+        raise ApiError(409, 'Only published journals can be reversed.')
+    reverse_date = date or timezone.localdate()
+    reference = reference or f'REV-{original.number}'
+    existing = Journal.objects.filter(
+        organization=original.organization,
+        entry_type=entry_type,
+        reference=reference,
+    ).first()
+    if existing:
+        if existing.reversed_from_id != original.pk:
+            existing.reversed_from = original
+            existing.save(update_fields=['reversed_from'])
+        return existing
+    items = [
+        (line.account, q2(line.credit), q2(line.debit),
+         line.description or f'Reversal of {original.number}')
+        for line in original.items.all()
+    ]
+    reversal = post_journal_entry(
+        reverse_date, entry_type, reference,
+        notes or f'Reversal of journal {original.number}', items, user,
+        org=original.organization, business_location=original.business_location,
+    )
+    if reversal and reversal.reversed_from_id != original.pk:
+        reversal.reversed_from = original
+        reversal.save(update_fields=['reversed_from'])
+    return reversal
+
 @transaction.atomic
 def post_fixed_asset_depreciation(asset, period_date, user=None):
     if not isinstance(period_date, date):
@@ -4566,13 +4607,10 @@ def post_invoice_void_journal(inv, user):
         organization=org, entry_type='invoice', reference=inv.number
     ).prefetch_related('items__account').first()
     if original_journal:
-        items = [
-            (line.account, line.credit, line.debit, f'Void {inv.number}: {line.description}')
-            for line in original_journal.items.all()
-        ]
-        return post_journal_entry(
-            inv.date, 'invoice_void', inv.number, f'Reversal of voided invoice {inv.number}',
-            items, user, org=org, business_location=inv.business_location,
+        return post_reversal_journal(
+            original_journal, date=inv.date, entry_type='invoice_void',
+            reference=inv.number,
+            notes=f'Reversal of voided invoice {inv.number}', user=user,
         )
 
     tcs_amt = getattr(inv, 'tcs_amount', Decimal('0.00')) or Decimal('0.00')
@@ -4692,13 +4730,10 @@ def post_bill_void_journal(bill, user):
         organization=org, entry_type='bill', reference=bill.number
     ).prefetch_related('items__account').first()
     if original_journal:
-        items = [
-            (line.account, line.credit, line.debit, f'Void {bill.number}: {line.description}')
-            for line in original_journal.items.all()
-        ]
-        return post_journal_entry(
-            bill.date, 'bill_void', bill.number, f'Reversal of voided bill {bill.number}',
-            items, user, org=org, business_location=bill.business_location,
+        return post_reversal_journal(
+            original_journal, date=bill.date, entry_type='bill_void',
+            reference=bill.number,
+            notes=f'Reversal of voided bill {bill.number}', user=user,
         )
 
     tds_amt = getattr(bill, 'tds_amount', Decimal('0.00')) or Decimal('0.00')
@@ -4827,6 +4862,67 @@ def post_payment_made_journal(pay, user):
         pay.date, 'payment_out', pay.number, f'Payment made {pay.number}',
         items, user, org=org, business_location=pay.business_location,
     )
+
+
+@transaction.atomic
+def void_payment(pay, user):
+    """Void a posted payment without deleting its journal or bank history."""
+    model = pay.__class__
+    pay = model.objects.select_for_update().get(pk=pay.pk, organization=pay.organization)
+    current_status = getattr(pay, 'status', 'paid')
+    if current_status in ('draft', 'void'):
+        raise ApiError(409, 'Only a posted payment can be voided.')
+    if pay.allocations.exists():
+        raise ApiError(409, 'Unapply this payment before voiding it so customer or vendor balances remain traceable.')
+    check_transaction_lock(pay.date, org=pay.organization, module='sales' if isinstance(pay, PaymentReceived) else 'purchases')
+    original_type = 'payment_in' if isinstance(pay, PaymentReceived) else 'payment_out'
+    original = Journal.objects.filter(
+        organization=pay.organization, entry_type=original_type, reference=pay.number,
+    ).first()
+    if not original:
+        raise ApiError(409, f'No posted journal was found for payment {pay.number}.')
+    post_reversal_journal(
+        original,
+        date=timezone.localdate(),
+        entry_type=f'{original_type}_void',
+        reference=pay.number,
+        notes=f'Void reversal of payment {pay.number}',
+        user=user,
+    )
+    if pay.bank_account:
+        amount = q2(pay.amount)
+        if isinstance(pay, PaymentReceived):
+            amount = q2(amount + getattr(pay, 'tax_amount', Z) - getattr(pay, 'bank_charges', Z))
+            pay.bank_account.current_balance -= amount
+            pay.bank_account.bank_balance -= amount
+            withdrawal, deposit = amount, Z
+        else:
+            pay.bank_account.current_balance += amount
+            pay.bank_account.bank_balance += amount
+            withdrawal, deposit = Z, amount
+        pay.bank_account.save(update_fields=['current_balance', 'bank_balance'])
+        BankTransaction.objects.create(
+            organization=pay.organization,
+            business_location=pay.business_location,
+            bank_account=pay.bank_account,
+            date=timezone.localdate(),
+            description=f'Void of payment {pay.number}',
+            reference=pay.reference or pay.number,
+            transaction_type='Payment Void',
+            payee=getattr(getattr(pay, 'customer', None), 'name', '') or getattr(getattr(pay, 'vendor', None), 'name', ''),
+            location=getattr(pay.business_location, 'name', '') or pay.bank_account.branch_name,
+            withdrawal=withdrawal,
+            deposit=deposit,
+            balance=pay.bank_account.current_balance,
+            status='categorized',
+            matched_entity_type='payment_void',
+            matched_entity_id=pay.pk,
+        )
+    if hasattr(pay, 'status'):
+        pay.status = 'void'
+        pay.save(update_fields=['status'])
+    log_audit(user, 'void', model.__name__, pay.number, f'Voided payment {pay.number}; original journal retained', org=pay.organization)
+    return pay
 
 @transaction.atomic
 def reverse_expense_bank_transaction(exp):

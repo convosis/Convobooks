@@ -6945,6 +6945,11 @@ class PaymentResource(Resource):
         return obj
 
     def destroy(self, obj):
+        if getattr(obj, 'status', 'paid') != 'draft':
+            raise ApiError(
+                409,
+                'Posted payments cannot be deleted because accounting history must be preserved. Use the Void or Refund workflow.',
+            )
         services.check_transaction_lock(
             obj.date, org=obj.organization,
             module='sales' if self.Model is PaymentReceived else 'purchases',
@@ -6967,8 +6972,7 @@ class PaymentResource(Resource):
                 obj.bank_account.save(update_fields=['current_balance', 'bank_balance'])
                 m_type = 'payment_received' if is_rec else 'payment_made'
                 BankTransaction.objects.filter(matched_entity_type=m_type, matched_entity_id=obj.pk).delete()
-            Journal.objects.filter(reference=obj.number).delete()
-            services.log_audit(getattr(obj, 'created_by', None), 'delete', self.Model.__name__, obj.number, f"Reversed/deleted payment {obj.number}")
+            services.log_audit(getattr(obj, 'created_by', None), 'delete', self.Model.__name__, obj.number, f"Deleted draft payment {obj.number}")
             obj.delete()
             for doc in affected_docs:
                 try:
@@ -6988,6 +6992,9 @@ class PaymentResource(Resource):
                     pass
 
     def action(self, request, obj, name):
+        if name in ('void', 'cancel'):
+            services.void_payment(obj, request.user)
+            return j({'status': 'void', 'payment': self.detail(obj)})
         if name != 'apply':
             raise ApiError(404, 'Unknown action.')
         self.allocate(obj, body(request).get('allocations'))
@@ -7706,6 +7713,11 @@ class PaymentReceivedResource(PaymentResource):
         return result
 
     def destroy(self, obj):
+        if getattr(obj, 'status', 'paid') != 'draft':
+            raise ApiError(
+                409,
+                'Posted payments cannot be deleted because accounting history must be preserved. Use the Void or Refund workflow.',
+            )
         services.check_transaction_lock(obj.date, org=obj.organization, module='accountant')
         if getattr(obj, 'draft_data', None):
             draft_lines = obj.draft_data.get('lines', [])
@@ -7722,7 +7734,7 @@ class PaymentReceivedResource(PaymentResource):
                 obj.reference,
                 obj.notes,
                 posting_items,
-                request.user,
+                obj.created_by,
                 org=obj.organization,
                 business_location=obj.business_location,
             )
@@ -7744,17 +7756,12 @@ class PaymentReceivedResource(PaymentResource):
                 organization=obj.organization, matched_entity_type='payment_received_refund',
                 matched_entity_id=obj.pk,
             ).delete()
-            Journal.objects.filter(organization=obj.organization, reference=obj.number).delete()
-            Journal.objects.filter(
-                organization=obj.organization, entry_type='payment_advance_apply',
-                reference__startswith=f'{obj.number}:',
-            ).delete()
             Attachment.objects.filter(
                 organization=obj.organization, entity_type='payment_received', entity_id=obj.pk
             ).delete()
             services.log_audit(
                 obj.created_by, 'delete', 'PaymentReceived', obj.number,
-                f'Reversed/deleted payment {obj.number}', org=obj.organization,
+                f'Deleted draft payment {obj.number}', org=obj.organization,
                 module='sales', submodule='payments_received',
             )
             obj.delete()
@@ -7766,6 +7773,9 @@ class PaymentReceivedResource(PaymentResource):
     def action(self, request, obj, name):
         if name in ('view-journal', 'journals', 'journal-entries'):
             return j({'status': 'ok', 'journals': services.get_document_journals(obj)})
+        if name in ('void', 'cancel'):
+            services.void_payment(obj, request.user)
+            return j({'status': 'void', 'payment': self.detail(obj)})
         if name == 'apply':
             if obj.status != 'paid':
                 raise ApiError(409, 'Only paid receipts can be applied to invoices.')
@@ -8896,11 +8906,18 @@ class JournalResource(Resource):
         tot_c = sum((it.credit for it in transaction_items), Z) if items else sum(
             (q2(line[2]) for line in draft_lines), Z
         )
+        reversal_count = o.reversals.count()
+        accounting_status = 'reversed' if reversal_count else ('draft' if o.status == 'draft' else 'posted')
         return {
             'id': o.pk, 'number': o.number, 'date': o.date, 'entry_type': o.entry_type,
             'reference': o.reference, 'notes': o.notes, 'total': tot_d,
             'total_debit': tot_d, 'total_credit': tot_c,
             'status': getattr(o, 'status', 'published'),
+            'accounting_status': accounting_status,
+            'reversal_count': reversal_count,
+            'reversal_journal_numbers': list(
+                o.reversals.order_by('date', 'id').values_list('number', flat=True)
+            ),
             'reverse_journal_date': getattr(o, 'reverse_journal_date', None),
             'publish_reverse_on_date': getattr(o, 'publish_reverse_on_date', False),
             'reporting_method': getattr(o, 'reporting_method', 'accrual_cash'),
@@ -9268,27 +9285,18 @@ class JournalResource(Resource):
         if name == 'reverse':
             if getattr(obj, 'status', 'published') != 'published':
                 raise ApiError(409, 'Only published journals can be reversed.')
-            if obj.reversals.exists():
-                raise ApiError(409, 'This journal has already been reversed.')
             reversal_date = body(request).get('reverse_journal_date') or timezone.localdate().isoformat()
             reversal_cleaner = Cleaner({'reverse_journal_date': reversal_date})
             reverse_date = reversal_cleaner.date('reverse_journal_date', required=True)
             reversal_cleaner.done()
-            items = [(item.account, item.credit, item.debit, item.description) for item in obj.items.all()]
-            reversal = services.post_journal_entry(
-                reverse_date,
-                'manual_reversal',
-                f"REV-{obj.number}",
-                f"Reversal of journal {obj.number}",
-                items,
-                request.user,
-                org=obj.organization,
-                business_location=obj.business_location,
+            reversal = services.post_reversal_journal(
+                obj,
+                date=reverse_date,
+                entry_type='manual_reversal',
+                reference=f'REV-{obj.number}',
+                notes=body(request).get('notes') or f'Reversal of journal {obj.number}',
+                user=request.user,
             )
-            if reversal:
-                reversal.reversed_from = obj
-                reversal.status = 'published'
-                reversal.save(update_fields=['reversed_from', 'status'])
             services.log_audit(request.user, 'reverse', 'Journal', obj.pk, f"Reversed journal {obj.number}",
                                org=obj.organization, module='accounting', submodule='manual_journals')
             return j(self.detail(reversal) if reversal else {'status': 'ok'})
