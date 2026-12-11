@@ -18808,7 +18808,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   const invNotes = rec ? (rec.notes != null ? rec.notes : (window.APP && window.APP.org && window.APP.org.notes_default ? window.APP.org.notes_default : 'Thanks for your business.')) : (srcQuote ? (srcQuote.notes != null ? srcQuote.notes : '') : (srcSO ? (srcSO.notes != null ? srcSO.notes : '') : (window.APP && window.APP.org && window.APP.org.notes_default ? window.APP.org.notes_default : 'Thanks for your business.')));
   const invTermsText = rec ? (rec.terms != null ? rec.terms : (window.APP && window.APP.org && window.APP.org.terms_default ? window.APP.org.terms_default : '')) : (srcQuote ? srcQuote.terms : (srcSO ? srcSO.terms : ''));
   const invAccountsReceivable = rec ? (rec.accounts_receivable || 'Accounts Receivable') : 'Accounts Receivable';
-  const invLines = (rec && rec.lines && rec.lines.length) ? rec.lines : ((srcQuote && srcQuote.lines && srcQuote.lines.length) ? srcQuote.lines : ((srcSO && srcSO.lines && srcSO.lines.length) ? srcSO.lines : [{ quantity: 1, rate: 0, gst_rate: 18 }]));
+  const invLines = (rec && rec.lines && rec.lines.length) ? rec.lines : ((srcQuote && srcQuote.lines && srcQuote.lines.length) ? srcQuote.lines : ((srcSO && srcSO.lines && srcSO.lines.length) ? srcSO.lines.filter(l => num(l.remaining_quantity == null ? l.quantity : l.remaining_quantity) > 0).map(l => ({ ...l, quantity: l.remaining_quantity == null ? l.quantity : l.remaining_quantity, source_sales_order_line_id: l.id })) : [{ quantity: 1, rate: 0, gst_rate: 18 }]));
   const invDiscountPct = (invLines[0] && num(invLines[0].discount_percent)) || 0;
   const invTaxPricing = rec ? (rec.tax_pricing_type || 'tax_exclusive') : (srcQuote ? (srcQuote.tax_pricing_type || 'tax_exclusive') : (srcSO ? (srcSO.tax_pricing_type || 'tax_exclusive') : 'tax_exclusive'));
   const invAdj = rec ? (num(rec.adjustment) || 0) : 0;
@@ -18865,7 +18865,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
   });
 
   const rowHtml = (l = {}) => `
-    <tr class="ln-invoice" style="border-bottom:1px solid var(--bd);">
+    <tr class="ln-invoice" data-source-sales-order-line="${esc(l.source_sales_order_line_id || '')}" style="border-bottom:1px solid var(--bd);">
       <td style="width:40px;text-align:center;padding:10px 4px;vertical-align:top;">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;color:#94a3b8;padding-top:6px;">
           <i class="fa-solid fa-grip-vertical" style="cursor:grab;font-size:13px;"></i>
@@ -19666,6 +19666,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         discount: effectiveDiscVal,
         gst_rate: num($('.l-gst', tr).value) || 0,
         tracking_details: invoiceTrackingDetailsFromRow(tr),
+        source_sales_order_line_id: tr.dataset.sourceSalesOrderLine || null,
         tds_applicable: lineTdsConfig.applicable,
         tds_rate: lineTdsConfig.rate,
         tds_section: lineTdsConfig.section

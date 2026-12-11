@@ -502,7 +502,6 @@ class Invoice(Document):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=['source_sales_order'], name='uniq_invoice_source_sales_order'),
             models.UniqueConstraint(
                 fields=['source_quote'],
                 condition=models.Q(source_quote__isnull=False, source_sales_order__isnull=True),
@@ -622,6 +621,10 @@ class DocumentItemLine(Line):
 
 class InvoiceLine(DocumentItemLine):
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='lines')
+    source_sales_order_line = models.ForeignKey(
+        'SalesOrderLine', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='invoice_lines',
+    )
     source_delivery_challan_line = models.ForeignKey('DeliveryChallanLine', null=True, blank=True, on_delete=models.SET_NULL, related_name='invoice_lines')
     tracking_details = models.JSONField(default=dict, blank=True)
 

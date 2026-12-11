@@ -3655,7 +3655,8 @@ def parse_lines(
                         'tds_section': tds_section, 'tds_amount': tds_amount,
                         'tcs_applicable': tcs_applicable, 'tcs_rate': tcs_rate,
                         'tcs_section': tcs_section, 'tcs_amount': tcs_amount,
-                        'tracking_details': tracking_details})
+                        'tracking_details': tracking_details,
+                        'source_sales_order_line_id': c.integer('source_sales_order_line_id', lo=1, default=None)})
     if errors:
         raise ApiError(400, 'Please correct the line items.', {'lines': ' | '.join(errors)})
     return out
@@ -4070,6 +4071,129 @@ def _sales_order_invoice_link(sales_order):
     return reference_invoice, reference_invoice is not None
 
 
+def _sales_order_invoice_state(sales_order):
+    """Return authoritative per-line invoice allocations for a Sales Order.
+
+    Draft invoices reserve quantities as well as issued invoices, while void or
+    cancelled invoices do not.  New invoice lines use an explicit source line;
+    legacy invoices are matched by item and description for backward compatibility.
+    """
+    source_lines = list(sales_order.lines.all().order_by('position', 'id'))
+    by_line = {}
+    by_key = {}
+    invoice_lines = InvoiceLine.objects.filter(
+        Q(invoice__source_sales_order_id=sales_order.pk)
+        | Q(invoice__source_delivery_challan__source_sales_order_id=sales_order.pk),
+        invoice__organization_id=sales_order.organization_id,
+    ).exclude(invoice__status__in=('void', 'cancelled'))
+    for invoice_line in invoice_lines.only(
+        'quantity', 'item_id', 'description', 'source_sales_order_line_id'
+    ):
+        quantity = invoice_line.quantity or Decimal('0.000')
+        if invoice_line.source_sales_order_line_id:
+            by_line[invoice_line.source_sales_order_line_id] = (
+                by_line.get(invoice_line.source_sales_order_line_id, Decimal('0.000')) + quantity
+            )
+        else:
+            key = (invoice_line.item_id, invoice_line.description or '')
+            by_key[key] = by_key.get(key, Decimal('0.000')) + quantity
+
+    details = []
+    invoiced_total = Decimal('0.000')
+    remaining_total = Decimal('0.000')
+    for line in source_lines:
+        key = (line.item_id, line.description or '')
+        invoiced = by_line.get(line.pk, by_key.get(key, Decimal('0.000')))
+        remaining = max(Decimal('0.000'), line.quantity - invoiced)
+        details.append({'line': line, 'invoiced_quantity': invoiced, 'remaining_quantity': remaining})
+        invoiced_total += min(line.quantity, invoiced)
+        remaining_total += remaining
+    if not source_lines or invoiced_total <= Decimal('0.000'):
+        invoicing_status = 'not_invoiced'
+    elif remaining_total <= Decimal('0.000'):
+        invoicing_status = 'invoiced'
+    else:
+        invoicing_status = 'partially_invoiced'
+    return {
+        'lines': details,
+        'invoiced_quantity': invoiced_total,
+        'remaining_quantity': remaining_total,
+        'invoicing_status': invoicing_status,
+    }
+
+
+def _validate_sales_order_invoice_lines(sales_order, lines, current_invoice_id=None):
+    state = _sales_order_invoice_state(sales_order)
+    if current_invoice_id:
+        excluded = {}
+        for invoice_line in InvoiceLine.objects.filter(invoice_id=current_invoice_id).only(
+            'quantity', 'source_sales_order_line_id'
+        ):
+            if invoice_line.source_sales_order_line_id:
+                excluded[invoice_line.source_sales_order_line_id] = excluded.get(
+                    invoice_line.source_sales_order_line_id, Decimal('0.000')
+                ) + (invoice_line.quantity or Decimal('0.000'))
+        for entry in state['lines']:
+            entry['invoiced_quantity'] = max(
+                Decimal('0.000'), entry['invoiced_quantity'] - excluded.get(entry['line'].pk, Decimal('0.000'))
+            )
+            entry['remaining_quantity'] = max(
+                Decimal('0.000'), entry['line'].quantity - entry['invoiced_quantity']
+            )
+    by_id = {entry['line'].pk: entry for entry in state['lines']}
+    used = {}
+    for line in lines:
+        if line.get('row_type') == 'header':
+            continue
+        source_id = line.get('source_sales_order_line_id')
+        entry = by_id.get(source_id) if source_id else None
+        if entry is None:
+            key = (getattr(line.get('item'), 'pk', None), line.get('description') or '')
+            entry = next((candidate for candidate in state['lines'] if (
+                candidate['line'].item_id, candidate['line'].description or ''
+            ) == key and candidate['remaining_quantity'] > used.get(candidate['line'].pk, Decimal('0.000'))), None)
+        if entry is None:
+            raise ApiError(400, 'Every invoice line must match a remaining Sales Order line.', {'lines': 'A line is not available on the source Sales Order.'})
+        line_id = entry['line'].pk
+        quantity = line.get('quantity') or Decimal('0.000')
+        available = entry['remaining_quantity'] - used.get(line_id, Decimal('0.000'))
+        if quantity > available:
+            raise ApiError(400, f'Invoice quantity for {entry["line"].description} exceeds the remaining Sales Order quantity ({available}).', {'lines': 'Invoice quantity exceeds the remaining Sales Order quantity.'})
+        used[line_id] = used.get(line_id, Decimal('0.000')) + quantity
+        line['source_sales_order_line_id'] = line_id
+
+
+def _sync_sales_order_invoice_status(sales_order):
+    state = _sales_order_invoice_state(sales_order)
+    active_invoice = Invoice.objects.filter(
+        organization_id=sales_order.organization_id,
+    ).filter(
+        Q(source_sales_order_id=sales_order.pk)
+        | Q(source_delivery_challan__source_sales_order_id=sales_order.pk),
+    ).exclude(status__in=('void', 'cancelled')).order_by('pk').first()
+    updates = []
+    if sales_order.status not in ('void', 'cancelled'):
+        desired = state['invoicing_status']
+        if desired == 'not_invoiced':
+            desired = sales_order.status_before_conversion or (
+                'confirmed' if sales_order.status in ('closed', 'invoiced', 'partially_invoiced') else sales_order.status
+            )
+        if desired != sales_order.status:
+            sales_order.status = desired
+            updates.append('status')
+    if active_invoice and sales_order.converted_to_invoice_id != active_invoice.pk:
+        sales_order.converted_to_invoice = active_invoice
+        sales_order.converted_at = sales_order.converted_at or timezone.now()
+        updates.extend(['converted_to_invoice', 'converted_at'])
+    elif not active_invoice and sales_order.converted_to_invoice_id:
+        sales_order.converted_to_invoice = None
+        sales_order.converted_at = None
+        updates.extend(['converted_to_invoice', 'converted_at'])
+    if updates:
+        sales_order.save(update_fields=list(dict.fromkeys(updates)))
+    return state
+
+
 def _delivery_challan_source_sales_order(challan):
     if challan.source_sales_order_id:
         sales_order = SalesOrder.objects.select_for_update().filter(
@@ -4157,20 +4281,9 @@ def _lock_sales_order_for_invoice(sales_order_id, organization_id):
         raise ApiError(404, 'Sales order not found in your organization.')
     if sales_order.status == 'void':
         raise ApiError(400, f'Cannot convert void sales order {sales_order.number}.')
-    invoice, reference_only = _sales_order_invoice_link(sales_order)
-    if invoice:
-        if reference_only:
-            raise ApiError(
-                409,
-                f'Invoice {invoice.number} references Sales Order '
-                f'{sales_order.number} without a permanent source link. '
-                'Manual review is required; further conversion is not permitted.',
-            )
-        raise ApiError(
-            409,
-            f'This Sales Order has already been converted into Invoice '
-            f'{invoice.number}. Further conversion is not permitted.',
-        )
+    state = _sync_sales_order_invoice_status(sales_order)
+    if state['remaining_quantity'] <= Decimal('0.000'):
+        raise ApiError(409, f'Sales Order {sales_order.number} has no remaining quantity to invoice.')
     return sales_order
 
 
@@ -4202,18 +4315,13 @@ def _mark_quote_converted(quote, destination, document):
 
 
 def _mark_sales_order_converted(sales_order, invoice):
-    previous_status = sales_order.status
-    sales_order.status_before_conversion = (
-        previous_status
-        if previous_status in {'draft', 'open', 'confirmed'}
-        else 'confirmed'
-    )
-    sales_order.status = 'closed'
+    if not sales_order.status_before_conversion and sales_order.status in {'draft', 'open', 'confirmed'}:
+        sales_order.status_before_conversion = sales_order.status
+    if not sales_order.converted_at:
+        sales_order.converted_at = timezone.now()
     sales_order.converted_to_invoice = invoice
-    sales_order.converted_at = timezone.now()
-    sales_order.save(update_fields=[
-        'status', 'status_before_conversion', 'converted_to_invoice', 'converted_at',
-    ])
+    sales_order.save(update_fields=['status_before_conversion', 'converted_to_invoice', 'converted_at'])
+    _sync_sales_order_invoice_status(sales_order)
 
 
 def _quote_for_conversion_reference(number, customer_id, organization_id):
@@ -4797,6 +4905,7 @@ class DocResource(Resource):
                              'discount_amount': l.discount_amount,
                              'discount_type': getattr(l, 'discount_type', 'amount' if (l.discount_amount and l.discount_amount > 0) else 'percentage'),
                              'discount': l.discount_amount if (l.discount_amount and l.discount_amount > 0) else l.discount_percent,
+                             'source_sales_order_line_id': getattr(l, 'source_sales_order_line_id', None),
                              'source_delivery_challan_line_id': getattr(l, 'source_delivery_challan_line_id', None),
                              'tracking_details': getattr(
                                  l, 'tracking_details',
@@ -5044,6 +5153,7 @@ class DocResource(Resource):
                 line_kwargs['tracking_details'] = line.get(
                     'tracking_details', {'batches': [], 'serial_numbers': []},
                 )
+                line_kwargs['source_sales_order_line_id'] = line.get('source_sales_order_line_id')
             line_rows.append(self.Line(**line_kwargs))
         self.Line.objects.bulk_create(line_rows)
 
@@ -5155,6 +5265,8 @@ class DocResource(Resource):
             obj.transaction_series = series_name
         try:
             with transaction.atomic():
+                if source_sales_order:
+                    _validate_sales_order_invoice_lines(source_sales_order, lines)
                 self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
                 if source_sales_order:
                     _mark_sales_order_converted(source_sales_order, obj)
@@ -5200,11 +5312,22 @@ class DocResource(Resource):
                 services.apply_stock(obj, -1, 'purchase_void', user)
             head, lines = self.parse(data, user=user, user_org=user_org, current=obj)
             self._preserve_invoice_conversion_sources(obj, head)
+            if is_inv and obj.source_sales_order_id:
+                source_sales_order = SalesOrder.objects.select_for_update().get(
+                    pk=obj.source_sales_order_id, organization_id=obj.organization_id
+                )
+                _validate_sales_order_invoice_lines(source_sales_order, lines, current_invoice_id=obj.pk)
             services.check_transaction_lock(
                 head['date'], org=user_org,
                 module='purchases' if self.Model is Bill else 'sales',
             )
             self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
+            if is_inv and obj.source_sales_order_id:
+                _sync_sales_order_invoice_status(
+                    SalesOrder.objects.select_for_update().get(
+                        pk=obj.source_sales_order_id, organization_id=obj.organization_id
+                    )
+                )
             if is_inv and obj.status == 'sent':
                 services.apply_stock(obj, -1, 'sale', user)
             elif not is_inv and not is_ret and obj.status == 'open':
@@ -5212,11 +5335,22 @@ class DocResource(Resource):
             return
         head, lines = self.parse(data, user=user, user_org=user_org, current=obj)
         self._preserve_invoice_conversion_sources(obj, head)
+        if is_inv and obj.source_sales_order_id:
+            source_sales_order = SalesOrder.objects.select_for_update().get(
+                pk=obj.source_sales_order_id, organization_id=obj.organization_id
+            )
+            _validate_sales_order_invoice_lines(source_sales_order, lines, current_invoice_id=obj.pk)
         services.check_transaction_lock(
             head['date'], org=user_org,
             module='purchases' if self.Model is Bill else 'sales',
         )
         self.save_parsed_document(obj, head, lines, user=user, user_org=user_org)
+        if is_inv and obj.source_sales_order_id:
+            _sync_sales_order_invoice_status(
+                SalesOrder.objects.select_for_update().get(
+                    pk=obj.source_sales_order_id, organization_id=obj.organization_id
+                )
+            )
 
     def _preserve_invoice_conversion_sources(self, obj, head):
         if not isinstance(obj, Invoice):
@@ -5409,6 +5543,12 @@ class InvoiceResource(DocResource):
             return j({'status': 'ok', 'raw_status': obj.status, 'number': obj.number, 'sent_at': obj.sent_at.isoformat() if obj.sent_at else None, 'message': f'Invoice {obj.number} marked as sent.'})
         elif name == 'void':
             services.void_invoice(obj, request.user)
+            if obj.source_sales_order_id:
+                sales_order = SalesOrder.objects.select_for_update().filter(
+                    pk=obj.source_sales_order_id, organization_id=obj.organization_id,
+                ).first()
+                if sales_order:
+                    _sync_sales_order_invoice_status(sales_order)
             if obj.project_id:
                 TimeLog.objects.filter(invoice=obj).update(
                     invoice=None, status='approved', invoiced_rate=None, invoiced_amount=None
@@ -10339,6 +10479,10 @@ class SalesOrderResource(Resource):
 
     def row(self, o):
         linked_invoice, reference_only = _sales_order_invoice_link(o)
+        invoice_state = _sales_order_invoice_state(o)
+        display_status = o.status
+        if o.status not in ('void', 'cancelled') and invoice_state['invoicing_status'] in ('partially_invoiced', 'invoiced'):
+            display_status = invoice_state['invoicing_status']
         return {
             'id': o.pk, 'number': o.number, 'customer_id': o.customer_id,
             'customer_name': o.customer.name, 'party': o.customer.name,
@@ -10354,7 +10498,10 @@ class SalesOrderResource(Resource):
             'expected_shipment_date': o.expected_shipment_date,
             'tax_pricing_type': getattr(o, 'tax_pricing_type', 'tax_exclusive') or 'tax_exclusive',
             'customer_type': getattr(o, 'customer_type', 'b2b') or 'b2b',
-            'status': o.status, 'subtotal': o.subtotal, 'total': o.total,
+            'status': display_status, 'raw_status': o.status, 'subtotal': o.subtotal, 'total': o.total,
+            'invoicing_status': invoice_state['invoicing_status'],
+            'invoiced_quantity': invoice_state['invoiced_quantity'],
+            'remaining_quantity': invoice_state['remaining_quantity'],
             'sent_at': o.sent_at.isoformat() if o.sent_at else None,
             'cgst': o.cgst, 'sgst': o.sgst, 'igst': o.igst,
             'order_number': o.order_number or '',
@@ -10379,6 +10526,7 @@ class SalesOrderResource(Resource):
             'converted_to_invoice_id': linked_invoice.pk if linked_invoice else None,
             'converted_to_invoice_number': linked_invoice.number if linked_invoice else '',
             'has_linked_invoice': linked_invoice is not None,
+            'has_invoiceable_quantity': invoice_state['remaining_quantity'] > Decimal('0.000'),
             'conversion_unavailable_reason': (
                 f'Invoice {linked_invoice.number} references this Sales Order '
                 'without a permanent source link; manual review is required.'
@@ -10395,6 +10543,8 @@ class SalesOrderResource(Resource):
 
     def detail(self, o):
         r = self.row(o)
+        invoice_state = _sales_order_invoice_state(o)
+        state_by_line = {entry['line'].pk: entry for entry in invoice_state['lines']}
         related_documents = []
         if o.source_quote:
             related_documents.append({
@@ -10440,6 +10590,9 @@ class SalesOrderResource(Resource):
                     'description': l.description,
                     'hsn_sac': l.hsn_sac,
                     'quantity': l.quantity,
+                    'ordered_quantity': l.quantity,
+                    'invoiced_quantity': state_by_line.get(l.pk, {}).get('invoiced_quantity', Decimal('0.000')),
+                    'remaining_quantity': state_by_line.get(l.pk, {}).get('remaining_quantity', l.quantity),
                     'rate': l.rate,
                     'discount_percent': l.discount_percent,
                     'discount_amount': l.discount_amount,
@@ -10464,6 +10617,15 @@ class SalesOrderResource(Resource):
                 for l in o.lines.all().order_by('position', 'id')
             ]
         })
+        r['invoices'] = [{
+            'id': invoice.pk, 'number': invoice.number, 'date': invoice.date,
+            'status': invoice.status, 'total': invoice.total,
+        } for invoice in Invoice.objects.filter(
+            organization=o.organization,
+        ).filter(
+            Q(source_sales_order_id=o.pk)
+            | Q(source_delivery_challan__source_sales_order_id=o.pk),
+        ).order_by('date', 'pk')]
         return r
 
     @transaction.atomic
@@ -10867,10 +11029,48 @@ class SalesOrderResource(Resource):
             return j({'status': obj.status})
         elif name == 'convert-to-invoice':
             obj = _lock_sales_order_for_invoice(obj.pk, obj.organization_id)
+            invoice_state = _sales_order_invoice_state(obj)
+            remaining_lines = [entry for entry in invoice_state['lines'] if entry['remaining_quantity'] > Decimal('0.000')]
+            if not remaining_lines:
+                raise ApiError(409, f'Sales Order {obj.number} has no remaining quantity to invoice.')
             numbering_context = _conversion_number_series_context(
                 obj.organization, 'sales_orders', obj.number, 'invoices',
                 getattr(obj, 'transaction_series', ''),
                 business_location_id=obj.business_location_id,
+            )
+            raw_lines = [{
+                'item': entry['line'].item,
+                'description': entry['line'].description,
+                'hsn_sac': entry['line'].hsn_sac,
+                'warehouse': entry['line'].warehouse,
+                'warehouse_code': entry['line'].warehouse_code,
+                'quantity': entry['remaining_quantity'],
+                'rate': entry['line'].rate,
+                'discount_percent': entry['line'].discount_percent,
+                'discount_amount': entry['line'].discount_amount,
+                'gst_rate': entry['line'].gst_rate,
+                'tds_applicable': getattr(entry['line'], 'tds_applicable', False),
+                'tds_rate': getattr(entry['line'], 'tds_rate', Z),
+                'tds_section': getattr(entry['line'], 'tds_section', ''),
+                'tcs_applicable': getattr(entry['line'], 'tcs_applicable', False),
+                'tcs_rate': getattr(entry['line'], 'tcs_rate', Z),
+                'tcs_section': getattr(entry['line'], 'tcs_section', ''),
+            } for entry in remaining_lines]
+            gst_decision = supplier_collection_eligibility(
+                obj.organization, obj.business_location, timezone.localdate(),
+            )
+            gst_eligible = gst_decision['eligible']
+            intra = is_intra_state(obj.place_of_supply, obj.organization.state)
+            computed_lines, totals = compute(
+                raw_lines, intra,
+                is_tax_inclusive=getattr(obj, 'tax_pricing_type', 'tax_exclusive') == 'tax_inclusive',
+                tds_mode=getattr(obj, 'tds_mode', 'none'),
+                tds_tax_rate=getattr(obj, 'tds_tax_rate', Z),
+                tds_section=getattr(obj, 'tds_section', ''),
+                tcs_mode=getattr(obj, 'tcs_mode', 'none'),
+                tcs_rate=getattr(obj, 'tcs_rate', Z),
+                tcs_section=getattr(obj, 'tcs_section', ''),
+                adjustment=Decimal('0.00'), gst_eligible=gst_eligible,
             )
             inv = Invoice.objects.create(
                 organization=obj.organization,
@@ -10892,12 +11092,12 @@ class SalesOrderResource(Resource):
                 tax_pricing_type=getattr(obj, 'tax_pricing_type', 'tax_exclusive') or 'tax_exclusive',
                 customer_type=getattr(obj, 'customer_type', 'b2b') or 'b2b',
                 status='draft',
-                subtotal=obj.subtotal,
-                cgst=obj.cgst,
-                sgst=obj.sgst,
-                igst=obj.igst,
-                total=obj.total,
-                adjustment=obj.adjustment,
+                subtotal=totals['subtotal'],
+                cgst=totals['cgst'],
+                sgst=totals['sgst'],
+                igst=totals['igst'],
+                total=totals['total'],
+                adjustment=Decimal('0.00'),
                 order_number=obj.number,
                 branch=getattr(obj, 'branch', ''),
                 location=getattr(obj, 'location', 'HO Kottayam') or 'HO Kottayam',
@@ -10908,47 +11108,41 @@ class SalesOrderResource(Resource):
                 tds_mode=getattr(obj, 'tds_mode', 'none'),
                 tds_tax_rate=getattr(obj, 'tds_tax_rate', Z),
                 tds_section=getattr(obj, 'tds_section', ''),
-                tds_amount=getattr(obj, 'tds_amount', Z),
-                tds_taxable_base=getattr(obj, 'tds_taxable_base', Z),
+                tds_amount=totals['tds_amount'],
+                tds_taxable_base=totals['tds_taxable_base'],
                 tcs_mode=getattr(obj, 'tcs_mode', 'none'),
                 tcs_rate=getattr(obj, 'tcs_rate', Z),
                 tcs_section=getattr(obj, 'tcs_section', ''),
-                tcs_amount=getattr(obj, 'tcs_amount', Z),
-                tcs_taxable_base=getattr(obj, 'tcs_taxable_base', Z),
-                gross_total=getattr(obj, 'gross_total', obj.total),
-                net_settlement=getattr(obj, 'net_settlement', obj.total),
+                tcs_amount=totals['tcs_amount'],
+                tcs_taxable_base=totals['tcs_taxable_base'],
+                gross_total=totals['gross_total'],
+                net_settlement=totals['net_settlement'],
                 billing_address_data=getattr(obj, 'billing_address_data', None) or {},
                 shipping_address_data=getattr(obj, 'shipping_address_data', None) or {},
                 custom_fields_data=getattr(obj, 'custom_fields_data', None) or {}
             )
-            for l in obj.lines.all():
+            for entry, l in zip(remaining_lines, computed_lines):
+                source_line = entry['line']
                 InvoiceLine.objects.create(
                     invoice=inv,
-                    item=l.item,
-                    description=l.description,
-                    row_type=l.row_type,
-                    account=l.account,
-                    reporting_tags=l.reporting_tags,
-                    hsn_sac=l.hsn_sac,
-                    quantity=l.quantity,
-                    rate=l.rate,
-                    discount_percent=l.discount_percent,
-                    discount_amount=getattr(l, 'discount_amount', Z),
-                    gst_rate=l.gst_rate,
-                    taxable=l.taxable,
-                    tax_amount=l.tax_amount,
-                    tds_applicable=getattr(l, 'tds_applicable', False),
-                    tds_rate=getattr(l, 'tds_rate', Z),
-                    tds_section=getattr(l, 'tds_section', ''),
-                    tds_amount=getattr(l, 'tds_amount', Z),
-                    tds_taxable_base=getattr(l, 'tds_taxable_base', Z),
-                    tcs_applicable=getattr(l, 'tcs_applicable', False),
-                    tcs_rate=getattr(l, 'tcs_rate', Z),
-                    tcs_section=getattr(l, 'tcs_section', ''),
-                    tcs_amount=getattr(l, 'tcs_amount', Z),
-                    tcs_taxable_base=getattr(l, 'tcs_taxable_base', Z),
-                    line_total=l.line_total,
-                    position=l.position
+                    item=l['item'], description=l['description'],
+                    row_type=l.get('row_type', 'item'), account=l.get('account'),
+                    reporting_tags=l.get('reporting_tags', {}), hsn_sac=l['hsn_sac'],
+                    quantity=l['quantity'], rate=l['rate'],
+                    discount_percent=l['discount_percent'],
+                    discount_amount=l.get('discount_amount', Z), gst_rate=l['gst_rate'],
+                    taxable=l['taxable'], tax_amount=l['tax_amount'],
+                    tds_applicable=l.get('tds_applicable', False),
+                    tds_rate=l.get('tds_rate', Z), tds_section=l.get('tds_section', ''),
+                    tds_amount=l.get('tds_amount', Z),
+                    tds_taxable_base=l.get('tds_taxable_base', Z),
+                    tcs_applicable=l.get('tcs_applicable', False),
+                    tcs_rate=l.get('tcs_rate', Z), tcs_section=l.get('tcs_section', ''),
+                    tcs_amount=l.get('tcs_amount', Z),
+                    tcs_taxable_base=l.get('tcs_taxable_base', Z),
+                    line_total=l['line_total'], position=source_line.position,
+                    warehouse=l.get('warehouse'), warehouse_code=l.get('warehouse_code', ''),
+                    source_sales_order_line=source_line,
                 )
             _mark_sales_order_converted(obj, inv)
             services.log_audit(request.user, 'convert', 'SalesOrder', obj.number, f"Converted sales order {obj.number} to Invoice {inv.number}")

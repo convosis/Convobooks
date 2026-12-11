@@ -3071,6 +3071,7 @@ function renderDocSheet(d, kind, customOpts = {}) {
       </td>
       ${showHsn ? `<td style="color:#475569;">${esc(l.hsn_sac || '—')}</td>` : ''}
       <td class="r" style="font-weight:600;">${qty(l.quantity)}</td>
+      ${kind === 'sales-orders' ? `<td class="r" style="font-weight:600;">${qty(l.invoiced_quantity || 0)}</td><td class="r" style="font-weight:700;color:#059669;">${qty(l.remaining_quantity == null ? l.quantity : l.remaining_quantity)}</td>` : ''}
       ${!hideAmounts ? `
         <td class="r">${inr(l.rate).replace('₹', '')}</td>
         <td class="r" style="font-weight:700;">${inr(l.line_total).replace('₹', '')}</td>
@@ -3213,6 +3214,7 @@ function renderDocSheet(d, kind, customOpts = {}) {
               <th>Item &amp; Description</th>
               ${showHsn ? '<th>HSN/SAC</th>' : ''}
               <th class="r">Qty</th>
+              ${kind === 'sales-orders' ? '<th class="r">Invoiced</th><th class="r">Remaining</th>' : ''}
               ${!hideAmounts ? `
                 <th class="r">Rate</th>
                 <th class="r">Amount</th>
@@ -4978,7 +4980,7 @@ async function docMasterDetail(root, kind, selectedId, openEdit, extraOpts = {})
               </div>
             ` : isSO ? `
               <button class="btn" type="button" data-act="edit"><i class="fa-solid fa-pen" style="font-size:11px;margin-right:4px;"></i> Edit</button>
-              <button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;" type="button" data-act="convert-so-inv"><i class="fa-solid fa-file-invoice-dollar" style="font-size:11px;margin-right:4px;"></i> Convert to Invoice</button>
+              ${d.has_invoiceable_quantity ? `<button class="btn p" style="background:#10b981;border-color:#059669;color:#fff;" type="button" data-act="convert-so-inv"><i class="fa-solid fa-file-invoice-dollar" style="font-size:11px;margin-right:4px;"></i> ${d.invoicing_status === 'partially_invoiced' ? 'Create Invoice' : 'Convert to Invoice'}</button>` : ''}
               ${d.status === 'draft' ? `<button class="btn" type="button" data-act="confirm-so" style="background:#2563eb;color:#fff;border-color:#2563eb;"><i class="fa-solid fa-check" style="font-size:11px;margin-right:4px;"></i> Confirm</button>` : ''}
               <div class="tb-dropdown-wrap" style="position:relative;display:inline-block;">
                 <button class="btn" type="button" data-pop-toggle="send-pop"><i class="fa-regular fa-envelope" style="font-size:11px;margin-right:4px;"></i> Send ▾</button>
@@ -15274,9 +15276,9 @@ async function viewSalesOrderDetail(id) {
               <button type="button" class="btn" id="btn-so-check-stock"><i class="fa-solid fa-boxes-stacked"></i> Check Stock</button>
               <button type="button" class="btn" id="btn-so-to-po"><i class="fa-solid fa-file-lines"></i> Convert to PO</button>
               <button type="button" class="btn" id="btn-so-to-challan"><i class="fa-solid fa-truck-ramp-box"></i> Delivery Challan</button>
-              <button type="button" class="btn p" id="btn-so-to-inv" style="background:#059669;border:none;">
-                <i class="fa-solid fa-file-invoice"></i> Convert to Invoice
-              </button>
+          ${so.has_invoiceable_quantity ? `<button type="button" class="btn p" id="btn-so-to-inv" style="background:#059669;border:none;">
+                <i class="fa-solid fa-file-invoice"></i> ${so.invoicing_status === 'partially_invoiced' ? 'Create Invoice' : 'Convert to Invoice'}
+              </button>` : ''}
             ` : ''}
             ${so.status !== 'void' ? `<button type="button" class="btn" id="btn-so-mark-void" style="color:#dc2626;"><i class="fa-solid fa-ban"></i> Void</button>` : ''}
             <button type="button" class="btn" data-close>Close</button>

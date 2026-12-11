@@ -5,7 +5,7 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
-from books.models import BankAccount, CreditNote, CreditNoteLine, Customer, Invoice, InvoiceLine, Item, Organization, UserProfile
+from books.models import BankAccount, CreditNote, CreditNoteLine, Customer, Invoice, InvoiceLine, Item, Organization, SalesOrder, SalesOrderLine, UserProfile
 
 
 class InvoiceCreditNoteConversionTests(TestCase):
@@ -130,3 +130,39 @@ class InvoiceCreditNoteConversionTests(TestCase):
         cn.refresh_from_db()
         self.assertEqual(cn.total - Decimal('40.00') - Decimal('20.00'), Decimal('40.00'))
         self.assertEqual(refunded.json()['remaining_balance'], '40.00')
+
+    def test_sales_order_partial_invoicing_creates_only_remaining_quantity(self):
+        order = SalesOrder.objects.create(
+            organization=self.org, number='SO-PARTIAL-001', customer=self.customer,
+            date=date(2026, 12, 5), due_date=date(2026, 12, 31), place_of_supply='Kerala',
+            status='open', subtotal=Decimal('700.00'), total=Decimal('700.00'),
+        )
+        order_line = SalesOrderLine.objects.create(
+            order=order, item=self.item, description='CN Item line', hsn_sac='9983',
+            quantity=Decimal('7.000'), rate=Decimal('100.00'), gst_rate=Decimal('0.00'),
+            taxable=Decimal('700.00'), tax_amount=Decimal('0.00'), line_total=Decimal('700.00'), position=0,
+        )
+        existing = Invoice.objects.create(
+            organization=self.org, number='INV-PARTIAL-001', customer=self.customer,
+            source_sales_order=order, date=date(2026, 12, 5), due_date=date(2026, 12, 31),
+            place_of_supply='Kerala', status='sent', subtotal=Decimal('300.00'),
+            total=Decimal('300.00'), gross_total=Decimal('300.00'),
+        )
+        InvoiceLine.objects.create(
+            invoice=existing, source_sales_order_line=order_line, item=self.item,
+            description='CN Item line', hsn_sac='9983', quantity=Decimal('3.000'),
+            rate=Decimal('100.00'), gst_rate=Decimal('0.00'), taxable=Decimal('300.00'),
+            tax_amount=Decimal('0.00'), line_total=Decimal('300.00'), position=0,
+        )
+        response = self.client.post(
+            f'/api/sales-orders/{order.pk}/convert-to-invoice/', data='{}', content_type='application/json'
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        created = Invoice.objects.get(pk=response.json()['invoice_id'])
+        self.assertEqual(created.lines.get(source_sales_order_line=order_line).quantity, Decimal('4.000'))
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'invoiced')
+        second = self.client.post(
+            f'/api/sales-orders/{order.pk}/convert-to-invoice/', data='{}', content_type='application/json'
+        )
+        self.assertEqual(second.status_code, 409, second.content)
