@@ -1120,7 +1120,7 @@ const DirectTaxControls = {
 
   renderSummary(prefix) {
     const tcsOptions = (TdsEngine.tcsSections || []).map(rule =>
-      `<option value="${esc(rule.section)}" data-rate="${esc(rule.rate)}">TCS [${esc(rule.section)}${rule.rate ? ` · ${esc(rule.rate)}%` : ''}]</option>`
+      `<option value="${esc(rule.section)}" data-rate="">TCS [${esc(rule.section)}${rule.name ? ` — ${esc(rule.name)}` : ''}${rule.rate_label ? ` (${esc(rule.rate_label)})` : ''}]</option>`
     ).join('');
     return `
       <div class="${prefix}-direct-tax-summary" style="display:flex;flex-direction:column;gap:8px;margin:12px 0;">
