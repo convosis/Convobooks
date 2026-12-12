@@ -4096,11 +4096,28 @@ async function partyForm(kind, id, onDone, onCancel) {
 
       prefillButton.addEventListener('click', doPrefill);
 
+      const applyGstinMapping = value => {
+        const gstin = String(value || '').replace(/\s+/g, '').toUpperCase();
+        if (!/^\d{2}/.test(gstin)) return;
+        const mapped = GST_STATE_OPTIONS.find(([option]) => option.startsWith(`[${gstin.slice(0, 2)}]`));
+        if (!mapped) return;
+        const pan = $('#pan', modal.el);
+        if (gstin.length >= 12 && pan) pan.value = gstin.slice(2, 12);
+        const primary = $('#' + (isCust ? 'place_of_supply' : 'source_of_supply'), modal.el);
+        if (primary) primary.value = mapped[0];
+        if (!isCust) {
+          const vendorPos = $('#place_of_supply', modal.el);
+          if (vendorPos) vendorPos.value = mapped[0];
+        }
+      };
+
       $('#gstin', modal.el).addEventListener('input', e => {
         prefillCode.value = e.target.value;
+        applyGstinMapping(e.target.value);
       });
       prefillCode.addEventListener('input', e => {
         $('#gstin', modal.el).value = e.target.value;
+        applyGstinMapping(e.target.value);
       });
       treatmentForPrefill.addEventListener('change', updatePrefillAvailability);
       countryForPrefill.addEventListener('change', updatePrefillAvailability);

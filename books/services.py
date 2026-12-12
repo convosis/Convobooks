@@ -10188,6 +10188,24 @@ GST_STATE_CODES = {
     '37': 'Andhra Pradesh', '38': 'Ladakh'
 }
 
+
+def map_gstin_registration(raw_gstin):
+    """Return canonical GSTIN/PAN/state data for a standard PAN-based GSTIN."""
+    gstin = re.sub(r'\s+', '', str(raw_gstin or '').upper())
+    if len(gstin) != 15 or not gstin_check_digit_is_valid(gstin):
+        return None
+    state_code = gstin[:2]
+    state_name = GST_STATE_CODES.get(state_code)
+    if not state_name:
+        return None
+    return {
+        'gstin': gstin,
+        'pan': gstin[2:12],
+        'state_code': state_code,
+        'state': state_name,
+        'place_of_supply': f'[{state_code}] {state_name}',
+    }
+
 GST_CITY_MAP = {
     '01': 'Srinagar', '02': 'Shimla', '03': 'Ludhiana', '04': 'Chandigarh',
     '05': 'Dehradun', '06': 'Gurugram', '07': 'New Delhi', '08': 'Jaipur',

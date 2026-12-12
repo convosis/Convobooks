@@ -1641,6 +1641,18 @@ class PartyResource(Resource):
                 if key not in data:
                     extra_data[key] = getattr(current, key, '')
         out.update(extra_data)
+        registration = services.map_gstin_registration(out.get('gstin'))
+        if registration:
+            out['gstin'] = registration['gstin']
+            out['pan'] = registration['pan']
+            out['state'] = registration['state']
+            if self.kind == 'customer':
+                out['place_of_supply'] = registration['place_of_supply']
+            else:
+                out['source_of_supply'] = registration['place_of_supply']
+                out['place_of_supply'] = registration['place_of_supply']
+        elif out.get('gstin'):
+            c.err('gstin', 'Enter a valid GSTIN with a valid state code and check digit.')
         if (
             self.kind == 'vendor'
             and (current is None or 'gst_treatment' in data)
