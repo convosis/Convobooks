@@ -6702,7 +6702,7 @@ async function renderBusinessLocationsPage(container) {
         locationNameErr.style.display = 'block';
         locationNameInput.style.borderColor = '#ef4444';
         locationNameInput.focus();
-        toast('Branch Name is required.', 'error');
+        toast(`${locationType === 'warehouse' ? 'Warehouse' : 'Branch'} Name is required.`, 'error');
         return;
       }
       const selectedSeriesIds = availableSeries
@@ -6730,7 +6730,7 @@ async function renderBusinessLocationsPage(container) {
         locationNameErr.style.display = 'block';
         locationNameInput.style.borderColor = '#ef4444';
         locationNameInput.focus();
-        toast('Branch Name is required.', 'error');
+        toast(`${locationType === 'warehouse' ? 'Warehouse' : 'Branch'} Name is required.`, 'error');
         return;
       }
       const prefixInput = root.querySelector('#locationPrefix');
