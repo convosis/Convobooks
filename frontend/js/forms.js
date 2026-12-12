@@ -12146,7 +12146,7 @@ async function challanModal(id) {
     </div>
 
     <!-- Item Table Master Card -->
-    <div class="dc-card" style="margin-bottom:20px;">
+    <div class="dc-card rec-item-table-card" style="margin-bottom:20px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
           <h3 class="dc-card-heading" style="border:none;margin:0;padding:0;font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</h3>
@@ -17339,7 +17339,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
         <input type="hidden" id="bill-location" name="location" value="${esc(billLocation)}">
         <input type="hidden" id="bill-pos" name="place_of_supply" value="${esc(billPos)}">
 
-        <div style="margin-top:20px;">
+        <div class="rec-item-table-card" style="margin-top:20px;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
@@ -18087,7 +18087,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
         </div>
         <input type="hidden" id="po-pos" name="place_of_supply" value="${esc(poPos)}">
 
-        <div style="margin-top:20px;">
+        <div class="rec-item-table-card" style="margin-top:20px;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>

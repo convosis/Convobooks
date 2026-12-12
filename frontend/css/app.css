@@ -7233,14 +7233,19 @@ main:has(.split-view-container.has-selection) {
 .rec-item-table-card .tw { border-color: #dbe5f1 !important; border-radius: 10px !important; }
 .rec-item-table-card .lt { min-width: 980px; }
 .rec-item-table-card .lt th { background: #f4f8fd; color: #52627a; white-space: nowrap; }
-.rec-item-table-card #btn-rec-add-row,
-.rec-item-table-card #btn-rec-bulk-items,
-.rec-item-table-card #btn-rec-scan,
-.rec-item-table-card #btn-rec-bulk-actions { min-height: 40px; border-radius: 8px !important; }
-.rec-item-table-card #btn-rec-add-row,
-.rec-item-table-card #btn-rec-bulk-items { background: #eff6ff; border-color: #bfd4ff; color: #1459dc; }
-.rec-item-table-card #btn-rec-scan,
-.rec-item-table-card #btn-rec-bulk-actions { background: #f8fbff !important; border-color: #bfd4ff !important; color: #1459dc !important; }
+.rec-item-table-card button[id*="add-row"],
+.rec-item-table-card button[id*="bulk-items"],
+.rec-item-table-card button[id*="scan"],
+.rec-item-table-card button[id*="bulk-actions"] { min-height: 40px; border-radius: 8px !important; }
+.rec-item-table-card button[id*="add-row"],
+.rec-item-table-card button[id*="bulk-items"] { background: #eff6ff; border-color: #bfd4ff; color: #1459dc; }
+.rec-item-table-card button[id*="scan"],
+.rec-item-table-card button[id*="bulk-actions"] { background: #f8fbff !important; border-color: #bfd4ff !important; color: #1459dc !important; }
+.rec-item-table-card .tds-controls-wrap { min-width: 0; }
+.rec-item-table-card .tds-controls-wrap select { min-width: 150px; }
+.rec-item-table-card .lt th { padding-top: 12px; padding-bottom: 12px; }
+.rec-item-table-card:has([id$="-tcs-tax"]) .invoice-card:has([id$="-tcs-tax"]) { background: #edf5ff; }
+.rec-item-table-card + div .invoice-card:has([id$="-tcs-tax"]) { background: #edf5ff !important; border-radius: 10px; }
 .rec-item-table-card + div[style*="grid-template-columns"] { gap: 16px !important; }
 @media (max-width: 760px) {
   .rec-item-table-card { padding: 16px !important; }
