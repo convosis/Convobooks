@@ -1090,7 +1090,7 @@ body.modal-open {
   height: 100%;
   background: var(--bg-alt, rgba(0, 0, 0, 0.02));
   position: relative;
-  overflow-y: hidden;
+  overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -6932,6 +6932,74 @@ body.in-settings .pg {
   #pg:has(.split-view-container.has-selection) {
     height: calc(100dvh - 50px);
   }
+}
+
+/* Preview panes own their scroll area; the split shell and toolbar stay fixed. */
+#pg:has(.split-view-container) {
+  height: calc(100vh - 50px);
+  height: calc(100dvh - 50px);
+  min-height: 0;
+  overflow: hidden;
+}
+#pg:has(.split-view-container) > .card,
+#pg:has(.split-view-container) > .split-view-container {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+#pg:has(.split-view-container) .split-view-container {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+#pg:has(.split-view-container) .master-col,
+#pg:has(.split-view-container) .detail-col {
+  min-height: 0;
+}
+#pg:has(.split-view-container) .master-list-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
+}
+#pg:has(.split-view-container) .detail-col {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+#pg:has(.split-view-container) .doc-canvas-scroll,
+#pg:has(.split-view-container) .customer-detail-content {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
+}
+#pg:has(.split-view-container) .customer-detail-page {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+@media (max-width: 900px) {
+  #pg:has(.split-view-container) { height: auto; min-height: calc(100vh - 50px); overflow: visible; }
+  #pg:has(.split-view-container) > .card,
+  #pg:has(.split-view-container) > .split-view-container,
+  #pg:has(.split-view-container) .split-view-container { height: auto; min-height: calc(100vh - 50px); overflow: visible; }
 }
 main:has(.customer-full-table-body),
 main:has(.customer-detail-page),
