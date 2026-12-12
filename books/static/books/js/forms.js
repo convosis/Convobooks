@@ -1057,10 +1057,16 @@ const DirectTaxControls = {
       tcs: tcsMode || 'none'
     };
     const type = this.initialType(tdsMode, tcsMode);
+    const mode = this.initialMode(tdsMode, tcsMode);
     return `
       <div class="${prefix}-direct-tax-header direct-tax-header" style="display:inline-flex;align-items:center;gap:10px;flex:0 0 auto;white-space:nowrap;">
-        <label for="${prefix}-direct-tax-type" style="font-size:12px;font-weight:600;color:var(--tx-muted);">TDS / TCS</label>
-        <select class="in tax-pricing-select" id="${prefix}-direct-tax-type" data-direct-tax-type aria-label="TDS / TCS" style="width:145px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;">
+        <label for="${prefix}-direct-tax-mode-select" style="font-size:12px;font-weight:600;color:var(--tx-muted);">TDS</label>
+        <select class="in tax-pricing-select" id="${prefix}-direct-tax-mode-select" data-direct-tax-mode aria-label="TDS mode" style="width:170px;height:34px;padding:0 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px;font-weight:500;cursor:pointer;">
+          <option value="none" ${mode === 'none' ? 'selected' : ''}>None</option>
+          <option value="line" ${mode === 'line' ? 'selected' : ''}>Line Item Level</option>
+          <option value="transaction" ${mode === 'transaction' ? 'selected' : ''}>Transaction Level</option>
+        </select>
+        <select class="in direct-tax-type-compat" id="${prefix}-direct-tax-type" data-direct-tax-type aria-label="Legacy direct tax type" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);">
           <option value="none" ${type === 'none' ? 'selected' : ''}>None</option>
           <option value="tds" ${type === 'tds' ? 'selected' : ''}>TDS</option>
           <option value="tcs" ${type === 'tcs' ? 'selected' : ''}>TCS</option>
@@ -1074,14 +1080,12 @@ const DirectTaxControls = {
     const type = this.initialType(tdsMode, tcsMode);
     const mode = this.initialMode(tdsMode, tcsMode);
     return `
-      <div class="${prefix}-direct-tax-modes" role="group" aria-label="Direct tax application level" style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:12px;">
+      <div class="${prefix}-direct-tax-modes" aria-hidden="true" style="display:none!important">
         ${[['none', 'None'], ['transaction', 'Transaction Level'], ['line', 'Line Item Level']].map(([value, label]) => `
-          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;">
-            <input type="radio" name="${prefix}_direct_tax_mode" value="${value}" ${mode === value ? 'checked' : ''} ${type === 'none' || type === 'legacy' ? 'disabled' : ''}> ${label}
-          </label>
+          <input type="radio" name="${prefix}_direct_tax_mode" value="${value}" ${mode === value ? 'checked' : ''} ${type === 'none' || type === 'legacy' ? 'disabled' : ''}>
         `).join('')}
       </div>
-      <span style="font-size:10.5px;color:var(--tx-muted);">Estimate only; pending CA review.</span>
+      <span class="direct-tax-review-notice" style="font-size:10.5px;color:var(--tx-muted);">Estimate only; pending CA review.</span>
     `;
   },
 
@@ -1115,6 +1119,9 @@ const DirectTaxControls = {
   },
 
   renderSummary(prefix) {
+    const tcsOptions = (TdsEngine.tcsSections || []).map(rule =>
+      `<option value="${esc(rule.section)}" data-rate="${esc(rule.rate)}">TCS [${esc(rule.section)}${rule.rate ? ` · ${esc(rule.rate)}%` : ''}]</option>`
+    ).join('');
     return `
       <div class="${prefix}-direct-tax-summary" style="display:flex;flex-direction:column;gap:8px;margin:12px 0;">
         <div class="${prefix}-direct-tax-tds-summary" hidden style="justify-content:space-between;align-items:center;">
@@ -1122,8 +1129,11 @@ const DirectTaxControls = {
           <span class="${prefix}-tds-amt" style="font-size:13px;font-weight:700;color:#dc2626;">- 0.00</span>
           <span class="${prefix}-tds-line-amt" style="display:none;font-size:13px;font-weight:700;color:#dc2626;">- 0.00</span>
         </div>
-        <div class="${prefix}-direct-tax-tcs-summary" hidden style="justify-content:space-between;align-items:center;">
-          <span class="${prefix}-direct-tax-tcs-label" style="font-size:12px;color:var(--tx-muted);">Estimated TCS</span>
+        <div class="${prefix}-direct-tax-tcs-summary" style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="${prefix}-direct-tax-tcs-label" style="font-size:13px;font-weight:600;color:var(--tx);">TCS</span>
+          <select class="in direct-tax-tcs-select" data-direct-tax-tcs-select aria-label="Select TCS" style="width:190px;height:36px;font-size:12px;border-radius:7px;">
+            <option value="">Select TCS</option>${tcsOptions}
+          </select>
           <span class="${prefix}-tcs-amt" style="font-size:13px;font-weight:700;color:#0f766e;">+ 0.00</span>
           <span class="${prefix}-tcs-line-amt" style="display:none;font-size:13px;font-weight:700;color:#0f766e;">+ 0.00</span>
         </div>
@@ -1243,8 +1253,8 @@ const DirectTaxControls = {
       if (lineAmount) lineAmount.style.display = tdsDisplayMode === 'line' ? '' : 'none';
     }
     if (tcsSummary) {
-      tcsSummary.hidden = (type !== 'tcs' && type !== 'legacy') || (type === 'tcs' && mode === 'none');
-      tcsSummary.style.display = tcsSummary.hidden ? 'none' : 'flex';
+      tcsSummary.hidden = false;
+      tcsSummary.style.display = 'flex';
       const txnAmount = form.querySelector(`.${prefix}-tcs-amt`);
       const lineAmount = form.querySelector(`.${prefix}-tcs-line-amt`);
       if (txnAmount) txnAmount.style.display = tcsDisplayMode === 'line' ? 'none' : '';
@@ -1262,6 +1272,16 @@ const DirectTaxControls = {
   bind(form, prefix, table, onRecalc) {
     const typeSelect = form.querySelector('[data-direct-tax-type]');
     if (!typeSelect) return;
+    const modeSelect = form.querySelector('[data-direct-tax-mode]');
+    const guide = form.querySelector('.btn-tax-pricing-info');
+    const taxHeader = typeSelect.closest('.direct-tax-header');
+    if (guide && taxHeader) guide.parentElement.insertBefore(taxHeader, guide.nextSibling);
+    const reviewNotice = form.querySelector('.direct-tax-review-notice');
+    const taxSummary = form.querySelector(`.${prefix}-direct-tax-summary`);
+    if (reviewNotice && taxSummary) taxSummary.appendChild(reviewNotice);
+    const tcsSummary = form.querySelector(`.${prefix}-direct-tax-tcs-summary`);
+    const tcsRateBox = form.querySelector(`.${prefix}-direct-tax-tcs-rate`);
+    if (tcsSummary && tcsRateBox) tcsSummary.appendChild(tcsRateBox);
     let currentType = typeSelect.value;
     let currentMode = this.selectedMode(form, prefix, currentType);
     this.updatePresentation(form, prefix, currentType, currentMode);
@@ -1270,11 +1290,13 @@ const DirectTaxControls = {
     const visibleTdsRate = form.querySelector('[data-direct-tax-tds-rate]');
     const hiddenTcsRate = form.querySelector(`.${prefix}-tcs-rate`);
     const hiddenTcsSection = form.querySelector(`.${prefix}-tcs-section`);
+    const tcsMasterSelect = form.querySelector('[data-direct-tax-tcs-select]');
     const visibleTcsRate = form.querySelector('[data-direct-tax-tcs-rate]');
     const visibleTcsSection = form.querySelector('[data-direct-tax-tcs-section]');
     if (visibleTdsRate && hiddenTdsRate) visibleTdsRate.value = hiddenTdsRate.value;
     if (visibleTcsRate && hiddenTcsRate) visibleTcsRate.value = hiddenTcsRate.value;
     if (visibleTcsSection && hiddenTcsSection) visibleTcsSection.value = hiddenTcsSection.value;
+    if (tcsMasterSelect && hiddenTcsSection) tcsMasterSelect.value = hiddenTcsSection.value;
 
     const syncModes = (type, mode) => {
       this.currentModes[prefix] = {
@@ -1287,6 +1309,8 @@ const DirectTaxControls = {
         `input[name="${prefix}_direct_tax_mode"][value="${mode}"]`
       );
       if (visibleMode) visibleMode.checked = true;
+      const headerMode = type === 'tds' ? mode : 'none';
+      if (modeSelect && modeSelect.value !== headerMode) modeSelect.value = headerMode;
       this.updatePresentation(form, prefix, type, mode);
       if (table) {
         table.querySelectorAll('.th-tds').forEach(th => { if (type === 'tds') th.textContent = 'TDS (%)'; });
@@ -1319,6 +1343,57 @@ const DirectTaxControls = {
         if (visibleTcsRate && hiddenTcsRate) visibleTcsRate.value = hiddenTcsRate.value;
         if (visibleTcsSection && hiddenTcsSection) visibleTcsSection.value = hiddenTcsSection.value;
       }
+      syncModes(currentType, currentMode);
+      if (typeof onRecalc === 'function') onRecalc();
+    });
+
+    modeSelect?.addEventListener('change', () => {
+      const nextMode = modeSelect.value;
+      if (currentType === 'tcs' && nextMode !== 'none' && this.hasConfiguredValues(form, prefix, 'tcs')) {
+        if (!window.confirm('Switching to TDS will clear the existing TCS configuration. Continue?')) {
+          modeSelect.value = currentMode;
+          return;
+        }
+        this.clearType(form, prefix, 'tcs');
+      }
+      if (currentType === 'tds' && nextMode === 'none') this.clearType(form, prefix, 'tds');
+      currentType = nextMode === 'none' ? 'none' : 'tds';
+      typeSelect.value = currentType;
+      currentMode = nextMode;
+      syncModes(currentType, currentMode);
+      if (typeof onRecalc === 'function') onRecalc();
+    });
+
+    tcsMasterSelect?.addEventListener('change', () => {
+      const option = tcsMasterSelect.selectedOptions[0];
+      if (!option?.value) {
+        if (currentType === 'tcs') {
+          this.clearType(form, prefix, 'tcs');
+          typeSelect.value = 'none';
+          currentType = 'none';
+          currentMode = 'none';
+          syncModes(currentType, currentMode);
+          if (modeSelect) modeSelect.value = 'none';
+          if (typeof onRecalc === 'function') onRecalc();
+        }
+        return;
+      }
+      if (currentType === 'tds' && this.hasConfiguredValues(form, prefix, 'tds')) {
+        if (!window.confirm('Switching to TCS will clear the existing TDS configuration. Continue?')) {
+          tcsMasterSelect.value = hiddenTcsSection?.value || '';
+          return;
+        }
+        this.clearType(form, prefix, 'tds');
+      }
+      typeSelect.value = 'tcs';
+      const rate = form.querySelector(`.${prefix}-tcs-rate`);
+      if (rate) { rate.value = option.dataset.rate || '0'; this.fire(rate, 'input'); }
+      if (hiddenTcsSection) hiddenTcsSection.value = option.value;
+      if (visibleTcsSection) visibleTcsSection.value = option.value;
+      this.setRadio(form, `${prefix}_tcs_mode`, 'transaction');
+      currentType = 'tcs';
+      currentMode = 'transaction';
+      if (modeSelect) modeSelect.value = 'none';
       syncModes(currentType, currentMode);
       if (typeof onRecalc === 'function') onRecalc();
     });
@@ -20301,7 +20376,7 @@ async function billForm(id, targetEl, onDone, extraOpts = {}) {
         <input type="hidden" id="bill-location" name="location" value="${esc(billLocation)}">
         <input type="hidden" id="bill-pos" name="place_of_supply" value="${esc(billPos)}">
 
-        <div style="margin-top:20px;">
+        <div class="transaction-item-table-card" style="margin-top:20px;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
@@ -21053,7 +21128,7 @@ async function purchaseOrderForm(id, targetEl, onDone, extraOpts = {}) {
         </div>
         <input type="hidden" id="po-pos" name="place_of_supply" value="${esc(poPos)}">
 
-        <div style="margin-top:20px;">
+        <div class="transaction-item-table-card" style="margin-top:20px;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div class="transaction-tax-header-content" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>

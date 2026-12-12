@@ -7500,16 +7500,19 @@ main:has(.split-view-container.has-selection) {
 /* Harmonize the active Django transaction item tables with the invoice reference. */
 .form-card:has(.tax-pricing-select),
 .invoice-card:has(.tax-pricing-select),
-.dc-card:has(.tax-pricing-select) {
+.dc-card:has(.tax-pricing-select),
+.transaction-item-table-card {
   border-color: #dbe7f7 !important;
   box-shadow: 0 1px 3px rgba(15, 23, 42, .04), 0 5px 18px rgba(37, 99, 235, .06) !important;
 }
 .form-card:has(.tax-pricing-select) .tw,
 .invoice-card:has(.tax-pricing-select) .tw,
-.dc-card:has(.tax-pricing-select) .tw { border-color: #dbe5f1 !important; border-radius: 10px !important; }
+.dc-card:has(.tax-pricing-select) .tw,
+.transaction-item-table-card .tw { border-color: #dbe5f1 !important; border-radius: 10px !important; }
 .form-card:has(.tax-pricing-select) .lt,
 .invoice-card:has(.tax-pricing-select) .lt,
 .dc-card:has(.tax-pricing-select) table { min-width: 980px; }
+.transaction-item-table-card table { min-width: 980px; }
 .form-card:has(.tax-pricing-select) th,
 .invoice-card:has(.tax-pricing-select) th,
 .dc-card:has(.tax-pricing-select) th { background: #f4f8fd; color: #52627a; white-space: nowrap; }
@@ -7518,6 +7521,32 @@ main:has(.split-view-container.has-selection) {
 .form-card:has(.tax-pricing-select) .tds-controls-wrap select,
 .invoice-card:has(.tax-pricing-select) .tds-controls-wrap select { min-width: 150px; }
 .dc-notes-summary-grid { gap: 16px !important; }
+.transaction-tax-header-content { flex-wrap: nowrap !important; min-width: 0; }
+.transaction-tax-controls { display: contents; }
+.direct-tax-header { order: 3; }
+.btn-tax-pricing-info { order: 2; }
+.direct-tax-header [data-direct-tax-mode] { width: 170px !important; min-width: 170px; }
+.direct-tax-review-notice { display: block; padding-top: 4px; }
+[class$="-direct-tax-tcs-summary"] { gap: 12px; padding: 10px 12px; border-radius: 9px; background: #edf5ff; }
+[class$="-direct-tax-tcs-summary"] [class$="-direct-tax-tcs-rate"] { margin-left: auto; }
+.transaction-tax-header-content ~ div:has(> button[id*="scan"]),
+.transaction-tax-header-content ~ div:has(> button[id*="bulk-actions"]) { flex: 0 0 auto; }
+.transaction-tax-header-content ~ div > button[id*="scan"],
+.transaction-tax-header-content ~ div > button[id*="bulk-actions"] { min-height: 40px; border: 1px solid #bfd4ff !important; border-radius: 8px !important; background: #f8fbff !important; color: #1459dc !important; padding: 0 14px !important; white-space: nowrap; }
+.form-card:has(.tax-pricing-select) > div:first-child,
+.invoice-card:has(.tax-pricing-select) > div:first-child,
+.transaction-item-table-card > div:first-child { flex-wrap: nowrap !important; gap: 12px; }
+.form-card:has(.tax-pricing-select) .tw,
+.invoice-card:has(.tax-pricing-select) .tw { overflow-x: auto; }
+.form-card:has(.tax-pricing-select) .lt td input,
+.form-card:has(.tax-pricing-select) .lt td select,
+.invoice-card:has(.tax-pricing-select) .lt td input,
+.invoice-card:has(.tax-pricing-select) .lt td select { min-height: 38px; }
+form:has([data-direct-tax-type]) div[style*="grid-template-columns:1fr 380px"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; gap: 16px !important; }
+.transaction-item-table-card button[id*="add-row"],
+.transaction-item-table-card button[id*="bulk-items"],
+.transaction-item-table-card button[id*="scan"],
+.transaction-item-table-card button[id*="bulk-actions"] { min-height: 40px; border: 1px solid #bfd4ff !important; border-radius: 8px !important; background: #eff6ff !important; color: #1459dc !important; padding: 0 14px !important; }
 @media (max-width: 760px) {
   .dc-notes-summary-grid { grid-template-columns: minmax(0, 1fr) !important; }
 }
