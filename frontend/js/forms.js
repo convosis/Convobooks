@@ -13141,7 +13141,7 @@ async function recurringInvoiceForm(id, targetEl, onDone, extraOpts = {}) {
         </div>
 
         <!-- Section 2: Item Table -->
-        <div class="invoice-card" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
+        <div class="invoice-card rec-item-table-card" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
@@ -15333,7 +15333,7 @@ ${renderStockQuantityCell(l, items, whList)}
         </div>
 
         <!-- Section 2: Item Table -->
-        <div class="form-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
+        <div class="form-card rec-item-table-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
@@ -16499,7 +16499,7 @@ async function salesOrderForm(id, targetEl, onDone, extraOpts = {}) {
         </div>
 
         <!-- Section 2: Item Table -->
-        <div class="form-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
+        <div class="form-card rec-item-table-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>
@@ -18907,7 +18907,7 @@ async function invoiceForm(id, targetEl, onDone, extraOpts = {}) {
         </div>
 
         <!-- Section 2: Item Table -->
-        <div class="form-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
+        <div class="form-card rec-item-table-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;margin-bottom:22px;box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(15,23,42,0.03);">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <span style="font-size:15px;font-weight:700;color:var(--tx,#0f172a);">Item Table</span>

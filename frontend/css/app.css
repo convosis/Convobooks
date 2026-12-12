@@ -7224,3 +7224,26 @@ main:has(.split-view-container.has-selection) {
     min-height: 0;
   }
 }
+/* Transaction item-table alignment shared by recurring sales forms. */
+.rec-item-table-card {
+  border-color: #dbe7f7 !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .04), 0 5px 18px rgba(37, 99, 235, .06) !important;
+}
+.rec-item-table-card > div:first-child { gap: 12px; }
+.rec-item-table-card .tw { border-color: #dbe5f1 !important; border-radius: 10px !important; }
+.rec-item-table-card .lt { min-width: 980px; }
+.rec-item-table-card .lt th { background: #f4f8fd; color: #52627a; white-space: nowrap; }
+.rec-item-table-card #btn-rec-add-row,
+.rec-item-table-card #btn-rec-bulk-items,
+.rec-item-table-card #btn-rec-scan,
+.rec-item-table-card #btn-rec-bulk-actions { min-height: 40px; border-radius: 8px !important; }
+.rec-item-table-card #btn-rec-add-row,
+.rec-item-table-card #btn-rec-bulk-items { background: #eff6ff; border-color: #bfd4ff; color: #1459dc; }
+.rec-item-table-card #btn-rec-scan,
+.rec-item-table-card #btn-rec-bulk-actions { background: #f8fbff !important; border-color: #bfd4ff !important; color: #1459dc !important; }
+.rec-item-table-card + div[style*="grid-template-columns"] { gap: 16px !important; }
+@media (max-width: 760px) {
+  .rec-item-table-card { padding: 16px !important; }
+  .rec-item-table-card > div:first-child { align-items: flex-start !important; }
+  .rec-item-table-card + div[style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
+}
