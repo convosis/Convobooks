@@ -456,6 +456,7 @@ body.modal-open {
   height: calc(100vh - 50px);
   height: calc(100dvh - 50px);
   margin: 0;
+  min-height: 0;
   min-width: 0;
   width: 100%;
   overflow: hidden;
@@ -465,6 +466,7 @@ body.modal-open {
   flex: 0 1 31%;
   width: auto;
   min-width: 280px;
+  min-height: 0;
   max-width: 420px;
   border-right: 1px solid var(--bd-glass);
   background: var(--surface-glass);
@@ -1101,7 +1103,7 @@ body.modal-open {
   height: 100%;
   background: var(--bg-alt, rgba(0, 0, 0, 0.02));
   position: relative;
-  overflow-y: auto;
+  overflow-y: hidden;
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
