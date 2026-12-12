@@ -24,9 +24,9 @@ test('split, reports, customer, and settings panes declare independent scrolling
   assert.match(app, /\.split-view-container\s*\{[^}]*height:\s*calc\(100dvh - 50px\)/s);
   assert.match(app, /\.master-list-scroll\s*\{[^}]*overflow-y:\s*auto/s);
   assert.match(app, /\.detail-col\s*\{[^}]*overflow-y:\s*auto/s);
-  assert.match(app, /#pg:has\(\.split-view-container\) \.doc-canvas-scroll[\s\S]*?overflow-y:\s*auto/s);
-  assert.match(app, /#pg:has\(\.split-view-container\) \.customer-detail-content[\s\S]*?overflow-y:\s*auto/s);
-  assert.match(app, /#pg:has\(\.split-view-container\) \.detail-col[\s\S]*?overflow:\s*hidden/s);
+  assert.match(app, /#pg \.split-view-container \.doc-canvas-scroll[\s\S]*?overflow-y:\s*auto/s);
+  assert.match(app, /#pg \.split-view-container \.customer-detail-content[\s\S]*?overflow-y:\s*auto/s);
+  assert.match(app, /#pg \.split-view-container\.has-selection > \.detail-col[\s\S]*?overflow:\s*hidden/s);
   assert.match(app, /\.reports-list-scroll\s*\{[^}]*overflow:\s*auto/s);
   assert.match(app, /\.settings-sidebar\s*\{[^}]*overflow-y:\s*auto/s);
   assert.match(app, /\.settings-main-pane\s*\{[^}]*overflow-y:\s*auto/s);

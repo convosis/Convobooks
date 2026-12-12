@@ -5660,72 +5660,68 @@ body.in-settings .pg {
   }
 }
 
-/* Preview panes own their scroll area; the split shell and toolbar stay fixed. */
-#pg:has(.split-view-container) {
-  height: calc(100vh - 50px);
-  height: calc(100dvh - 50px);
-  min-height: 0;
-  overflow: hidden;
-}
-#pg:has(.split-view-container) > .card,
-#pg:has(.split-view-container) > .split-view-container {
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-#pg:has(.split-view-container) .split-view-container {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-#pg:has(.split-view-container) .master-col,
-#pg:has(.split-view-container) .detail-col {
-  min-height: 0;
-}
-#pg:has(.split-view-container) .master-list-scroll {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
-  -webkit-overflow-scrolling: touch;
-}
-#pg:has(.split-view-container) .detail-col {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-}
-#pg:has(.split-view-container) .doc-canvas-scroll,
-#pg:has(.split-view-container) .customer-detail-content {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
-  -webkit-overflow-scrolling: touch;
-}
-#pg:has(.split-view-container) .customer-detail-page {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-@media (max-width: 900px) {
-  #pg:has(.split-view-container) { height: auto; min-height: calc(100vh - 50px); overflow: visible; }
-  #pg:has(.split-view-container) > .card,
-  #pg:has(.split-view-container) > .split-view-container,
-  #pg:has(.split-view-container) .split-view-container { height: auto; min-height: calc(100vh - 50px); overflow: visible; }
+/* Screen-only split containment: resolve parent height before flex sizing. */
+@media screen {
+  #pg:has(.split-view-container) {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 50px);
+    height: calc(100dvh - 50px);
+    min-height: 0;
+    overflow: hidden;
+  }
+  #pg > .card:has(.split-view-container),
+  #pg > .card > #lt:has(.split-view-container) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+  #pg:has(.split-view-container) > :not(.card):not(.split-view-container),
+  #pg > .card:has(.split-view-container) > :not(#lt) {
+    flex-shrink: 0;
+  }
+  #pg .split-view-container,
+  #pg .split-view-container.has-selection > .detail-col,
+  #pg .split-view-container > .master-col {
+    min-height: 0;
+    height: 100%;
+    max-height: none;
+    overflow: hidden;
+  }
+  #pg .split-view-container {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  #pg .split-view-container > .detail-col > .customer-detail-page {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    height: auto;
+    max-height: none;
+    overflow: hidden;
+  }
+  #pg .split-view-container .master-list-scroll,
+  #pg .split-view-container .doc-canvas-scroll,
+  #pg .split-view-container .customer-detail-content {
+    flex: 1 1 0;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  #pg .split-view-container .doc-canvas-scroll > *,
+  #pg .split-view-container .doc-detail-bar,
+  #pg .split-view-container .whats-next-banner,
+  #pg .split-view-container .customer-detail-sticky,
+  #pg .split-view-container .master-col-hd,
+  #pg .split-view-container .master-search-bar {
+    flex-shrink: 0;
+  }
 }
 @media (max-width: 900px) {
   #pg.customer-split-page > .card {
