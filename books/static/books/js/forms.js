@@ -840,7 +840,12 @@ const TdsEngine = {
     const enabledSelect = form.querySelector(`.${pfx}-tds-enabled`);
     const controls = form.querySelector('.tds-controls-wrap');
     const guide = form.querySelector('.btn-tax-pricing-info');
-    if (controls && guide) {
+    // DirectTaxControls owns the visible header for the combined TDS/TCS
+    // documents. renderLegacyControls() deliberately keeps this compatibility
+    // block hidden; moving it beside the Guide leaked a second TDS dropdown
+    // and the legacy mode radios into the live header.
+    const hasDirectTaxHeader = !!form.querySelector('[data-direct-tax-type]');
+    if (controls && guide && !hasDirectTaxHeader && !controls.closest('[hidden]')) {
       controls.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0!important;padding:0!important;background:none!important;border:0!important;border-radius:0!important;';
       const header = guide.parentElement;
       header.insertBefore(controls, guide.nextSibling);
