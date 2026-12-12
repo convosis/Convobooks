@@ -1095,7 +1095,7 @@ body.modal-open {
 }
 
 .detail-col {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   min-height: 0;
@@ -1104,8 +1104,7 @@ body.modal-open {
   height: 100%;
   background: var(--bg-alt, rgba(0, 0, 0, 0.02));
   position: relative;
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
@@ -1223,11 +1222,12 @@ body.modal-open {
 }
 
 .doc-canvas-scroll {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   min-width: 0;
   width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 16px 20px 60px;
   display: flex;
   flex-direction: column;
@@ -7441,9 +7441,9 @@ main:has(.split-view-container.has-selection) {
 #pg:has(.customer-detail-page) .customer-detail-page,
 #pg:has(.customer-full-table-body) .split-view-container,
 #pg:has(.customer-full-table-body) .customer-full-table {
-  height: calc(100vh - 50px);
+  height: 100%;
   min-height: 0;
-  max-height: calc(100vh - 50px);
+  max-height: none;
 }
 @supports (height: 100dvh) {
   #pg:has(.customer-full-table-body) > #lt,
@@ -7454,7 +7454,7 @@ main:has(.split-view-container.has-selection) {
   #pg:has(.customer-detail-page) .customer-detail-page,
   #pg:has(.customer-full-table-body) .split-view-container,
   #pg:has(.customer-full-table-body) .customer-full-table {
-    height: calc(100dvh - 50px);
-    max-height: calc(100dvh - 50px);
+    height: 100%;
+    max-height: none;
   }
 }
