@@ -699,17 +699,15 @@ const TdsEngine = {
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
           <span style="font-size:12.5px;font-weight:600;color:var(--tx);">TDS</span>
           <div style="display:flex;align-items:center;gap:12px;font-size:12px;">
-            <select class="in ${pfx}-tds-enabled" aria-label="TDS" style="height:30px;padding:0 8px;font-size:12px;">
+            <input type="radio" name="${pfx}_tds_mode" value="none" ${mode === 'none' ? 'checked' : ''} hidden>
+            <select class="in ${pfx}-tds-enabled" aria-label="TDS mode" style="height:34px;min-width:150px;padding:0 8px;font-size:12px;">
               <option value="none" ${mode === 'none' ? 'selected' : ''}>None</option>
-              <option value="tds" ${mode !== 'none' ? 'selected' : ''}>TDS</option>
+              <option value="line" ${mode === 'line' ? 'selected' : ''}>Line Item Level</option>
+              <option value="transaction" ${mode === 'transaction' ? 'selected' : ''}>Transaction Level</option>
             </select>
             <input type="radio" name="${pfx}_tds_mode" value="none" ${mode === 'none' ? 'checked' : ''} hidden>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="transaction" ${mode === 'transaction' ? 'checked' : ''}> Transaction Level
-            </label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="line" ${mode === 'line' ? 'checked' : ''}> Line Item Level
-            </label>
+            <input type="radio" name="${pfx}_tds_mode" value="transaction" ${mode === 'transaction' ? 'checked' : ''} hidden>
+            <input type="radio" name="${pfx}_tds_mode" value="line" ${mode === 'line' ? 'checked' : ''} hidden>
           </div>
         </div>
         <div class="${pfx}-tds-txn-box" style="display:${mode === 'transaction' ? 'flex' : 'none'};align-items:center;justify-content:space-between;padding-top:8px;border-top:1px dashed var(--bd-glass);">
@@ -754,27 +752,13 @@ const TdsEngine = {
     const guide = form.querySelector('.btn-tax-pricing-info');
     if (controls && guide) {
       controls.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0!important;padding:0!important;background:none!important;border:0!important;border-radius:0!important;';
-      const header = guide.parentElement;
-      header.insertBefore(controls, guide.nextSibling);
+      guide.parentElement.insertBefore(controls, guide.nextSibling);
       const title = controls.querySelector('span');
       if (title) title.style.display = 'none';
-      controls.querySelectorAll('input[name="' + pfx + '_tds_mode"]').forEach(radio => {
-        if (radio.value !== 'none') radio.closest('label').style.display = getMode() === 'none' ? 'none' : 'flex';
-      });
     }
-    if (enabledSelect) enabledSelect.addEventListener('change', () => {
-      const radios = form.querySelectorAll(`input[name="${pfx}_tds_mode"]`);
-      const next = enabledSelect.value === 'none' ? 'none' : (getMode() === 'none' ? 'transaction' : getMode());
-      const target = Array.from(radios).find(radio => radio.value === next);
-      if (target && !target.checked) {
-        target.checked = true;
-        target.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      const modes = form.querySelectorAll(`input[name="${pfx}_tds_mode"][value="transaction"],input[name="${pfx}_tds_mode"][value="line"]`);
-      modes.forEach(radio => { radio.closest('label').style.display = enabledSelect.value === 'none' ? 'none' : 'flex'; });
-    });
     const syncControls = () => {
       const lineMode = getMode() === 'line';
+      if (enabledSelect) enabledSelect.value = getMode();
       const txnBox = form.querySelector(`.${pfx}-tds-txn-box`);
       const lineBox = form.querySelector(`.${pfx}-tds-line-box`);
       if (txnBox) txnBox.style.display = getMode() === 'transaction' ? 'flex' : 'none';
@@ -791,6 +775,12 @@ const TdsEngine = {
         if (!lineMode) tableEl.querySelectorAll('.l-tds-amt').forEach(amt => { amt.style.display = 'none'; });
       }
     };
+    if (enabledSelect) enabledSelect.addEventListener('change', () => {
+      const radios = form.querySelectorAll(`input[name="${pfx}_tds_mode"]`);
+      radios.forEach(radio => { radio.checked = radio.value === enabledSelect.value; });
+      syncControls();
+      if (typeof onRecalc === 'function') onRecalc();
+    });
     form.querySelectorAll(`input[name="${pfx}_tds_mode"]`).forEach(radio => {
       radio.addEventListener('change', () => {
         syncControls();
