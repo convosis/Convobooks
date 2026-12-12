@@ -6214,9 +6214,9 @@ async function renderBusinessLocationsPage(container) {
     container.style.overflow = 'hidden';
     container.style.height = '100%';
     container.innerHTML = `
-      <section class="settings-location-editor" aria-label="${locationId ? 'Edit Branch' : 'Add Branch'}">
+      <section class="settings-location-editor" aria-label="${locationId ? (location.location_type === 'warehouse' ? 'Edit Warehouse' : 'Edit Branch') : (location.location_type === 'warehouse' ? 'Add Warehouse' : 'Add Branch')}">
         <header class="settings-location-editor-header">
-          <h1>${locationId ? 'Edit Branch' : 'Add Branch'}</h1>
+          <h1>${locationId ? (location.location_type === 'warehouse' ? 'Edit Warehouse' : 'Edit Branch') : (location.location_type === 'warehouse' ? 'Edit Warehouse' : 'Add Branch')}</h1>
         </header>
         <div class="settings-location-editor-scroll">
           <div class="settings-location-form">
@@ -6251,16 +6251,16 @@ async function renderBusinessLocationsPage(container) {
               </div>
             </div>
             <div class="settings-location-row">
-              <span class="settings-location-label">Branch Name &amp; Prefix</span>
+              <span class="settings-location-label" data-location-name-prefix-label>${location.location_type === 'warehouse' ? 'Warehouse Name &amp; Prefix' : 'Branch Name &amp; Prefix'}</span>
               <div class="settings-location-field settings-location-field-pair">
                 <div>
-                  <label class="settings-location-inline-label" for="locationName">Branch Name <span class="required">*</span></label>
-                  <input class="form-control" id="locationName" value="${esc(location.name)}" maxlength="120" required placeholder="Enter branch name">
-                  <div id="locationNameErr" class="field-error" style="display:none;color:#ef4444;font-size:11px;margin-top:4px;">Branch Name is required.</div>
+                  <label class="settings-location-inline-label" for="locationName"><span data-location-name-label>${location.location_type === 'warehouse' ? 'Warehouse Name' : 'Branch Name'}</span> <span class="required">*</span></label>
+                  <input class="form-control" id="locationName" value="${esc(location.name)}" maxlength="120" required placeholder="${location.location_type === 'warehouse' ? 'Enter warehouse name' : 'Enter branch name'}">
+                  <div id="locationNameErr" class="field-error" style="display:none;color:#ef4444;font-size:11px;margin-top:4px;">${location.location_type === 'warehouse' ? 'Warehouse Name' : 'Branch Name'} is required.</div>
                 </div>
                 <div>
-                  <label class="settings-location-inline-label" for="locationPrefix">Branch Prefix</label>
-                  <input class="form-control" id="locationPrefix" value="${esc(location.prefix || '')}" maxlength="20" placeholder="Enter prefix" style="text-transform:uppercase;">
+                  <label class="settings-location-inline-label" for="locationPrefix"><span data-location-prefix-label>${location.location_type === 'warehouse' ? 'Warehouse Prefix' : 'Branch Prefix'}</span></label>
+                  <input class="form-control" id="locationPrefix" value="${esc(location.prefix || '')}" maxlength="20" placeholder="${location.location_type === 'warehouse' ? 'Enter warehouse prefix' : 'Enter prefix'}" style="text-transform:uppercase;">
                 </div>
               </div>
             </div>
@@ -6391,6 +6391,14 @@ async function renderBusinessLocationsPage(container) {
       root.querySelectorAll('[data-location-type-card]').forEach(card => {
         card.classList.toggle('is-selected', card.dataset.locationTypeCard === locationType);
       });
+      const warehouse = locationType === 'warehouse';
+      root.querySelector('section.settings-location-editor').setAttribute('aria-label', `${locationId ? 'Edit' : 'Add'} ${warehouse ? 'Warehouse' : 'Branch'}`);
+      root.querySelector('h1').textContent = `${locationId ? 'Edit' : 'Add'} ${warehouse ? 'Warehouse' : 'Branch'}`;
+      root.querySelector('[data-location-name-prefix-label]').textContent = `${warehouse ? 'Warehouse' : 'Branch'} Name & Prefix`;
+      root.querySelector('[data-location-name-label]').textContent = `${warehouse ? 'Warehouse' : 'Branch'} Name`;
+      root.querySelector('#locationName').placeholder = `Enter ${warehouse ? 'warehouse' : 'branch'} name`;
+      root.querySelector('#locationNameErr').textContent = `${warehouse ? 'Warehouse' : 'Branch'} Name is required.`;
+      root.querySelector('[data-location-prefix-label]').textContent = `${warehouse ? 'Warehouse' : 'Branch'} Prefix`;
       root.querySelector('#parentLocationLabel').textContent = 'Parent Location';
       root.querySelector('#locationChildWrap').hidden = !isBusiness;
       root.querySelector('#parentLocationWrap').hidden = isBusiness ? !root.querySelector('#locationChild').checked : false;
@@ -6815,7 +6823,8 @@ async function renderBusinessLocationsPage(container) {
       saveButton.textContent = 'Saving...';
       try {
         await api(locationId ? `/settings/branches/${locationId}/` : '/settings/branches/', { method: locationId ? 'PUT' : 'POST', body: payload });
-        toast(locationId ? 'Branch updated successfully.' : 'Branch created successfully.', 'success');
+        const savedAsWarehouse = payload.location_type === 'warehouse';
+        toast(locationId ? `${savedAsWarehouse ? 'Warehouse' : 'Branch'} updated successfully.` : `${savedAsWarehouse ? 'Warehouse' : 'Branch'} created successfully.`, 'success');
         await renderBusinessLocationsPage(container);
       } catch (error) {
         toast(error.message || 'Failed to save location.', 'error');

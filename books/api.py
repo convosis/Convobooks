@@ -25679,6 +25679,7 @@ def _business_location_series_options(org):
 
 
 @api_view
+@transaction.atomic
 def settings_locations_view(request, location_id=None):
     check_permission(request, allowed_roles=[UserProfile.ADMIN])
     org = get_user_org(request.user, request)
