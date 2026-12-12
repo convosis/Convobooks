@@ -6936,6 +6936,45 @@ body.in-settings .pg {
   }
 }
 
+/* Django document routes wrap the split view in a tokenized block div.
+   Keep the wrapper and both panes in a bounded flex height chain. */
+#pg:has(> [data-doc-master-detail-token]) {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 50px);
+  height: calc(100dvh - 50px);
+  min-height: 0;
+  overflow: hidden;
+}
+#pg > [data-doc-master-detail-token] {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+#pg > [data-doc-master-detail-token] > .split-view-container {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  overflow: hidden;
+}
+#pg > [data-doc-master-detail-token] > .split-view-container > .master-col,
+#pg > [data-doc-master-detail-token] > .split-view-container > .detail-col {
+  min-height: 0;
+  overflow: hidden;
+}
+#pg > [data-doc-master-detail-token] .master-list-scroll,
+#pg > [data-doc-master-detail-token] .doc-canvas-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
 /* Screen-only split containment: resolve parent height before flex sizing. */
 @media screen {
   #pg:has(.split-view-container) {
