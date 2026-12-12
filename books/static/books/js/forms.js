@@ -15226,6 +15226,7 @@ function bindTransactionItemRowTools(tbody, options) {
         ]
       : [
           ['details', 'fa-list', detailsVisible ? 'Hide Additional Information' : 'Show Additional Information'],
+          ['discount', 'fa-percent', 'Discount'],
           ['insert-row', 'fa-plus', 'Insert New Row Below'],
           ['insert-header', 'fa-heading', 'Insert New Header'],
           ['bulk', 'fa-layer-group', 'Insert Items in Bulk'],
@@ -15278,6 +15279,47 @@ function bindTransactionItemRowTools(tbody, options) {
           const label = actionButton.querySelector('span');
           if (label) label.textContent = details.hidden ? 'Show Additional Information' : 'Hide Additional Information';
         }
+      } else if (action === 'discount') {
+        const valueInput = row.querySelector('.l-disc');
+        const typeInput = row.querySelector('.l-disc-type');
+        if (!valueInput || !typeInput) {
+          toast('Discount is not available for this item row.', 'err');
+          return;
+        }
+        const currentType = typeInput.value === 'amount' ? 'amount' : 'percent';
+        const dialog = showTransactionItemDialog('Row discount', `
+          <label class="txn-item-tag-field">Discount type
+            <select class="in" data-discount-type><option value="percent">Percentage (%)</option><option value="amount">Fixed amount (₹)</option></select>
+          </label>
+          <label class="txn-item-tag-field">Discount value
+            <input class="in" data-discount-value type="number" min="0" step="0.01" inputmode="decimal" value="">
+          </label>
+          <div class="txn-item-dialog-actions">
+            <button type="button" class="btn" data-discount-remove>Remove Discount</button>
+            <button type="button" class="btn" data-dialog-close>Cancel</button>
+            <button type="button" class="btn p" data-discount-save>Apply</button>
+          </div>`);
+        const typeSelect = dialog.backdrop.querySelector('[data-discount-type]');
+        const valueField = dialog.backdrop.querySelector('[data-discount-value]');
+        typeSelect.value = currentType;
+        valueField.value = valueInput.value || '0';
+        const applyDiscount = (type, value) => {
+          typeInput.value = type;
+          valueInput.value = String(value);
+          valueInput.dispatchEvent(new Event('input', { bubbles: true }));
+          dialog.close();
+        };
+        dialog.backdrop.querySelector('[data-discount-save]').addEventListener('click', () => {
+          const value = Number(valueField.value);
+          const qty = Number(row.querySelector('.l-qty')?.value) || 0;
+          const rate = Number(row.querySelector('.l-rate')?.value) || 0;
+          if (!Number.isFinite(value) || value < 0) { toast('Enter a valid non-negative discount.', 'err'); return; }
+          if (typeSelect.value === 'percent' && value > 100) { toast('Percentage discount cannot exceed 100%.', 'err'); return; }
+          if (typeSelect.value === 'amount' && value > qty * rate) { toast('Fixed discount cannot exceed the line amount.', 'err'); return; }
+          applyDiscount(typeSelect.value, value);
+        });
+        dialog.backdrop.querySelector('[data-discount-remove]').addEventListener('click', () => applyDiscount(currentType, 0));
+        valueField.focus();
       } else if (action === 'insert-row') {
         const inserted = insertAfter(row, options.renderRow({ quantity: 1, rate: 0, gst_rate: 18 }));
         runAfterInsert(inserted);
