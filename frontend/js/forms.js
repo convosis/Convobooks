@@ -697,16 +697,18 @@ const TdsEngine = {
     return `
       <div class="tds-controls-wrap" style="margin-bottom:14px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--bd-glass);border-radius:8px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <span style="font-size:12.5px;font-weight:600;color:var(--tx);">TDS Option</span>
+          <span style="font-size:12.5px;font-weight:600;color:var(--tx);">TDS</span>
           <div style="display:flex;align-items:center;gap:12px;font-size:12px;">
+            <select class="in ${pfx}-tds-enabled" aria-label="TDS" style="height:30px;padding:0 8px;font-size:12px;">
+              <option value="none" ${mode === 'none' ? 'selected' : ''}>None</option>
+              <option value="tds" ${mode !== 'none' ? 'selected' : ''}>TDS</option>
+            </select>
+            <input type="radio" name="${pfx}_tds_mode" value="none" ${mode === 'none' ? 'checked' : ''} hidden>
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="none" ${mode === 'none' ? 'checked' : ''}> None
+              <input type="radio" name="${pfx}_tds_mode" value="transaction" ${mode === 'transaction' ? 'checked' : ''}> Transaction Level
             </label>
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="transaction" ${mode === 'transaction' ? 'checked' : ''}> Transaction-Level
-            </label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="${pfx}_tds_mode" value="line" ${mode === 'line' ? 'checked' : ''}> Line-Level
+              <input type="radio" name="${pfx}_tds_mode" value="line" ${mode === 'line' ? 'checked' : ''}> Line Item Level
             </label>
           </div>
         </div>
@@ -747,6 +749,30 @@ const TdsEngine = {
 
   bindControls(form, pfx, tableEl, onRecalc) {
     const getMode = () => form.querySelector(`input[name="${pfx}_tds_mode"]:checked`)?.value || 'none';
+    const enabledSelect = form.querySelector(`.${pfx}-tds-enabled`);
+    const controls = form.querySelector('.tds-controls-wrap');
+    const guide = form.querySelector('.btn-tax-pricing-info');
+    if (controls && guide) {
+      controls.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0!important;padding:0!important;background:none!important;border:0!important;border-radius:0!important;';
+      const header = guide.parentElement;
+      header.insertBefore(controls, guide.nextSibling);
+      const title = controls.querySelector('span');
+      if (title) title.style.display = 'none';
+      controls.querySelectorAll('input[name="' + pfx + '_tds_mode"]').forEach(radio => {
+        if (radio.value !== 'none') radio.closest('label').style.display = getMode() === 'none' ? 'none' : 'flex';
+      });
+    }
+    if (enabledSelect) enabledSelect.addEventListener('change', () => {
+      const radios = form.querySelectorAll(`input[name="${pfx}_tds_mode"]`);
+      const next = enabledSelect.value === 'none' ? 'none' : (getMode() === 'none' ? 'transaction' : getMode());
+      const target = Array.from(radios).find(radio => radio.value === next);
+      if (target && !target.checked) {
+        target.checked = true;
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      const modes = form.querySelectorAll(`input[name="${pfx}_tds_mode"][value="transaction"],input[name="${pfx}_tds_mode"][value="line"]`);
+      modes.forEach(radio => { radio.closest('label').style.display = enabledSelect.value === 'none' ? 'none' : 'flex'; });
+    });
     const syncControls = () => {
       const lineMode = getMode() === 'line';
       const txnBox = form.querySelector(`.${pfx}-tds-txn-box`);
